@@ -1,557 +1,622 @@
+use std::collections::HashMap;
+
 use db::{Database, FileId};
 use itertools::Itertools;
-use la_arena::{Arena, Idx};
 
 use super::*;
 use crate::game_data::{Form, FormType, GlobalsDatabaseId};
 
-pub fn infer(db: &mut Database, file_id: FileId) -> TypeVarStore {
-    let mut ctx = InferCtx::new(db, file_id);
-    let mut store = TypeVarStore::new();
-    ctx.script(&mut store, file_id.hir(db));
-
-    store
+pub fn infer(db: &mut Database, gdb_id: GlobalsDatabaseId, file_id: FileId) -> InferResult {
+    let mut ctx = InferCtx::new(db, gdb_id, file_id);
+    ctx.script(file_id.hir(db));
+    ctx.into_result()
 }
 
-#[derive(Debug)]
-pub struct InferCtx<'a> {
-    db: &'a db::Database,
+struct InferCtx<'a> {
+    db: &'a Database,
     script_db: &'a ScriptDatabase,
-    file_id: db::FileId,
-    return_stack: Vec<TypeVar>,
+    gdb_id: GlobalsDatabaseId,
+    file_id: FileId,
+    expr_types: HashMap<ExprId, Type>,
+    name_types: HashMap<NameId, Type>,
+    globals: HashMap<String, (Type, GlobalsDatabaseId)>,
+    narrowing_stack: Vec<HashMap<NameId, Type>>,
+    return_types: Vec<Vec<Type>>,
 }
 
 impl<'a> InferCtx<'a> {
-    pub fn new(db: &'a Database, file_id: FileId) -> Self {
-        Self { script_db: file_id.script_db(db), db, file_id, return_stack: vec![] }
+    fn new(db: &'a Database, gdb_id: GlobalsDatabaseId, file_id: FileId) -> Self {
+        Self {
+            script_db: file_id.script_db(db),
+            db,
+            gdb_id,
+            file_id,
+            expr_types: HashMap::new(),
+            name_types: HashMap::new(),
+            globals: HashMap::new(),
+            narrowing_stack: vec![],
+            return_types: vec![],
+        }
     }
 
-    fn script(&mut self, store: &mut TypeVarStore, node: &Script) {
+    fn script(&mut self, node: &Script) {
         if let Some(name) = node.name {
-            let tv = store.type_var();
-            store
-                .concrete_type(tv, InferredType::concrete(Type::Form(Form::Other(FormType::SCPT))));
-            store.name_map.insert(name, tv);
+            self.name_types.insert(name, Type::form(Form::Other(FormType::SCPT)));
         }
         for item in &node.items {
-            self.item(store, *item);
+            self.item(*item);
         }
     }
 
-    fn item(&mut self, store: &mut TypeVarStore, node: ItemId) {
+    fn item(&mut self, node: ItemId) {
         match node.lookup(self.script_db) {
             Item::FnDecl(x) => {
-                self.return_stack.push(store.type_var());
-                self.block(store, x.block);
-                let _ret = self.return_stack.pop().expect("InferCtx::item: return stack empty");
-            }
-            Item::BlockType(x) => self.block(store, x.block),
-            Item::VarDecl(x) => self.var_decl(store, x.decl),
-        }
-    }
-
-    fn block(&mut self, store: &mut TypeVarStore, node: BlockId) {
-        for stmt in &node.lookup(self.script_db).stmts {
-            self.stmt(store, *stmt);
-        }
-    }
-
-    fn stmt(&mut self, store: &mut TypeVarStore, node: StmtId) {
-        match node.lookup(self.script_db) {
-            Stmt::For(x) => self.stmt_for(store, x),
-            Stmt::ForRange(x) => self.stmt_for_range(store, x),
-            Stmt::If(x) => self.stmt_if(store, x),
-            Stmt::Match(x) => self.stmt_match(store, x),
-            Stmt::While(x) => self.stmt_while(store, x),
-            Stmt::VarDecl(x) => self.var_decl(store, x.decl),
-            Stmt::Return(x) => {
-                if let Some(x) = x.expr {
-                    let ret = self.expr(store, x);
-                    if let Some(top) = self.return_stack.last() {
-                        store.assignable(ret, *top);
-                    }
-                } else if let Some(top) = self.return_stack.last() {
-                    store.assignable_to_type(*top, Type::Void);
+                self.return_types.push(vec![]);
+                for p in &x.params {
+                    self.var_decl(*p, None);
+                }
+                self.block(x.block);
+                let params: Vec<Type> = x
+                    .params
+                    .iter()
+                    .map(|p| self.name_types[&p.lookup(self.script_db).name].clone())
+                    .collect();
+                let returns = self.return_types.pop().unwrap_or_default();
+                let ret_ty = returns.into_iter().fold(Type::void(), |acc, ty| acc.union(&ty));
+                if let Some(name) = x.name {
+                    self.name_types.insert(
+                        name,
+                        Type::Function(Box::new(FunctionSignature { ret: ret_ty, params })),
+                    );
                 }
             }
+            Item::BlockType(x) => self.block(x.block),
+            Item::VarDecl(x) => self.var_decl(x.decl, None),
+        }
+    }
 
-            Stmt::Break(_) => (),
-            Stmt::Continue(_) => (),
-            Stmt::Block(x) => self.block(store, *x),
+    fn block(&mut self, node: BlockId) {
+        for stmt in &node.lookup(self.script_db).stmts {
+            self.stmt(*stmt);
+        }
+    }
+
+    fn stmt(&mut self, node: StmtId) {
+        match node.lookup(self.script_db) {
+            Stmt::For(x) => self.stmt_for(x),
+            Stmt::ForRange(x) => self.stmt_for_range(x),
+            Stmt::If(x) => self.stmt_if(x),
+            Stmt::Match(x) => self.stmt_match(x),
+            Stmt::While(x) => self.stmt_while(x),
+            Stmt::VarDecl(x) => self.var_decl(x.decl, None),
+            Stmt::Return(x) => {
+                if let Some(expr) = x.expr {
+                    let ty = self.expr(expr, None);
+                    if let Some(returns) = self.return_types.last_mut() {
+                        returns.push(ty);
+                    }
+                } else if let Some(returns) = self.return_types.last_mut() {
+                    returns.push(Type::void());
+                }
+            }
+            Stmt::Break(_) | Stmt::Continue(_) => (),
+            Stmt::Block(x) => self.block(*x),
             Stmt::Expr(x) => {
-                self.expr(store, x.expr);
+                self.expr(x.expr, None);
             }
         }
     }
 
-    fn stmt_for(&mut self, store: &mut TypeVarStore, node: &ForStmt) {
+    fn stmt_for(&mut self, node: &ForStmt) {
         if let Some(init) = &node.init {
-            self.var_decl(store, *init);
+            self.var_decl(*init, None);
         }
         if let Some(cond) = &node.cond {
-            let tv = self.expr(store, *cond);
-            store.concrete_type(tv, InferredType::bool());
+            self.expr(*cond, Some(&Type::bool_()));
         }
         if let Some(loop_expr) = &node.loop_expr {
-            self.expr(store, *loop_expr);
+            self.expr(*loop_expr, None);
         }
-        self.block(store, node.block);
+        self.block(node.block);
     }
 
-    fn stmt_for_range(&mut self, store: &mut TypeVarStore, node: &ForRangeStmt) {
-        self.pat(store, &node.pat);
-        self.expr(store, node.iterable);
-        self.block(store, node.block);
+    fn stmt_for_range(&mut self, node: &ForRangeStmt) {
+        let iterable_ty = self.expr(node.iterable, None);
+        let elem_ty = iterable_ty.as_map().map(|(_, v)| v.clone()).unwrap_or(Type::Any);
+        self.pat_with_type(&node.pat, &elem_ty);
+        self.block(node.block);
     }
 
-    fn stmt_if(&mut self, store: &mut TypeVarStore, node: &IfStmt) {
-        let tv = self.expr(store, node.cond);
-        store.concrete_type(tv, InferredType::bool());
-        self.block(store, node.true_branch);
+    fn stmt_if(&mut self, node: &IfStmt) {
+        self.expr(node.cond, Some(&Type::bool_()));
+        let narrowing = self.extract_narrowing(node.cond);
+
+        self.narrowing_stack.push(HashMap::new());
+        if let Some(ref n) = narrowing {
+            let name_id = n.name_id();
+            let narrowed = n.apply_to(&self.get_name_type(name_id));
+            if let Some(scope) = self.narrowing_stack.last_mut() {
+                scope.insert(name_id, narrowed);
+            }
+        }
+        self.block(node.true_branch);
+        self.narrowing_stack.pop();
+
         match &node.false_branch {
-            Some(ElseBranch::Block(x)) => self.block(store, *x),
-            Some(ElseBranch::If(x)) => self.stmt(store, *x),
+            Some(ElseBranch::Block(x)) => {
+                self.narrowing_stack.push(HashMap::new());
+                if let Some(n) = narrowing {
+                    let inverted = n.invert();
+                    let name_id = inverted.name_id();
+                    let narrowed = inverted.apply_to(&self.get_name_type(name_id));
+                    if let Some(scope) = self.narrowing_stack.last_mut() {
+                        scope.insert(name_id, narrowed);
+                    }
+                }
+                self.block(*x);
+                self.narrowing_stack.pop();
+            }
+            Some(ElseBranch::If(x)) => self.stmt(*x),
             None => (),
         }
     }
 
-    fn stmt_match(&mut self, store: &mut TypeVarStore, node: &MatchStmt) {
-        self.expr(store, node.expr);
-
+    fn stmt_match(&mut self, node: &MatchStmt) {
+        self.expr(node.expr, None);
         for arm in &node.arms {
-            self.pat(store, &arm.pat);
-            self.block(store, arm.block);
+            self.pat(&arm.pat);
+            self.block(arm.block);
         }
     }
 
-    fn stmt_while(&mut self, store: &mut TypeVarStore, node: &WhileStmt) {
-        let tv = self.expr(store, node.cond);
-        store.concrete_type(tv, InferredType::bool());
-        self.block(store, node.block);
+    fn stmt_while(&mut self, node: &WhileStmt) {
+        self.expr(node.cond, Some(&Type::bool_()));
+        let narrowing = self.extract_narrowing(node.cond);
+        self.narrowing_stack.push(HashMap::new());
+        if let Some(ref n) = narrowing {
+            let name_id = n.name_id();
+            let narrowed = n.apply_to(&self.get_name_type(name_id));
+            if let Some(scope) = self.narrowing_stack.last_mut() {
+                scope.insert(name_id, narrowed);
+            }
+        }
+        self.block(node.block);
+        self.narrowing_stack.pop();
     }
 
-    fn pat(&mut self, store: &mut TypeVarStore, node: &Pat) {
+    fn pat(&mut self, node: &Pat) {
         match node {
             Pat::StrExpr(x) | Pat::Literal(x) => {
-                self.expr(store, *x);
+                self.expr(*x, None);
             }
-            Pat::VarDecl(x) => self.var_decl(store, *x),
+            Pat::VarDecl(x) => self.var_decl(*x, None),
             Pat::Arr(x) => {
-                for pat in x {
-                    self.pat(store, pat)
+                for p in x {
+                    self.pat(p);
                 }
             }
         }
     }
 
-    fn var_decl(&mut self, store: &mut TypeVarStore, node: VarDeclId) {
-        let var_decl = node.lookup(self.script_db);
-        let name_tv = store.name_map.get(&var_decl.name).copied().unwrap_or_else(|| {
-            let tv = store.type_var();
-            store.name_map.insert(var_decl.name, tv);
-            tv
-        });
-        store.concrete_type(name_tv, InferredType::from_decl_type(var_decl.decl_type));
-        if let Some(init) = &var_decl.init {
-            let tv = self.expr(store, *init);
-            store.assignable(name_tv, tv);
+    fn pat_with_type(&mut self, node: &Pat, expected: &Type) {
+        match node {
+            Pat::StrExpr(x) | Pat::Literal(x) => {
+                self.expr(*x, Some(expected));
+            }
+            Pat::VarDecl(x) => self.var_decl(*x, Some(expected)),
+            Pat::Arr(x) => {
+                let elem_ty = expected.as_map().map(|(_, v)| v).unwrap_or(expected);
+                for p in x {
+                    self.pat_with_type(p, elem_ty);
+                }
+            }
         }
     }
 
-    fn expr(&mut self, store: &mut TypeVarStore, node: ExprId) -> TypeVar {
-        let tv = match node.lookup(self.script_db) {
-            Expr::Missing => store.type_var(),
-            Expr::Bin(x) => self.expr_bin(store, x),
-            Expr::Ternary(x) => self.expr_ternary(store, x),
-            Expr::Unary(x) => self.expr(store, x.operand),
-            Expr::Postfix(x) => self.expr(store, x.operand),
-            Expr::Field(x) => self.expr_field(store, x),
-            Expr::Subscript(x) => self.expr_subscript(store, x),
-            Expr::Call(x) => self.expr_call(store, x),
-            Expr::Paren(x) => self.expr(store, x.expr),
-            Expr::Lambda(x) => self.expr_lambda(store, x),
-            Expr::NameRef(x) => self.resolve(store, x),
+    fn var_decl<'b>(&mut self, node: VarDeclId, expected: impl Into<Option<&'b Type>>) {
+        let expected = expected.into();
+        let var_decl = node.lookup(self.script_db);
+        let decl_ty = Type::from(var_decl.decl_type);
+
+        let ty = if let Some(init) = &var_decl.init {
+            let init_ty = self.expr(*init, &decl_ty);
+            if init_ty != Type::Any && init_ty.is_subtype(&decl_ty) { init_ty } else { decl_ty }
+        } else {
+            match expected {
+                Some(expected) if *expected != Type::Any && expected.is_subtype(&decl_ty) => {
+                    expected.clone()
+                }
+                _ => decl_ty,
+            }
+        };
+
+        self.name_types.insert(var_decl.name, ty);
+    }
+
+    fn expr<'b>(&mut self, node: ExprId, expected: impl Into<Option<&'b Type>>) -> Type {
+        let expected = expected.into();
+        let ty = match node.lookup(self.script_db) {
+            Expr::Missing => Type::Any,
+            Expr::Bin(x) => self.expr_bin(x, expected),
+            Expr::Ternary(x) => self.expr_ternary(x, expected),
+            Expr::Unary(x) => self.expr_unary(x),
+            Expr::Postfix(x) => self.expr_postfix(x),
+            Expr::Field(x) => self.expr_field(x, expected),
+            Expr::Subscript(x) => self.expr_subscript(x, expected),
+            Expr::Call(x) => self.expr_call(x),
+            Expr::Paren(x) => self.expr(x.expr, expected),
+            Expr::Lambda(x) => self.expr_lambda(x, expected),
+            Expr::NameRef(x) => self.resolve(x, expected),
             Expr::Str(x) => {
                 for shard in &x.shards {
-                    match shard.lookup(self.script_db) {
-                        StrShard::Str { .. } => (),
-                        StrShard::Expr { expr, .. } => {
-                            self.expr(store, *expr);
-                        }
+                    if let StrShard::Expr { expr, .. } = shard.lookup(self.script_db) {
+                        self.expr(*expr, None);
                     }
                 }
-                let tv = store.type_var();
-                store.concrete_type(tv, InferredType::string());
-                tv
+                Type::string()
             }
-            Expr::LitArr(x) => {
-                let tv = store.type_var();
-                let val = store.type_var();
+            Expr::LitArr(x) => self.expr_lit_arr(x, expected),
+            Expr::LitMap(x) => self.expr_lit_map(x, expected),
+            Expr::Literal(x) => match x {
+                Literal::Number(_) => Type::number(),
+                Literal::Bool(_) => Type::bool_(),
+            },
+        };
+        self.expr_types.insert(node, ty.clone());
 
-                for e in &x.exprs {
-                    let e = self.expr(store, *e);
-                    store.assignable(val, e);
-                }
+        ty
+    }
 
-                store.assignable_to_type(tv, Type::Map(Box::new((Type::Number, Type::Var(val)))));
-                tv
+    fn expr_bin<'b>(&mut self, node: &BinExpr, expected: impl Into<Option<&'b Type>>) -> Type {
+        match node.op {
+            BinOpKind::Eq => {
+                let rhs_ty = self.expr(node.rhs, expected);
+                self.handle_assignment(node.lhs, &rhs_ty);
+                rhs_ty
             }
-            Expr::LitMap(x) => {
-                let tv = store.type_var();
-                let key = store.type_var();
-                let val = store.type_var();
-
-                for (k, v) in &x.kv_pairs {
-                    let k = self.expr(store, *k);
-                    let v = self.expr(store, *v);
-
-                    store.assignable(key, k);
-                    store.assignable(val, v);
-                }
-
-                store.assignable_to_type(tv, Type::Map(Box::new((Type::Var(key), Type::Var(val)))));
-                tv
+            BinOpKind::PlusEq
+            | BinOpKind::MinusEq
+            | BinOpKind::AsteriskEq
+            | BinOpKind::SlashEq
+            | BinOpKind::PercentEq
+            | BinOpKind::CircumflexEq
+            | BinOpKind::VbarEq
+            | BinOpKind::AmpersandEq => {
+                let rhs_ty = self.expr(node.rhs, &Type::number());
+                self.handle_assignment(node.lhs, &rhs_ty);
+                Type::number()
             }
-            Expr::Literal(x) => {
-                let tv = store.type_var();
-                store.concrete_type(tv, match x {
-                    Literal::Number(_) => InferredType::number(),
-                    Literal::Bool(_) => InferredType::bool(),
-                });
-                tv
+            BinOpKind::Plus
+            | BinOpKind::Minus
+            | BinOpKind::Asterisk
+            | BinOpKind::Slash
+            | BinOpKind::Percent
+            | BinOpKind::Circumflex => {
+                self.expr(node.lhs, &Type::number());
+                self.expr(node.rhs, &Type::number());
+                Type::number()
             }
+            BinOpKind::Vbar | BinOpKind::Ampersand | BinOpKind::Lt2 | BinOpKind::Gt2 => {
+                self.expr(node.lhs, &Type::number());
+                self.expr(node.rhs, &Type::number());
+                Type::number()
+            }
+            BinOpKind::Eq2
+            | BinOpKind::ExclamationEq
+            | BinOpKind::Lt
+            | BinOpKind::LtEq
+            | BinOpKind::Gt
+            | BinOpKind::GtEq => {
+                let lhs_ty = self.expr(node.lhs, None);
+                self.expr(node.rhs, &lhs_ty);
+                Type::bool_()
+            }
+            BinOpKind::Vbar2 | BinOpKind::Ampersand2 => {
+                self.expr(node.lhs, &Type::bool_());
+                self.expr(node.rhs, &Type::bool_());
+                Type::bool_()
+            }
+            BinOpKind::Colon | BinOpKind::Colon2 => {
+                self.expr(node.lhs, None);
+                self.expr(node.rhs, None);
+                Type::Any
+            }
+            BinOpKind::Unknown => {
+                self.expr(node.lhs, None);
+                self.expr(node.rhs, None);
+                Type::Any
+            }
+        }
+    }
+
+    fn handle_assignment(&mut self, lhs: ExprId, ty: &Type) {
+        if let Expr::NameRef(name_ref) = lhs.lookup(self.script_db)
+            && let Some(Symbol::Local(_, name_id)) = self.db.resolve(self.file_id, name_ref)
+        {
+            self.name_types
+                .entry(*name_id)
+                .and_modify(|x| *x = ty.clone())
+                .or_insert_with(|| ty.clone());
+        } else {
+            self.expr(lhs, ty);
+        }
+    }
+
+    fn expr_unary(&mut self, node: &UnaryExpr) -> Type {
+        let operand_ty = self.expr(node.operand, None);
+        match node.op {
+            UnaryOpKind::Dollar => Type::string(),
+            UnaryOpKind::NumSign => Type::number(),
+            UnaryOpKind::Exclamation => Type::bool_(),
+            UnaryOpKind::Tilde => Type::number(),
+            UnaryOpKind::Minus | UnaryOpKind::Plus => Type::number(),
+            UnaryOpKind::Plus2 | UnaryOpKind::Minus2 => Type::number(),
+            UnaryOpKind::Asterisk | UnaryOpKind::Ampersand => operand_ty,
+            UnaryOpKind::Unknown => Type::Any,
+        }
+    }
+
+    fn expr_postfix(&mut self, node: &PostfixExpr) -> Type {
+        self.expr(node.operand, Some(&Type::number()));
+        Type::number()
+    }
+
+    fn expr_ternary(&mut self, node: &TernaryExpr, expected: Option<&Type>) -> Type {
+        self.expr(node.cond, Some(&Type::bool_()));
+        let true_ty = self.expr(node.true_expr, expected);
+        let false_ty = self.expr(node.false_expr, expected);
+        true_ty.union(&false_ty)
+    }
+
+    fn expr_field<'b>(&mut self, node: &FieldExpr, expected: impl Into<Option<&'b Type>>) -> Type {
+        let rhs_ty = self.expr(node.field, expected);
+        let field_name = match node.field.lookup(self.script_db) {
+            Expr::NameRef(x) => Some(x.name.clone()),
+            _ => None,
         };
 
-        store.expr_map.insert(node, tv);
-        tv
+        let lhs_ty_expected =
+            field_name.as_ref().map(|name| Type::record(vec![(name.clone(), rhs_ty.clone())]));
+
+        self.expr(node.lhs, &lhs_ty_expected);
+
+        rhs_ty
     }
 
-    fn expr_bin(&mut self, store: &mut TypeVarStore, node: &BinExpr) -> TypeVar {
-        let lhs = self.expr(store, node.lhs);
-        let rhs = self.expr(store, node.rhs);
-        store.assignable(lhs, rhs);
-        let tv = store.type_var();
-        store.assignable(tv, lhs);
-        store.assignable(tv, rhs);
-        tv
+    fn expr_subscript<'b>(
+        &mut self,
+        node: &SubscriptExpr,
+        expected: impl Into<Option<&'b Type>>,
+    ) -> Type {
+        let key_ty = self.expr(node.subscript, None);
+        let lhs_expected = Type::map(key_ty, expected.into().cloned().unwrap_or(Type::Never));
+
+        let lhs_ty = self.expr(node.lhs, &lhs_expected);
+
+        lhs_ty.as_map().map(|(_, v)| v.clone()).unwrap_or(Type::Never)
     }
 
-    fn expr_ternary(&mut self, store: &mut TypeVarStore, node: &TernaryExpr) -> TypeVar {
-        let cond = self.expr(store, node.cond);
-        store.concrete_type(cond, InferredType::bool());
-        let true_expr = self.expr(store, node.true_expr);
-        let false_expr = self.expr(store, node.false_expr);
-        store.assignable(true_expr, false_expr);
-        let tv = store.type_var();
-        store.assignable(tv, true_expr);
-        store.assignable(tv, false_expr);
-        tv
+    fn expr_call(&mut self, node: &CallExpr) -> Type {
+        let lhs_ty = self.expr(node.lhs, None);
+        match &lhs_ty {
+            Type::Function(sig) => {
+                for (i, arg) in node.args.iter().enumerate() {
+                    self.expr(*arg, sig.params.get(i));
+                }
+                sig.ret.clone()
+            }
+            _ => {
+                for arg in &node.args {
+                    self.expr(*arg, None);
+                }
+                Type::Never
+            }
+        }
     }
 
-    fn expr_field(&mut self, store: &mut TypeVarStore, node: &FieldExpr) -> TypeVar {
-        let lhs = self.expr(store, node.lhs);
-        let field = match node.field.lookup(self.script_db) {
-            Expr::NameRef(x) => x,
-            _ => return store.type_var(),
+    fn expr_lambda(&mut self, node: &LambdaExpr, expected: Option<&Type>) -> Type {
+        let (expected_params, expected_ret) = match expected {
+            Some(Type::Function(sig)) => (Some(&sig.params), Some(&sig.ret)),
+            _ => (None, None),
         };
-        let tv = self.expr(store, node.field);
-
-        store.assignable_to_type(
-            lhs,
-            Type::Record(Record { fields: vec![(field.name.clone(), Type::Var(tv))] }),
-        );
-
-        tv
-    }
-
-    fn expr_subscript(&mut self, store: &mut TypeVarStore, node: &SubscriptExpr) -> TypeVar {
-        let lhs = self.expr(store, node.lhs);
-        let subscript = self.expr(store, node.subscript);
-        let tv = store.type_var();
-        store.assignable(subscript, tv);
-        let value = store.type_var();
-        store.assignable_to_type(lhs, Type::Map(Box::new((Type::Var(tv), Type::Var(value)))));
-        value
-    }
-
-    fn expr_call(&mut self, store: &mut TypeVarStore, node: &CallExpr) -> TypeVar {
-        let lhs = self.expr(store, node.lhs);
-        let args = node.args.iter().map(|x| Type::Var(self.expr(store, *x))).collect();
-        let tv = store.type_var();
-        store.assignable_to_type(
-            lhs,
-            Type::Function(Box::new(FunctionSignature { ret: Type::Var(tv), params: args })),
-        );
-        tv
-    }
-
-    fn expr_lambda(&mut self, store: &mut TypeVarStore, node: &LambdaExpr) -> TypeVar {
-        let params = node
-            .params
-            .iter()
-            .map(|x| {
-                self.var_decl(store, *x);
-                Type::Var(
-                    store.name_map.get(&x.lookup(self.script_db).name).copied().unwrap_or_else(
-                        || {
-                            let tv = store.type_var();
-                            store.name_map.insert(x.lookup(self.script_db).name, tv);
-                            tv
-                        },
-                    ),
-                )
-            })
-            .collect();
+        for (i, p) in node.params.iter().enumerate() {
+            self.var_decl(*p, expected_params.and_then(|ps| ps.get(i)));
+        }
         let ret = match node.block_or_expr {
             BlockOrExpr::Block(x) => {
-                self.return_stack.push(store.type_var());
-                self.block(store, x);
-                self.return_stack.pop().expect("InferCtx::expr_lambda: return stack is empty")
+                self.return_types.push(vec![]);
+                self.block(x);
+                let returns = self.return_types.pop().unwrap_or_default();
+                returns.into_iter().fold(Type::void(), |acc, ty| acc.union(&ty))
             }
-            BlockOrExpr::Expr(x) => self.expr(store, x),
+            BlockOrExpr::Expr(x) => self.expr(x, expected_ret),
         };
-        let tv = store.type_var();
-        store.assignable_to_type(
-            tv,
-            Type::Function(Box::new(FunctionSignature { ret: Type::Var(ret), params })),
-        );
-        tv
+        let params: Vec<Type> = node
+            .params
+            .iter()
+            .map(|p| self.name_types[&p.lookup(self.script_db).name].clone())
+            .collect();
+        Type::Function(Box::new(FunctionSignature { ret, params }))
     }
 
-    fn resolve(&self, store: &mut TypeVarStore, name_ref: &NameRef) -> TypeVar {
+    fn expr_lit_arr(&mut self, node: &LitArr, expected: Option<&Type>) -> Type {
+        let expected_elem =
+            expected.and_then(|t| t.as_map()).map(|(_, v)| v).unwrap_or(&Type::Never);
+        let elem_ty = node
+            .exprs
+            .iter()
+            .map(|x| self.expr(*x, expected_elem))
+            .reduce(|acc, x| acc.union(&x))
+            .unwrap_or_else(|| expected_elem.clone());
+
+        Type::map(Type::number(), elem_ty)
+    }
+
+    fn expr_lit_map(&mut self, node: &LitMap, expected: Option<&Type>) -> Type {
+        let expected_kv = expected.and_then(|t| t.as_map());
+        let expected_k = expected_kv.map(|(k, _)| k).unwrap_or(&Type::Never);
+        let expected_v = expected_kv.map(|(_, v)| v).unwrap_or(&Type::Never);
+
+        let (k_ty, v_ty) = node
+            .kv_pairs
+            .iter()
+            .map(|(k, v)| (self.expr(*k, expected_k), self.expr(*v, expected_v)))
+            .reduce(|(acc_k, acc_v), (k, v)| (acc_k.union(&k), acc_v.union(&v)))
+            .unwrap_or_else(|| (expected_k.clone(), expected_v.clone()));
+        Type::map(k_ty, v_ty)
+    }
+
+    fn resolve<'b>(&mut self, name_ref: &NameRef, expected: impl Into<Option<&'b Type>>) -> Type {
+        let expected = expected.into().unwrap_or(&Type::Never);
+
         match self.db.resolve(self.file_id, name_ref) {
-            Some(Symbol::Local(_, name)) => {
-                store.name_map.get(name).copied().unwrap_or_else(|| {
-                    let tv = store.type_var();
-                    store.name_map.insert(*name, tv);
-                    tv
-                })
+            Some(Symbol::Local(_, name_id)) => {
+                self.name_types
+                    .entry(*name_id)
+                    .and_modify(|ty| *ty = ty.union(expected))
+                    .or_insert(expected.clone());
+
+                self.get_name_type(*name_id)
             }
             Some(Symbol::Global(gdb, _)) => {
-                store.globals_map.get(&name_ref.name).copied().map(|x| x.0).unwrap_or_else(|| {
-                    let tv = store.type_var();
-                    store.globals_map.insert(name_ref.name.clone(), (tv, *gdb));
-                    tv
-                })
+                let ty = self.db[*gdb].globals[&name_ref.name].union(expected);
+
+                self.globals
+                    .entry(name_ref.name.clone())
+                    .and_modify(|(t, _)| *t = t.union(&ty))
+                    .or_insert((ty, *gdb))
+                    .0
+                    .clone()
             }
-            None => {
-                store.globals_map.get(&name_ref.name).copied().map(|x| x.0).unwrap_or_else(|| {
-                    let tv = store.type_var();
-                    let gdb = self.db.globals_db("Scriptrunner").unwrap();
-                    store.globals_map.insert(name_ref.name.clone(), (tv, gdb));
-                    tv
-                })
+            None => self
+                .globals
+                .entry(name_ref.name.clone())
+                .and_modify(|(t, _)| *t = t.union(expected))
+                .or_insert((expected.clone(), self.gdb_id))
+                .0
+                .clone(),
+        }
+    }
+
+    fn extract_narrowing(&self, expr_id: ExprId) -> Option<Narrowing> {
+        match expr_id.lookup(self.script_db) {
+            Expr::NameRef(x) => match self.db.resolve(self.file_id, x) {
+                Some(Symbol::Local(_, name)) => Some(Narrowing::Truthy(*name)),
+                _ => None,
+            },
+            Expr::Unary(x) if x.op == UnaryOpKind::Exclamation => {
+                self.extract_narrowing(x.operand).map(Narrowing::invert)
             }
+            Expr::Paren(x) => self.extract_narrowing(x.expr),
+            _ => None,
+        }
+    }
+
+    fn into_result(self) -> InferResult {
+        InferResult {
+            expr_types: self.expr_types,
+            name_types: self.name_types,
+            globals: self.globals,
+        }
+    }
+
+    fn get_name_type(&self, name_id: NameId) -> Type {
+        for scope in self.narrowing_stack.iter().rev() {
+            if let Some(ty) = scope.get(&name_id) {
+                return ty.clone();
+            }
+        }
+        self.name_types.get(&name_id).cloned().unwrap_or(Type::Never)
+    }
+}
+
+enum Narrowing {
+    Truthy(NameId),
+    Falsy(NameId),
+}
+
+impl Narrowing {
+    fn invert(self) -> Self {
+        match self {
+            Self::Truthy(n) => Self::Falsy(n),
+            Self::Falsy(n) => Self::Truthy(n),
+        }
+    }
+
+    fn apply_to(&self, current_type: &Type) -> Type {
+        match self {
+            Self::Truthy(_) => match current_type {
+                Type::Union(types) => {
+                    let filtered: Vec<_> =
+                        types.iter().filter(|t| *t != &Type::void()).cloned().collect();
+                    match filtered.len() {
+                        0 => Type::Never,
+                        1 => filtered.into_iter().next().unwrap(),
+                        _ => Type::Union(filtered),
+                    }
+                }
+                other => other.clone(),
+            },
+            Self::Falsy(_) => current_type.clone(),
+        }
+    }
+
+    fn name_id(&self) -> NameId {
+        match self {
+            Self::Truthy(n) | Self::Falsy(n) => *n,
         }
     }
 }
 
 #[derive(Debug)]
-pub struct TypeVarStore {
-    type_vars: Arena<Vec<Idx<Constraint>>>,
-    expr_map: HashMap<ExprId, TypeVar>,
-    name_map: HashMap<NameId, TypeVar>,
-    globals_map: HashMap<String, (TypeVar, GlobalsDatabaseId)>,
-    constraints: Arena<Constraint>,
+pub struct InferResult {
+    expr_types: HashMap<ExprId, Type>,
+    name_types: HashMap<NameId, Type>,
+    globals: HashMap<String, (Type, GlobalsDatabaseId)>,
 }
 
-impl TypeVarStore {
-    pub fn new() -> Self {
-        Self {
-            type_vars: Arena::new(),
-            expr_map: HashMap::new(),
-            name_map: HashMap::new(),
-            globals_map: HashMap::new(),
-            constraints: Arena::new(),
-        }
-    }
-
-    fn type_var(&mut self) -> TypeVar {
-        self.type_vars.alloc(vec![])
-    }
-
-    fn constraint(&mut self, c: Constraint) -> ConstraintId {
-        self.constraints.alloc(c)
-    }
-
-    pub fn concrete_type(&mut self, tv: TypeVar, ty: InferredType) {
-        let c = self.constraint(Constraint::ConcreteType(ty));
-        self.type_vars[tv].push(c);
-    }
-
-    pub fn assignable(&mut self, tv1: TypeVar, tv2: TypeVar) {
-        let c = self.constraint(Constraint::Assignable(tv1, tv2));
-        self.type_vars[tv1].push(c);
-        self.type_vars[tv2].push(c);
-    }
-
-    pub fn assignable_to_type(&mut self, tv: TypeVar, ty: Type) {
-        let c = self.constraint(Constraint::AssignableToType(ty));
-        self.type_vars[tv].push(c);
-    }
-
-    pub fn apply(mut self, db: &mut Database, file_id: FileId) {
-        let mut type_map = HashMap::<TypeVar, InferredType>::new();
-
-        let mut constraint_map = HashMap::new();
-
-        for step in 0..256 {
-            for (tv, constraints) in self.type_vars.clone().iter() {
-                let constraints_map = self.constraints.clone();
-                for c in constraints.iter().filter_map(|x| match &constraints_map[*x] {
-                    Constraint::ConcreteType(x) => Some(x),
-                    _ => None,
-                }) {
-                    if let Some(mut x) = type_map.get_mut(&tv).cloned() {
-                        match x.union(&mut c.clone(), &mut constraint_map) {
-                            Ok(_) => (),
-                            Err(x) => eprintln!("{x}"),
-                        }
-                        type_map.insert(tv, x);
-                    } else {
-                        type_map.insert(tv, c.clone());
-                    }
-                }
-            }
-
-            let mut changed = false;
-            for (tv, cs) in constraint_map.drain() {
-                for c in cs {
-                    if !self.type_vars[tv].iter().map(|x| &self.constraints[*x]).contains(&c) {
-                        let c = self.constraints.alloc(c);
-                        self.type_vars[tv].push(c);
-                        changed = true;
-                    }
-                }
-            }
-
-            if !changed {
-                break;
-            }
-            if step > 256 {
-                eprintln!("inference iteration limit reached");
-                break;
-            }
-        }
-
-        for step in 0..256 {
-            for (tv, constraints) in self.type_vars.iter() {
-                for c in constraints {
-                    match &self.constraints[*c] {
-                        Constraint::ConcreteType(_) => (),
-                        Constraint::Assignable(lhs, rhs) => {
-                            match (type_map.get(lhs).cloned(), type_map.get(rhs).cloned()) {
-                                (None, Some(mut b)) => {
-                                    let mut ty = InferredType::any();
-                                    match ty.union(&mut b, &mut constraint_map) {
-                                        Ok(_) => {
-                                            type_map.insert(*lhs, ty);
-                                        }
-                                        Err(x) => eprintln!("{x}"),
-                                    }
-                                }
-                                (Some(mut a), None) => {
-                                    let mut ty = InferredType::any();
-                                    match ty.union(&mut a, &mut constraint_map) {
-                                        Ok(_) => {
-                                            type_map.insert(*rhs, ty);
-                                        }
-                                        Err(x) => eprintln!("{x}"),
-                                    }
-                                }
-                                (Some(mut a), Some(mut b)) => {
-                                    match a.union(&mut b, &mut constraint_map) {
-                                        Ok(_) => {
-                                            type_map.insert(*lhs, a.clone());
-                                            type_map.insert(*rhs, b);
-                                        }
-                                        Err(x) => eprintln!("{x}"),
-                                    }
-                                }
-                                _ => (),
-                            }
-                        }
-                        Constraint::AssignableToType(ty) => {
-                            if let Some(mut x) = type_map.get(&tv).cloned() {
-                                match x.union(
-                                    &mut InferredType::inferred(ty.clone()),
-                                    &mut constraint_map,
-                                ) {
-                                    Ok(_) => {
-                                        type_map.insert(tv, x);
-                                    }
-                                    Err(x) => eprintln!("{x}"),
-                                }
-                            } else {
-                                type_map.insert(tv, InferredType::inferred(ty.clone()));
-                            }
-                        }
-                    }
-                }
-            }
-
-            let mut changed = false;
-            for (tv, cs) in constraint_map.drain() {
-                for c in cs {
-                    if !self.type_vars[tv].iter().map(|x| &self.constraints[*x]).contains(&c) {
-                        let c = self.constraints.alloc(c);
-                        self.type_vars[tv].push(c);
-                        changed = true;
-                    }
-                }
-            }
-
-            if !changed {
-                break;
-            }
-            if step > 256 {
-                eprintln!("inference iteration limit reached");
-                break;
-            }
-        }
-
-        for (tv, _) in self.type_vars.iter() {
-            if let Some(mut ty) = type_map.get(&tv).cloned() {
-                ty.replace_type_vars(&mut type_map, 0, &mut vec![tv]);
-                type_map.insert(tv, ty);
-            }
-        }
-
-        for (k, (v, gdb)) in self.globals_map {
-            let mut ty =
-                type_map.get(&v).cloned().unwrap_or_else(|| InferredType::concrete(Type::Var(v)));
-            if let Some(old_ty) = db[gdb].globals.get_mut(&k) {
-                if let Err(x) = old_ty.union(&mut ty, &mut constraint_map) {
-                    eprintln!("{x}")
-                }
-            } else {
-                db[gdb].add_global(k.clone(), ty);
-            }
-            db.globals.insert(k.clone(), Symbol::Global(gdb, k));
+impl InferResult {
+    pub fn apply(self, db: &mut Database, file_id: FileId) {
+        let grouped = self.globals.into_iter().into_group_map_by(|x| x.1.1);
+        for (gdb, globals) in grouped {
+            let file_globals = globals.into_iter().map(|(name, (ty, _))| (name, ty)).collect();
+            db.globals_dbs[gdb.0].set_file_globals(file_id, file_globals);
+            db.sync_scriptrunner_symbols();
         }
 
         db.name_type_maps.insert(file_id.0, HashMap::new());
-        for (k, v) in self.name_map {
-            let ty =
-                type_map.get(&v).cloned().unwrap_or_else(|| InferredType::concrete(Type::Var(v)));
-            db.name_type_maps[file_id.0].insert(k, ty);
+        for (name_id, ty) in self.name_types {
+            db.name_type_maps[file_id.0].insert(name_id, ty);
         }
 
         db.type_maps.insert(file_id.0, HashMap::new());
-        for (k, v) in self.expr_map {
-            let ty =
-                type_map.get(&v).cloned().unwrap_or_else(|| InferredType::concrete(Type::Var(v)));
-            db.type_maps[file_id.0].insert(k, ty);
+        for (expr_id, ty) in self.expr_types {
+            db.type_maps[file_id.0].insert(expr_id, ty);
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Constraint {
-    ConcreteType(InferredType),
-    Assignable(TypeVar, TypeVar),
-    AssignableToType(Type),
-}
+#[cfg(test)]
+mod test {
+    use tower_lsp::lsp_types::{TextDocumentItem, Url};
 
-pub type TypeVar = Idx<Vec<Idx<Constraint>>>;
-pub type ConstraintId = Idx<Constraint>;
+    use super::*;
+    use crate::hir::printer::{Print, Printer};
+
+    #[test]
+    fn a() {
+        let mut db = Database::new();
+        let doc = db.add_doc(TextDocumentItem {
+            uri: Url::parse("file://test").unwrap(),
+            language_id: "NVSEScript".into(),
+            version: 0,
+            // text: "name foo; fn main() {int bar = 123; int foo = a(bar, \"123\")}".into(),
+            text: include_str!("../../test_data/scratch.gek").into(),
+            // text: include_str!("../../test_data/cases/test.gek").into(),
+        });
+
+        for _ in db.analyze_workspace() {}
+
+        println!("{}", doc.hir(&db).print_str(Printer::new(*doc, &db, doc.script_db(&db))));
+    }
+}

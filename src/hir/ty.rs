@@ -1,12 +1,8 @@
 use std::collections::HashMap;
 
-use anyhow::bail;
 use itertools::{EitherOrBoth, Itertools};
 
-use super::{
-    infer::{Constraint, TypeVar},
-    FileId, NameId, VarDeclType,
-};
+use super::{FileId, NameId, VarDeclType};
 use crate::game_data::{Form, GlobalsDatabaseId};
 
 #[derive(Debug, Clone)]
@@ -26,121 +22,154 @@ pub enum Symbol {
     Global(GlobalsDatabaseId, String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InferredType {
-    pub widest: Type,
-    pub narrowest: Type,
-}
-
-impl InferredType {
-    pub fn inferred(narrowest: Type) -> Self {
-        Self { widest: Type::Any, narrowest }
-    }
-
-    pub fn concrete(narrowest: Type) -> Self {
-        Self { widest: narrowest.clone(), narrowest }
-    }
-
-    pub fn any() -> Self {
-        Self { widest: Type::Any, narrowest: Type::Empty }
-    }
-
-    pub fn bool() -> Self {
-        Self::concrete(Type::Bool)
-    }
-
-    pub fn number() -> Self {
-        Self::concrete(Type::Number)
-    }
-
-    pub fn ref_() -> Self {
-        Self::concrete(Type::Ref)
-    }
-
-    pub fn string() -> Self {
-        Self::concrete(Type::String)
-    }
-
-    pub fn array() -> Self {
-        Self {
-            widest: Type::Map(Box::new((Type::Number, Type::Any))),
-            narrowest: Type::Map(Box::new((Type::Number, Type::Empty))),
-        }
-    }
-
-    pub fn from_decl_type(decl_type: VarDeclType) -> Self {
-        match decl_type {
-            VarDeclType::Int => Self::concrete(Type::Number),
-            VarDeclType::Double => Self::concrete(Type::Number),
-            VarDeclType::Float => Self::concrete(Type::Number),
-            VarDeclType::Ref => Self::concrete(Type::Ref),
-            VarDeclType::String => Self::concrete(Type::String),
-            VarDeclType::Array => Self {
-                widest: Type::Map(Box::new((Type::Any, Type::Any))),
-                narrowest: Type::Map(Box::new((Type::Empty, Type::Empty))),
-            },
-            VarDeclType::Unknown => Self::concrete(Type::Any),
-        }
-    }
-
-    pub fn union(
-        &mut self,
-        other: &mut Self,
-        constraints: &mut HashMap<TypeVar, Vec<Constraint>>,
-    ) -> anyhow::Result<()> {
-        if !self.widest.is_subtype(&other.widest) && !other.widest.is_subtype(&self.widest) {
-            bail!(
-                "cannot assign '{}' to '{}'",
-                other.widest.to_string(0),
-                self.widest.to_string(0),
-            );
-        }
-
-        let merged = self.narrowest.union(&other.narrowest, constraints);
-        if merged.is_subtype(&self.widest) {
-            self.narrowest = merged.clone();
-        }
-        if merged.is_subtype(&other.widest) {
-            other.narrowest = merged;
-        }
-        Ok(())
-    }
-
-    pub fn replace_type_vars(
-        &mut self,
-        type_map: &mut HashMap<TypeVar, InferredType>,
-        limit: usize,
-        tv_stack: &mut Vec<TypeVar>,
-    ) {
-        self.widest.replace_type_vars(type_map, limit, tv_stack);
-        self.narrowest.replace_type_vars(type_map, limit, tv_stack);
-    }
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Type {
+    Any,
+    Never,
+    Class(ClassType),
+    Function(Box<FunctionSignature>),
+    Union(Vec<Type>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Type {
-    Void,
-    Bool,
-    Number,
-    Ref,
-    String,
-    Form(Form),
-    Map(Box<(Type, Type)>),
-    Function(Box<FunctionSignature>),
-    Record(Record),
-    Union(Vec<Type>),
-    Any,
-    Empty,
-    Var(TypeVar),
+pub struct ClassType {
+    pub name: &'static str,
+    pub type_args: Vec<Type>,
+    pub variances: Vec<Variance>,
+    pub fields: Vec<(String, Type)>,
+    pub superclasses: Vec<&'static str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Variance {
+    Covariant,
+    Contravariant,
+    Invariant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FunctionSignature {
+    pub ret: Type,
+    pub params: Vec<Type>,
+}
+
+pub mod classes {
+    pub const VOID: &str = "void";
+    pub const BOOL: &str = "bool";
+    pub const NUMBER: &str = "number";
+    pub const STRING: &str = "string";
+    pub const REF: &str = "ref";
+    pub const MAP: &str = "map";
+    pub const RECORD: &str = "record";
+    pub const FORM: &str = "Form";
+}
+
+impl Type {
+    pub fn void() -> Self {
+        Self::Class(ClassType::simple(classes::VOID))
+    }
+
+    pub fn bool_() -> Self {
+        Self::Class(ClassType::with_superclass(classes::BOOL, classes::NUMBER))
+    }
+
+    pub fn number() -> Self {
+        Self::Class(ClassType::simple(classes::NUMBER))
+    }
+
+    pub fn string() -> Self {
+        Self::Class(ClassType::simple(classes::STRING))
+    }
+
+    pub fn ref_() -> Self {
+        Self::Class(ClassType::simple(classes::REF))
+    }
+
+    pub fn form(form: Form) -> Self {
+        let name = form.class_name();
+        if name == classes::FORM {
+            Self::Class(ClassType::simple(name))
+        } else {
+            Self::Class(ClassType::with_superclass(name, classes::FORM))
+        }
+    }
+
+    pub fn map(key: Type, val: Type) -> Self {
+        Self::Class(ClassType {
+            name: classes::MAP,
+            type_args: vec![key, val],
+            variances: vec![Variance::Invariant, Variance::Covariant],
+            fields: vec![],
+            superclasses: vec![],
+        })
+    }
+
+    pub fn record(fields: Vec<(String, Type)>) -> Self {
+        Self::Class(ClassType {
+            name: classes::RECORD,
+            type_args: vec![],
+            variances: vec![],
+            fields,
+            superclasses: vec![],
+        })
+    }
+
+    pub fn as_map(&self) -> Option<(&Type, &Type)> {
+        match self {
+            Self::Class(c) if c.name == classes::MAP && c.type_args.len() == 2 => {
+                Some((&c.type_args[0], &c.type_args[1]))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn as_class(&self) -> Option<&ClassType> {
+        match self {
+            Self::Class(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    pub fn is_class(&self, name: &str) -> bool {
+        matches!(self, Self::Class(c) if c.name == name)
+    }
+}
+
+impl ClassType {
+    pub fn simple(name: &'static str) -> Self {
+        Self { name, type_args: vec![], variances: vec![], fields: vec![], superclasses: vec![] }
+    }
+
+    pub fn with_superclass(name: &'static str, superclass: &'static str) -> Self {
+        Self {
+            name,
+            type_args: vec![],
+            variances: vec![],
+            fields: vec![],
+            superclasses: vec![superclass],
+        }
+    }
+
+    pub fn field(&self, key: &str) -> Option<&Type> {
+        self.fields.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    pub fn is_form(&self) -> bool {
+        self.name == classes::FORM || self.superclasses.contains(&classes::FORM)
+    }
+
+    fn variance_at(&self, index: usize) -> Variance {
+        self.variances.get(index).copied().unwrap_or(Variance::Invariant)
+    }
 }
 
 impl From<VarDeclType> for Type {
     fn from(value: VarDeclType) -> Self {
         match value {
-            VarDeclType::Int | VarDeclType::Double | VarDeclType::Float => Type::Number,
-            VarDeclType::Ref => Type::Ref,
-            VarDeclType::String => Type::String,
-            VarDeclType::Array => Type::Map(Box::new((Type::Any, Type::Any))),
+            VarDeclType::Int | VarDeclType::Double | VarDeclType::Float => Type::number(),
+            VarDeclType::Ref => Type::ref_(),
+            VarDeclType::String => Type::string(),
+            VarDeclType::Array => Type::map(Type::Any, Type::Any),
             VarDeclType::Unknown => Type::Any,
         }
     }
@@ -149,188 +178,115 @@ impl From<VarDeclType> for Type {
 impl Type {
     pub fn is_subtype(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Empty, _) => true,
-            (_, Self::Any) => true,
-            (Self::Bool, Self::Number) => true,
-            (Self::Ref, Self::Number) => true,
-            (Self::Number, Self::Ref) => true,
-            (Self::Map(a), Self::Map(b)) => a.0.is_subtype(&b.0) && a.1.is_subtype(&b.1),
+            (Self::Never, _) => true,
+            (Self::Any, _) | (_, Self::Any) => true,
+            (Self::Class(a), Self::Class(b)) => a.is_subclass_of(b),
             (Self::Function(a), Self::Function(b)) => {
                 a.ret.is_subtype(&b.ret)
-                    && a.params.iter().zip(b.params.iter()).all(|(a, b)| a.is_subtype(b))
+                    && a.params.iter().zip(b.params.iter()).all(|(a, b)| b.is_subtype(a))
             }
-            (Self::Record(a), Self::Record(b)) => {
-                a.fields.iter().all(|(k, v)| b.get(k).is_some_and(|x| v.is_subtype(x)))
-            }
-            (Self::Union(a), b @ Self::Union(_)) => a.iter().all(|x| x.is_subtype(b)),
+            (Self::Union(a), b) => a.iter().all(|x| x.is_subtype(b)),
             (a, Self::Union(b)) => b.iter().any(|b| a.is_subtype(b)),
             (a, b) => a == b,
         }
     }
+}
 
-    pub fn union(&self, other: &Self, constraints: &mut HashMap<TypeVar, Vec<Constraint>>) -> Self {
+impl ClassType {
+    pub fn is_subclass_of(&self, other: &ClassType) -> bool {
+        if self.name == other.name {
+            if self.name == classes::RECORD {
+                return self
+                    .fields
+                    .iter()
+                    .all(|(k, v)| other.field(k).is_some_and(|ov| v.is_subtype(ov)));
+            }
+            return self.type_args.iter().zip(other.type_args.iter()).enumerate().all(
+                |(i, (a, b))| match self.variance_at(i) {
+                    Variance::Covariant => a.is_subtype(b),
+                    Variance::Contravariant => b.is_subtype(a),
+                    Variance::Invariant => a.is_subtype(b) && b.is_subtype(a),
+                },
+            );
+        }
+        if self.superclasses.contains(&other.name) {
+            return true;
+        }
+        matches!((self.name, other.name), ("ref", "number") | ("number", "ref"))
+    }
+}
+
+impl Type {
+    pub fn union(&self, other: &Self) -> Self {
         match (self, other) {
-            (Self::Empty, x) | (x, Self::Empty) => x.clone(),
+            (Self::Never, x) | (x, Self::Never) => x.clone(),
             (_, Self::Any) | (Self::Any, _) => Self::Any,
-            (Self::Number, Self::Bool) | (Self::Bool, Self::Number) => Self::Number,
-            (Self::Number, Self::Ref) | (Self::Ref, Self::Number) => Self::Number,
-            (Self::Map(a), Self::Map(b)) => {
-                Self::Map(Box::new((a.0.union(&b.0, constraints), a.1.union(&b.1, constraints))))
+            (Self::Class(a), Self::Class(b)) if a.name == b.name => Self::Class(a.union_class(b)),
+            (Self::Class(a), Self::Class(b)) => {
+                if a.is_subclass_of(b) {
+                    other.clone()
+                } else if b.is_subclass_of(a) {
+                    self.clone()
+                } else {
+                    Self::Union(vec![self.clone(), other.clone()])
+                }
             }
             (Self::Function(a), Self::Function(b)) => Self::Function(Box::new(FunctionSignature {
-                ret: a.ret.union(&b.ret, constraints),
+                ret: a.ret.union(&b.ret),
                 params: a
                     .params
                     .iter()
                     .zip_longest(b.params.iter())
                     .map(|x| match x {
-                        EitherOrBoth::Both(a, b) => a.union(b, constraints),
-                        EitherOrBoth::Left(x) | EitherOrBoth::Right(x) => {
-                            x.union(&Self::Void, constraints)
-                        }
+                        EitherOrBoth::Both(a, b) => a.union(b),
+                        EitherOrBoth::Left(x) | EitherOrBoth::Right(x) => x.union(&Self::void()),
                     })
                     .collect(),
             })),
-            (Self::Record(a), Self::Record(b)) => {
-                let mut rec = a.clone();
-                for (k, v) in &b.fields {
-                    if let Some(field) = rec.get_mut(k) {
-                        *field = field.union(v, constraints);
-                    } else {
-                        rec.fields.push((k.clone(), v.clone()));
-                    }
-                }
-                Self::Record(rec)
-            }
-            (a @ Self::Union(_), Self::Union(b)) => {
-                b.iter().fold(a.clone(), |acc, x| acc.union(x, constraints))
-            }
+            (a @ Self::Union(_), Self::Union(b)) => b.iter().fold(a.clone(), |acc, x| acc.union(x)),
             (Self::Union(a), b) | (b, Self::Union(a)) => {
-                if matches!(b, Self::Var(_)) {
-                    return b.clone();
-                }
                 let mut arr = a.clone();
-                if let Some(e) = arr.iter_mut().find(|x| b.can_merge(x)) {
-                    *e = b.union(e, constraints);
-                } else if !arr.iter().any(|x| b.is_subtype(x)) {
+                if !arr.iter().any(|x| b.is_subtype(x)) {
                     arr.push(b.clone());
                 }
                 Self::Union(arr)
-            }
-            (Self::Var(a), Self::Var(b)) => {
-                let c = Constraint::Assignable(*a, *b);
-                constraints.entry(*a).or_default().push(c.clone());
-                constraints.entry(*b).or_default().push(c);
-                self.clone()
-            }
-            (Self::Var(a), b) | (b, Self::Var(a)) => {
-                let c = Constraint::AssignableToType(b.clone());
-                constraints.entry(*a).or_default().push(c);
-                self.clone()
             }
             (a, b) if a == b => a.clone(),
             (a, b) => Self::Union(vec![a.clone(), b.clone()]),
         }
     }
+}
 
-    pub fn can_merge(&self, other: &Self) -> bool {
-        matches!((self, other), (Self::Union(_), Self::Union(_)))
-    }
-
-    pub fn replace_type_vars(
-        &mut self,
-        type_map: &mut HashMap<TypeVar, InferredType>,
-        mut limit: usize,
-        tv_stack: &mut Vec<TypeVar>,
-    ) {
-        limit += 1;
-        if limit > 256 {
-            println!("inferrence recursion limit reached");
-            *self = Self::Any;
-            return;
+impl ClassType {
+    pub fn union_class(&self, other: &ClassType) -> ClassType {
+        let type_args =
+            self.type_args.iter().zip(other.type_args.iter()).map(|(a, b)| a.union(b)).collect();
+        let mut fields = self.fields.clone();
+        for (k, v) in &other.fields {
+            if let Some(field) = fields.iter_mut().find(|(fk, _)| fk == k) {
+                field.1 = field.1.union(v);
+            } else {
+                fields.push((k.clone(), v.clone()));
+            }
         }
-        match self {
-            Self::Map(x) => {
-                x.0.replace_type_vars(type_map, limit, tv_stack);
-                x.1.replace_type_vars(type_map, limit, tv_stack);
-            }
-            Self::Function(x) => {
-                x.ret.replace_type_vars(type_map, limit, tv_stack);
-                if matches!(x.ret, Self::Var(_)) {
-                    x.ret = Self::Void;
-                }
-                for param in &mut x.params {
-                    param.replace_type_vars(type_map, limit, tv_stack);
-                }
-            }
-            Self::Record(x) => {
-                for (_, v) in x.fields.iter_mut() {
-                    v.replace_type_vars(type_map, limit, tv_stack);
-                }
-            }
-            Self::Union(x) => {
-                for e in &mut *x {
-                    e.replace_type_vars(type_map, limit, tv_stack);
-                }
-                *self = Self::Union(flatten(x));
-
-                fn flatten(x: &Vec<Type>) -> Vec<Type> {
-                    let mut new = vec![];
-                    for e in x {
-                        match e {
-                            Type::Union(x) => {
-                                let x = flatten(x);
-                                for e in x {
-                                    if !new.contains(&e) {
-                                        new.push(e);
-                                    }
-                                }
-                            }
-                            x => {
-                                if !new.contains(x) {
-                                    new.push(x.clone());
-                                }
-                            }
-                        }
-                    }
-                    new.sort();
-                    new
-                }
-            }
-            Self::Var(x) => {
-                if tv_stack.contains(x) {
-                    *self = Self::Any;
-                    return;
-                }
-                if let Some(mut ty) = type_map.get(x).cloned() {
-                    tv_stack.push(*x);
-                    ty.replace_type_vars(type_map, limit, tv_stack);
-                    tv_stack.pop();
-                    type_map.insert(*x, ty.clone());
-                    *self = ty.narrowest;
-                }
-            }
-            _ => (),
+        ClassType {
+            name: self.name,
+            type_args,
+            variances: self.variances.clone(),
+            fields,
+            superclasses: self.superclasses.clone(),
         }
     }
+}
 
+impl Type {
     pub fn to_string(&self, indent: usize) -> String {
         match self {
-            Self::Void => "void".into(),
-            Self::Bool => "bool".into(),
-            Self::Number => "number".into(),
-            Self::Ref => "ref".into(),
-            Self::String => "string".into(),
-            Self::Form(x) => x.to_string(),
-            Self::Map(x) => {
-                if x.0 == Self::Number {
-                    format!("array<{}>", x.1.to_string(indent))
-                } else {
-                    format!("map<{}, {}>", x.0.to_string(indent), x.1.to_string(indent))
-                }
-            }
+            Self::Any => "any".into(),
+            Self::Never => "never".into(),
+            Self::Class(c) => c.display(indent),
             Self::Function(x) => {
-                if x.ret == Self::Void {
+                if x.ret == Self::void() {
                     format!("fn({})", x.params.iter().map(|x| x.to_string(indent)).join(", "))
                 } else {
                     format!(
@@ -340,42 +296,23 @@ impl Type {
                     )
                 }
             }
-            Self::Record(x) => {
-                if x.fields.is_empty() {
-                    "{}".into()
-                } else {
-                    let indent_str = format!("\n{}", "    ".repeat(indent + 1));
-                    format!(
-                        "{{{indent_str}{}\n{}}}",
-                        x.fields
-                            .iter()
-                            .map(|(k, v)| format!("{k}: {}", v.to_string(indent + 1)))
-                            .join(&indent_str),
-                        "    ".repeat(indent),
-                    )
-                }
-            }
             Self::Union(x) => {
                 if x.len() == 2
-                    && x.contains(&Type::Void)
-                    && let Some(other) = x.iter().find(|x| *x != &Type::Void)
+                    && x.contains(&Type::void())
+                    && let Some(other) = x.iter().find(|x| *x != &Type::void())
                 {
                     format!("{}?", other.to_string(indent))
                 } else {
                     x.iter().map(|x| x.to_string(indent)).join(" | ")
                 }
             }
-            Self::Any => "any".into(),
-            Self::Empty => "any".into(),
-            // Self::Var(x) => format!("T{}", x.into_raw().into_u32()),
-            Self::Var(_) => "any".into(),
         }
     }
 
     pub fn to_string_with_name(&self, name: &str, indent: usize) -> String {
         match self {
             Self::Function(x) => {
-                if x.ret == Self::Void {
+                if x.ret == Self::void() {
                     format!(
                         "fn {name}({})",
                         x.params.iter().map(|x| x.to_string(indent)).join(", ")
@@ -393,23 +330,32 @@ impl Type {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct FunctionSignature {
-    pub ret: Type,
-    pub params: Vec<Type>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Record {
-    pub fields: Vec<(String, Type)>,
-}
-
-impl Record {
-    pub fn get(&self, key: &str) -> Option<&Type> {
-        Some(&self.fields.iter().find(|(k, _)| k == key)?.1)
-    }
-
-    pub fn get_mut(&mut self, key: &str) -> Option<&mut Type> {
-        Some(&mut self.fields.iter_mut().find(|(k, _)| k == key)?.1)
+impl ClassType {
+    pub fn display(&self, indent: usize) -> String {
+        match self.name {
+            classes::MAP => {
+                let key =
+                    self.type_args.first().map(|t| t.to_string(indent)).unwrap_or("any".into());
+                let val =
+                    self.type_args.get(1).map(|t| t.to_string(indent)).unwrap_or("any".into());
+                if key == "number" { format!("array<{val}>") } else { format!("map<{key}, {val}>") }
+            }
+            classes::RECORD => {
+                if self.fields.is_empty() {
+                    "{}".into()
+                } else {
+                    let indent_str = format!("\n{}", "    ".repeat(indent + 1));
+                    format!(
+                        "{{{indent_str}{}\n{}}}",
+                        self.fields
+                            .iter()
+                            .map(|(k, v)| format!("{k}: {}", v.to_string(indent + 1)))
+                            .join(&indent_str),
+                        "    ".repeat(indent),
+                    )
+                }
+            }
+            name => name.to_string(),
+        }
     }
 }

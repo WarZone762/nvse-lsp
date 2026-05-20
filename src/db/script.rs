@@ -1,9 +1,7 @@
 use std::{cell::UnsafeCell, collections::HashMap, rc::Rc};
 
-use ty::InferredType;
-
 use super::{Database, FileId, Lookup};
-use crate::{ast::AstNode, hir::*, syntax_node::Node};
+use crate::{ast::AstNode, hir::{*, ty::Type}, syntax_node::Node};
 
 #[derive(Debug)]
 pub struct ScriptDatabase {
@@ -212,12 +210,12 @@ impl ExprId {
         self.lookup(db).node()
     }
 
-    pub fn type_(&self, db: &Database, file_id: FileId) -> InferredType {
+    pub fn type_(&self, db: &Database, file_id: FileId) -> Type {
         db.type_maps
             .get(file_id.0)
             .and_then(|x| x.get(self))
             .cloned()
-            .unwrap_or(InferredType::any())
+            .unwrap_or(Type::Any)
     }
 }
 
@@ -242,12 +240,12 @@ impl VarDeclId {
 }
 
 impl NameId {
-    pub fn type_(&self, db: &Database, file_id: FileId) -> InferredType {
+    pub fn type_(&self, db: &Database, file_id: FileId) -> Type {
         db.name_type_maps
             .get(file_id.0)
             .and_then(|x| x.get(self))
             .cloned()
-            .unwrap_or(InferredType::any())
+            .unwrap_or(Type::Any)
     }
 
     pub fn node<'a>(&self, db: &'a ScriptDatabase) -> Option<&'a dyn AstNode> {

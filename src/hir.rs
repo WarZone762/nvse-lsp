@@ -1,4 +1,4 @@
-use std::{collections::HashMap, iter, rc::Rc};
+use std::{iter, rc::Rc};
 
 use crate::{
     ast::{self, AstNode},

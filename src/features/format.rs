@@ -514,7 +514,7 @@ impl<'a> Formatter<'a> {
                         "{{{}{}{}{}\n{}}}",
                         self.comments_between(&x.lbrack(), &first_stmt).trim_end(),
                         self.stmt(&first_stmt),
-                        &x.stmts()
+                        x.stmts()
                             .map_windows(|[a, b]| {
                                 format!(
                                     "{}{}",

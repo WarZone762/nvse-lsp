@@ -7,7 +7,7 @@ use crate::{
     db::{Database, Lookup},
     doc::Doc,
     hir::{
-        ty::{Symbol, Type},
+        ty::{classes, Symbol, Type},
         HirNode,
     },
     syntax_node::TokenKind,
@@ -31,22 +31,22 @@ impl Doc {
         for (name, sym) in self.collect_visible_symbols(db, &hir_node, prev_text) {
             let (ty, detail) = match sym {
                 Symbol::Local(file_id, x) => {
-                    let ty = x.type_(db, file_id).narrowest;
+                    let ty = x.type_(db, file_id);
                     let detail = ty.to_string_with_name(&name, 0);
                     (ty, detail)
                 }
                 Symbol::Global(gdb, name) => {
-                    let ty = gdb.lookup(db).globals.get(&name).unwrap().narrowest.clone();
+                    let ty = gdb.lookup(db).globals.get(&name).unwrap().clone();
                     let detail =
                         format!("{}\n\nFrom: {}", ty.to_string_with_name(&name, 0), db[gdb].name);
                     (ty, detail)
                 }
             };
             items.push(CompletionItem {
-                kind: Some(match ty {
+                kind: Some(match &ty {
                     Type::Function(_) => CompletionItemKind::FUNCTION,
-                    Type::Record(_) => CompletionItemKind::STRUCT,
-                    Type::Form(_) => CompletionItemKind::CONSTANT,
+                    Type::Class(c) if c.name == classes::RECORD => CompletionItemKind::STRUCT,
+                    Type::Class(c) if c.is_form() => CompletionItemKind::CONSTANT,
                     _ => CompletionItemKind::VARIABLE,
                 }),
                 detail: Some(detail),

@@ -4,27 +4,60 @@ use la_arena::Idx;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    db::{Database, Lookup},
-    hir::ty::{FunctionSignature, InferredType, Type},
+    db::{Database, FileId, Lookup},
+    hir::ty::{FunctionSignature, Type},
 };
 
 #[derive(Debug)]
 pub struct GlobalsDatabase {
     pub name: String,
-    pub globals: HashMap<String, InferredType>,
+    pub globals: HashMap<String, Type>,
+    base_globals: HashMap<String, Type>,
+    file_globals: HashMap<FileId, HashMap<String, Type>>,
 }
 
 impl GlobalsDatabase {
     pub fn new(name: String) -> Self {
-        Self { name, globals: HashMap::new() }
+        Self {
+            name,
+            globals: HashMap::new(),
+            base_globals: HashMap::new(),
+            file_globals: HashMap::new(),
+        }
     }
 
-    pub fn add_global(&mut self, name: String, ty: InferredType) {
+    pub fn add_global(&mut self, name: String, ty: Type) {
+        self.base_globals.insert(name.clone(), ty.clone());
         self.globals.insert(name, ty);
+    }
+
+    pub fn set_file_globals(&mut self, file_id: FileId, contributions: HashMap<String, Type>) {
+        self.file_globals.insert(file_id, contributions);
+        self.rebuild_merged();
+    }
+
+    pub fn drop_file(&mut self, file_id: FileId) {
+        if self.file_globals.remove(&file_id).is_some() {
+            self.rebuild_merged();
+        }
+    }
+
+    fn rebuild_merged(&mut self) {
+        self.globals = self.base_globals.clone();
+        for file_map in self.file_globals.values() {
+            for (name, ty) in file_map {
+                let merged = if let Some(existing) = self.globals.get(name) {
+                    existing.union(ty)
+                } else {
+                    ty.clone()
+                };
+                self.globals.insert(name.clone(), merged);
+            }
+        }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GlobalsDatabaseId(pub Idx<GlobalsDatabase>);
 
 impl Lookup for GlobalsDatabaseId {
@@ -41,6 +74,16 @@ pub enum Form {
     Quest { script: Option<String> },
     Any,
     Other(FormType),
+}
+
+impl Form {
+    pub fn class_name(&self) -> &'static str {
+        match self {
+            Form::Quest { .. } => "Quest",
+            Form::Any => "Form",
+            Form::Other(ft) => ft.class_name(),
+        }
+    }
 }
 
 impl Display for Form {
@@ -81,12 +124,12 @@ pub struct FnData {
     pub desc: Option<String>,
 }
 
-impl From<FnData> for InferredType {
+impl From<FnData> for Type {
     fn from(value: FnData) -> Self {
-        Self::concrete(Type::Function(Box::new(FunctionSignature {
-            ret: InferredType::from(value.ret_type).narrowest,
-            params: value.params.into_iter().map(|x| InferredType::from(x).narrowest).collect(),
-        })))
+        Type::Function(Box::new(FunctionSignature {
+            ret: Type::from(value.ret_type),
+            params: value.params.into_iter().map(Type::from).collect(),
+        }))
     }
 }
 
@@ -97,14 +140,10 @@ pub struct FnParamData {
     optional: bool,
 }
 
-impl From<FnParamData> for InferredType {
+impl From<FnParamData> for Type {
     fn from(value: FnParamData) -> Self {
-        let mut ty = Self::from(value.r#type);
-        if value.optional {
-            ty.widest = Type::Union(vec![ty.widest, Type::Void]);
-            ty.narrowest = Type::Union(vec![ty.narrowest, Type::Void]);
-        }
-        ty
+        let ty = Type::from(value.r#type);
+        if value.optional { Type::Union(vec![ty, Type::void()]) } else { ty }
     }
 }
 
@@ -197,120 +236,110 @@ pub enum TypeName {
     WorldSpace,
 }
 
-impl From<TypeName> for InferredType {
+impl From<TypeName> for Type {
     fn from(value: TypeName) -> Self {
         match value {
-            TypeName::Ambiguous => Self::any(),
-            TypeName::AnyType => Self::any(),
-            TypeName::Array => Self::array(),
-            TypeName::ArrayIndex => Self::number(),
-            TypeName::Bool => Self::bool(),
-            TypeName::Double => Self::number(),
-            TypeName::Float => Self::number(),
-            TypeName::Integer => Self::number(),
-            TypeName::MapMarker => Self::ref_(),
-            TypeName::Number => Self::number(),
-            TypeName::Object => Self::ref_(),
-            TypeName::ObjectID => Self::ref_(),
-            TypeName::ObjectRef => Self::ref_(),
-            TypeName::OneOrZero => Self::bool(),
-            TypeName::Owner => Self::ref_(),
-            TypeName::QuestStage => Self::number(),
-            TypeName::ScriptVar => Self::any(),
-            TypeName::String => Self::string(),
-            TypeName::StringOrNumber => {
-                Self::concrete(Type::Union(vec![Type::String, Type::Number]))
-            }
-            TypeName::StringVar => Self::string(),
-            TypeName::Unk2E => Self::any(),
-            TypeName::Unknown => Self::any(),
-            TypeName::Variable => Self::any(),
-            TypeName::VariableName => Self::any(),
+            TypeName::Ambiguous | TypeName::AnyType => Type::Any,
+            TypeName::Array => Type::map(Type::Any, Type::Any),
+            TypeName::ArrayIndex
+            | TypeName::Double
+            | TypeName::Float
+            | TypeName::Integer
+            | TypeName::Number
+            | TypeName::QuestStage => Type::number(),
+            TypeName::Bool | TypeName::OneOrZero => Type::bool_(),
+            TypeName::MapMarker
+            | TypeName::Object
+            | TypeName::ObjectID
+            | TypeName::ObjectRef
+            | TypeName::Owner => Type::ref_(),
+            TypeName::String | TypeName::StringVar => Type::string(),
+            TypeName::StringOrNumber => Type::Union(vec![Type::string(), Type::number()]),
+            TypeName::ScriptVar
+            | TypeName::Unk2E
+            | TypeName::Unknown
+            | TypeName::Variable
+            | TypeName::VariableName => Type::Any,
+            TypeName::Slice | TypeName::Pair => Type::Any,
+            TypeName::ActorValue
+            | TypeName::Alignment
+            | TypeName::AnimationGroup
+            | TypeName::Axis
+            | TypeName::CrimeType
+            | TypeName::CriticalStage
+            | TypeName::EquipType
+            | TypeName::FormType
+            | TypeName::MiscStat
+            | TypeName::Sex => Type::Any,
 
-            // TODO
-            TypeName::Slice => Self::any(),
-            TypeName::Pair => Self::any(),
-
-            // TODO: enums
-            TypeName::ActorValue => Self::any(),
-            TypeName::Alignment => Self::any(),
-            TypeName::AnimationGroup => Self::any(),
-            TypeName::Axis => Self::any(),
-            TypeName::CrimeType => Self::any(),
-            TypeName::CriticalStage => Self::any(),
-            TypeName::EquipType => Self::any(),
-            TypeName::FormType => Self::any(),
-            TypeName::MiscStat => Self::any(),
-            TypeName::Sex => Self::any(),
-
-            TypeName::AIPackage => Self::concrete(Type::Form(Form::Other(FormType::PACK))),
-            TypeName::Actor => Self::concrete(Type::Form(Form::Other(FormType::ACHR))),
-            TypeName::ActorBase => Self::concrete(Type::Form(Form::Other(FormType::ACHR))),
-            TypeName::AnyForm => Self::concrete(Type::Form(Form::Any)),
-            TypeName::CaravanDeck => Self::concrete(Type::Form(Form::Other(FormType::CDCK))),
-            TypeName::Casino => Self::concrete(Type::Form(Form::Other(FormType::CSNO))),
-            TypeName::Cell => Self::concrete(Type::Form(Form::Other(FormType::CELL))),
-            TypeName::Challenge => Self::concrete(Type::Form(Form::Other(FormType::CHAL))),
-            TypeName::Class => Self::concrete(Type::Form(Form::Other(FormType::CLAS))),
-            TypeName::CombatStyle => Self::concrete(Type::Form(Form::Other(FormType::CSTY))),
-            TypeName::Container => Self::concrete(Type::Form(Form::Other(FormType::CONT))),
-            TypeName::EffectShader => Self::concrete(Type::Form(Form::Other(FormType::EFSH))),
-            TypeName::EncounterZone => Self::concrete(Type::Form(Form::Other(FormType::ECZN))),
-            TypeName::Faction => Self::concrete(Type::Form(Form::Other(FormType::FACT))),
-            TypeName::Form => Self::concrete(Type::Form(Form::Any)),
-            TypeName::FormList => Self::concrete(Type::Form(Form::Other(FormType::FLST))),
-            TypeName::Furniture => Self::concrete(Type::Form(Form::Other(FormType::FURN))),
-            TypeName::Global => Self::concrete(Type::Form(Form::Other(FormType::GLOB))),
-            TypeName::IdleForm => Self::concrete(Type::Form(Form::Other(FormType::IDLE))),
-            TypeName::ImageSpace => Self::concrete(Type::Form(Form::Other(FormType::IMGS))),
-            TypeName::ImageSpaceModifier => Self::concrete(Type::Form(Form::Other(FormType::IMAD))),
-            TypeName::InvObjectOrFormList => Self::concrete(Type::Union(vec![
-                Type::Form(Form::Other(FormType::ALCH)),
-                Type::Form(Form::Other(FormType::AMMO)),
-                Type::Form(Form::Other(FormType::ARMO)),
-                Type::Form(Form::Other(FormType::BOOK)),
-                Type::Form(Form::Other(FormType::CCRD)),
-                Type::Form(Form::Other(FormType::CHIP)),
-                Type::Form(Form::Other(FormType::CMNY)),
-                Type::Form(Form::Other(FormType::FLST)),
-                Type::Form(Form::Other(FormType::IMOD)),
-                Type::Form(Form::Other(FormType::KEYM)),
-                Type::Form(Form::Other(FormType::MISC)),
-                Type::Form(Form::Other(FormType::WEAP)),
-            ])),
-            TypeName::LeveledChar => Self::concrete(Type::Form(Form::Other(FormType::LVLN))),
-            TypeName::LeveledCreature => Self::concrete(Type::Form(Form::Other(FormType::LVLC))),
-            TypeName::LeveledItem => Self::concrete(Type::Form(Form::Other(FormType::LVLI))),
-            TypeName::LeveledOrBaseChar => Self::concrete(Type::Union(vec![
-                Type::Form(Form::Other(FormType::ACHR)),
-                Type::Form(Form::Other(FormType::LVLN)),
-            ])),
-            TypeName::LeveledOrBaseCreature => Self::concrete(Type::Union(vec![
-                Type::Form(Form::Other(FormType::ACRE)),
-                Type::Form(Form::Other(FormType::LVLC)),
-            ])),
-            TypeName::MagicEffect => Self::concrete(Type::Form(Form::Other(FormType::MGEF))),
-            TypeName::MagicItem => Self::concrete(Type::Form(Form::Other(FormType::ENCH))),
-            TypeName::Message => Self::concrete(Type::Form(Form::Other(FormType::MESG))),
-            TypeName::NPC => Self::concrete(Type::Form(Form::Other(FormType::NPC_))),
-            TypeName::NonFormList => Self::concrete(Type::Form(Form::Any)),
-            TypeName::Note => Self::concrete(Type::Form(Form::Other(FormType::NOTE))),
-            TypeName::Perk => Self::concrete(Type::Form(Form::Other(FormType::PERK))),
-            TypeName::Quest => Self::concrete(Type::Form(Form::Quest { script: None })),
-            TypeName::Race => Self::concrete(Type::Form(Form::Other(FormType::RACE))),
-            TypeName::Region => Self::concrete(Type::Form(Form::Other(FormType::REGN))),
-            TypeName::Reputation => Self::concrete(Type::Form(Form::Other(FormType::REPU))),
-            TypeName::Sound => Self::concrete(Type::Form(Form::Other(FormType::SOUN))),
-            TypeName::SoundFile => Self::concrete(Type::Form(Form::Other(FormType::MUSC))),
-            TypeName::SpellItem => Self::concrete(Type::Form(Form::Other(FormType::SPEL))),
-            TypeName::Topic => Self::concrete(Type::Form(Form::Other(FormType::DIAL))),
-            TypeName::WeatherID => Self::concrete(Type::Form(Form::Other(FormType::WTHR))),
-            TypeName::WorldSpace => Self::concrete(Type::Form(Form::Other(FormType::WRLD))),
+            TypeName::AIPackage => Type::form(Form::Other(self::FormType::PACK)),
+            TypeName::Actor => Type::form(Form::Other(self::FormType::ACHR)),
+            TypeName::ActorBase => Type::form(Form::Other(self::FormType::ACHR)),
+            TypeName::AnyForm => Type::form(Form::Any),
+            TypeName::CaravanDeck => Type::form(Form::Other(self::FormType::CDCK)),
+            TypeName::Casino => Type::form(Form::Other(self::FormType::CSNO)),
+            TypeName::Cell => Type::form(Form::Other(self::FormType::CELL)),
+            TypeName::Challenge => Type::form(Form::Other(self::FormType::CHAL)),
+            TypeName::Class => Type::form(Form::Other(self::FormType::CLAS)),
+            TypeName::CombatStyle => Type::form(Form::Other(self::FormType::CSTY)),
+            TypeName::Container => Type::form(Form::Other(self::FormType::CONT)),
+            TypeName::EffectShader => Type::form(Form::Other(self::FormType::EFSH)),
+            TypeName::EncounterZone => Type::form(Form::Other(self::FormType::ECZN)),
+            TypeName::Faction => Type::form(Form::Other(self::FormType::FACT)),
+            TypeName::Form => Type::form(Form::Any),
+            TypeName::FormList => Type::form(Form::Other(self::FormType::FLST)),
+            TypeName::Furniture => Type::form(Form::Other(self::FormType::FURN)),
+            TypeName::Global => Type::form(Form::Other(self::FormType::GLOB)),
+            TypeName::IdleForm => Type::form(Form::Other(self::FormType::IDLE)),
+            TypeName::ImageSpace => Type::form(Form::Other(self::FormType::IMGS)),
+            TypeName::ImageSpaceModifier => Type::form(Form::Other(self::FormType::IMAD)),
+            TypeName::InvObjectOrFormList => Type::Union(vec![
+                Type::form(Form::Other(self::FormType::ALCH)),
+                Type::form(Form::Other(self::FormType::AMMO)),
+                Type::form(Form::Other(self::FormType::ARMO)),
+                Type::form(Form::Other(self::FormType::BOOK)),
+                Type::form(Form::Other(self::FormType::CCRD)),
+                Type::form(Form::Other(self::FormType::CHIP)),
+                Type::form(Form::Other(self::FormType::CMNY)),
+                Type::form(Form::Other(self::FormType::FLST)),
+                Type::form(Form::Other(self::FormType::IMOD)),
+                Type::form(Form::Other(self::FormType::KEYM)),
+                Type::form(Form::Other(self::FormType::MISC)),
+                Type::form(Form::Other(self::FormType::WEAP)),
+            ]),
+            TypeName::LeveledChar => Type::form(Form::Other(self::FormType::LVLN)),
+            TypeName::LeveledCreature => Type::form(Form::Other(self::FormType::LVLC)),
+            TypeName::LeveledItem => Type::form(Form::Other(self::FormType::LVLI)),
+            TypeName::LeveledOrBaseChar => Type::Union(vec![
+                Type::form(Form::Other(self::FormType::ACHR)),
+                Type::form(Form::Other(self::FormType::LVLN)),
+            ]),
+            TypeName::LeveledOrBaseCreature => Type::Union(vec![
+                Type::form(Form::Other(self::FormType::ACRE)),
+                Type::form(Form::Other(self::FormType::LVLC)),
+            ]),
+            TypeName::MagicEffect => Type::form(Form::Other(self::FormType::MGEF)),
+            TypeName::MagicItem => Type::form(Form::Other(self::FormType::ENCH)),
+            TypeName::Message => Type::form(Form::Other(self::FormType::MESG)),
+            TypeName::NPC => Type::form(Form::Other(self::FormType::NPC_)),
+            TypeName::NonFormList => Type::form(Form::Any),
+            TypeName::Note => Type::form(Form::Other(self::FormType::NOTE)),
+            TypeName::Perk => Type::form(Form::Other(self::FormType::PERK)),
+            TypeName::Quest => Type::form(Form::Quest { script: None }),
+            TypeName::Race => Type::form(Form::Other(self::FormType::RACE)),
+            TypeName::Region => Type::form(Form::Other(self::FormType::REGN)),
+            TypeName::Reputation => Type::form(Form::Other(self::FormType::REPU)),
+            TypeName::Sound => Type::form(Form::Other(self::FormType::SOUN)),
+            TypeName::SoundFile => Type::form(Form::Other(self::FormType::MUSC)),
+            TypeName::SpellItem => Type::form(Form::Other(self::FormType::SPEL)),
+            TypeName::Topic => Type::form(Form::Other(self::FormType::DIAL)),
+            TypeName::WeatherID => Type::form(Form::Other(self::FormType::WTHR)),
+            TypeName::WorldSpace => Type::form(Form::Other(self::FormType::WRLD)),
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FormData {
     #[serde(rename = "type")]
     pub type_: FormType,
@@ -318,112 +347,28 @@ pub struct FormData {
     pub script: Option<String>,
 }
 
-#[allow(clippy::upper_case_acronyms, dead_code)]
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum FormType {
-    ACHR,
-    ACRE,
-    ACTI,
-    ADDN,
-    ALCH,
-    ALOC,
-    AMEF,
-    AMMO,
-    ANIO,
-    ARMA,
-    ARMO,
-    ASPC,
-    AVIF,
-    BOOK,
-    BPTD,
-    CAMS,
-    CCRD,
-    CDCK,
-    CELL,
-    CHAL,
-    CHIP,
-    CLAS,
-    CLMT,
-    CMNY,
-    CONT,
-    CPTH,
-    CREA,
-    CSNO,
-    CSTY,
-    DEBR,
-    DEHY,
-    DIAL,
-    DOBJ,
-    DOOR,
-    ECZN,
-    EFSH,
-    ENCH,
-    EXPL,
-    EYES,
-    FACT,
-    FLST,
-    FURN,
-    GLOB,
-    GMST,
-    GRAS,
-    HAIR,
-    HDPT,
-    HUNG,
-    IDLE,
-    IDLM,
-    IMAD,
-    IMGS,
-    IMOD,
-    INGR,
-    IPCT,
-    IPDS,
-    KEYM,
-    LGTM,
-    LIGH,
-    LSCR,
-    LSCT,
-    LTEX,
-    LVLC,
-    LVLI,
-    LVLN,
-    MESG,
-    MGEF,
-    MICN,
-    MISC,
-    MSET,
-    MSTT,
-    MUSC,
-    NAVM,
-    NOTE,
-    NPC_,
-    PACK,
-    PERK,
-    PGRE,
-    PLYR,
-    PROJ,
-    PWAT,
-    QUST,
-    RACE,
-    RADS,
-    RCCT,
-    RCPE,
-    REFR,
-    REGN,
-    REPU,
-    RGDL,
-    SCOL,
-    SCPT,
-    SLPD,
-    SOUN,
-    SPEL,
-    STAT,
-    TACT,
-    TERM,
-    TREE,
-    TXST,
-    VTYP,
-    WATR,
-    WEAP,
-    WRLD,
-    WTHR,
+macro_rules! form_type_enum {
+    ($($variant:ident),* $(,)?) => {
+        #[allow(clippy::upper_case_acronyms, dead_code)]
+        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+        pub enum FormType { $($variant),* }
+
+        impl FormType {
+            pub fn class_name(&self) -> &'static str {
+                match self {
+                    $(FormType::$variant => stringify!($variant),)*
+                }
+            }
+        }
+    }
 }
+
+form_type_enum!(
+    ACHR, ACRE, ACTI, ADDN, ALCH, ALOC, AMEF, AMMO, ANIO, ARMA, ARMO, ASPC, AVIF, BOOK, BPTD, CAMS,
+    CCRD, CDCK, CELL, CHAL, CHIP, CLAS, CLMT, CMNY, CONT, CPTH, CREA, CSNO, CSTY, DEBR, DEHY, DIAL,
+    DOBJ, DOOR, ECZN, EFSH, ENCH, EXPL, EYES, FACT, FLST, FURN, GLOB, GMST, GRAS, HAIR, HDPT, HUNG,
+    IDLE, IDLM, IMAD, IMGS, IMOD, INGR, IPCT, IPDS, KEYM, LGTM, LIGH, LSCR, LSCT, LTEX, LVLC, LVLI,
+    LVLN, MESG, MGEF, MICN, MISC, MSET, MSTT, MUSC, NAVM, NOTE, NPC_, PACK, PERK, PGRE, PLYR, PROJ,
+    PWAT, QUST, RACE, RADS, RCCT, RCPE, REFR, REGN, REPU, RGDL, SCOL, SCPT, SLPD, SOUN, SPEL, STAT,
+    TACT, TERM, TREE, TXST, VTYP, WATR, WEAP, WRLD, WTHR,
+);

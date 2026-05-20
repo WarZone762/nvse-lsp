@@ -104,23 +104,47 @@ impl Backend {
         }
 
         let start = time::Instant::now();
-        let total = db.doc_metas.len();
-        let progress = ProgressReporter::start(
-            &self.client,
-            "analyzeWorkspace".into(),
-            "Analyzing Workspace".into(),
-            Some(format!("0 / {total}")),
-            Some(0),
-        )
-        .await;
+        let mut current_pass = None;
+        let mut progress: Option<ProgressReporter<'_>> = None;
+        let mut i = 0usize;
 
-        for (i, _) in db.analyze_workspace().enumerate() {
-            progress.report(Some(format!("{i} / {total}")), Some((i * 100 / total) as _)).await;
+        for (pass, total, _doc) in db.analyze_workspace() {
+            if current_pass != Some(pass) {
+                if let Some(p) = progress.take() {
+                    p.end(None).await;
+                }
+                let title = if pass == 0 {
+                    "Analyzing Workspace".into()
+                } else {
+                    format!("Analyzing Workspace (pass {})", pass + 1)
+                };
+                progress = Some(
+                    ProgressReporter::start(
+                        &self.client,
+                        format!("analyzeWorkspace{pass}"),
+                        title,
+                        Some(format!("0 / {total}")),
+                        Some(0),
+                    )
+                    .await,
+                );
+                current_pass = Some(pass);
+                i = 0;
+            }
+            i += 1;
+            if let Some(p) = &progress {
+                p.report(Some(format!("{i} / {total}")), Some((i * 100 / total) as _))
+                    .await;
+            }
         }
 
-        progress
-            .end(Some(format!("Finished analyzing workspace {} ms", start.elapsed().as_millis())))
+        if let Some(p) = progress {
+            p.end(Some(format!(
+                "Finished analyzing workspace {} ms",
+                start.elapsed().as_millis()
+            )))
             .await;
+        }
     }
 
     pub async fn add_doc(&self, doc: TextDocumentItem) {
