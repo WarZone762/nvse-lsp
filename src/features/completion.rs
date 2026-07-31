@@ -7,15 +7,15 @@ use crate::{
     db::{Database, Lookup},
     doc::Doc,
     hir::{
-        ty::{classes, Symbol, Type},
         HirNode,
+        ty::{Symbol, Type, classes},
     },
     syntax_node::TokenKind,
 };
 
 impl Doc {
     pub fn completion(&self, db: &Database, pos: Position) -> Option<CompletionResponse> {
-        let root = self.hir(db);
+        let root = &db[self.0].hir;
         let offset = self.offset_at(db, pos);
         let token = root.node.syntax().nearest_token(offset)?;
         let hir_node = db.syntax_to_hir(**self, token.parent()?)?;
@@ -26,7 +26,7 @@ impl Doc {
         let prev_token = root.node.syntax().token_at_offset(offset);
         let prev_text = prev_token
             .filter(|x| x.kind == TokenKind::IDENT)
-            .map(|x| &x.text(self.text(db))[..(offset - x.offset + 1) as usize]);
+            .map(|x| &x.text(&db[self.0].text)[..(offset - x.offset + 1) as usize]);
 
         for (name, sym) in self.collect_visible_symbols(db, &hir_node, prev_text) {
             let (ty, detail) = match sym {
@@ -64,12 +64,12 @@ impl Doc {
         hir_node: &HirNode,
         starts_with: Option<&str>,
     ) -> Vec<(String, Symbol)> {
-        let script_db = self.script_db(db);
+        let script_db = &db[self.0].script_db;
 
         let mut symbols = vec![];
 
         match hir_node {
-            HirNode::Script(x) => symbols.extend(x.hir(db).sym_table.map.clone()),
+            HirNode::Script(x) => symbols.extend(db[*x].hir.sym_table.map.clone()),
             HirNode::Block(x) => symbols.extend(x.lookup(script_db).sym_table.map.clone()),
             _ => (),
         }
@@ -77,7 +77,7 @@ impl Doc {
         if let Some(ast_node) = hir_node.node(db, script_db) {
             for ancestor in ast_node.syntax().clone().ancestors() {
                 match db.syntax_to_hir(**self, ancestor) {
-                    Some(HirNode::Script(x)) => symbols.extend(x.hir(db).sym_table.map.clone()),
+                    Some(HirNode::Script(x)) => symbols.extend(db[x].hir.sym_table.map.clone()),
                     Some(HirNode::Block(x)) => {
                         symbols.extend(x.lookup(script_db).sym_table.map.clone())
                     }

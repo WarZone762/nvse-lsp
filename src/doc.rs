@@ -4,7 +4,7 @@ use tower_lsp::lsp_types::*;
 
 use crate::{
     db::{Database, FileId, Lookup},
-    hir::{ty::Symbol, Expr, HirNode},
+    hir::{Expr, HirNode, ty::Symbol},
     tree_builder,
 };
 
@@ -21,7 +21,7 @@ impl Deref for Doc {
 
 impl Doc {
     pub fn diagnostics<'a>(&'a self, db: &'a Database) -> impl Iterator<Item = Diagnostic> + 'a {
-        self.meta(db).diagnostics.iter().map(|d| {
+        db[self.0].meta.diagnostics.iter().map(|d| {
             let start = self.pos_at(db, d.offset);
             let end = self.pos_at(db, d.offset + d.len);
             Diagnostic {
@@ -34,7 +34,7 @@ impl Doc {
     }
 
     pub fn resolve(&self, db: &Database, node: HirNode) -> Option<Symbol> {
-        let script_db = self.script_db(db);
+        let script_db = &db[self.0].script_db;
 
         match node {
             HirNode::Expr(x) => match x.lookup(script_db) {
@@ -47,7 +47,7 @@ impl Doc {
     }
 
     pub fn references(&self, db: &Database, sym: Symbol) -> impl Iterator<Item = HirNode> {
-        let script_db = self.script_db(db);
+        let script_db = &db[self.0].script_db;
 
         HirNode::Script(**self)
             .dfs(db, script_db)
@@ -56,7 +56,7 @@ impl Doc {
 
     pub fn offset_at(&self, db: &Database, mut pos: Position) -> u32 {
         let mut offset = 0;
-        let mut chars = self.text(db).chars();
+        let mut chars = db[self.0].text.chars();
         while let Some(c) = chars.next()
             && pos.line != 0
         {
@@ -72,7 +72,8 @@ impl Doc {
     pub fn pos_at(&self, db: &Database, offset: u32) -> Position {
         let (mut line, mut character) = (0, 0);
 
-        for (_, c) in self.text(db).chars().enumerate().take_while(|(i, _)| (*i as u32) < offset) {
+        for (_, c) in db[self.0].text.chars().enumerate().take_while(|(i, _)| (*i as u32) < offset)
+        {
             if c == '\n' {
                 character = 0;
                 line += 1;

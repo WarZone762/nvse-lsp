@@ -1,4 +1,4 @@
-use db::{Database, FileId};
+use db::FileId;
 
 use super::*;
 use crate::{
@@ -6,28 +6,25 @@ use crate::{
     syntax_node::{Token, TokenKind},
 };
 
-pub fn lower(db: &mut db::Database, file_id: db::FileId, script: ast::Script) {
-    let mut ctx = LowerCtx::new(db, file_id);
+pub fn lower(text: &str, file_id: db::FileId, script: ast::Script) -> (Script, ScriptDatabase) {
+    let mut ctx = LowerCtx::new(text, file_id);
     let script = ctx.script(script);
     let script_db = ctx.finish();
-    if let Some(name) = &script.name {
-        db.globals.insert(name.lookup(&script_db).name.clone(), Symbol::Local(file_id, *name));
-    }
-    db.hir_map.insert(file_id.0, script);
-    db.script_db_map.insert(file_id.0, script_db);
+
+    (script, script_db)
 }
 
 #[derive(Debug)]
 struct LowerCtx<'a> {
-    db: &'a Database,
+    text: &'a str,
     file_id: FileId,
     script_db: ScriptDatabase,
     sym_tbl_stack: Vec<SymbolTable>,
 }
 
 impl<'a> LowerCtx<'a> {
-    fn new(db: &'a Database, file_id: FileId) -> Self {
-        Self { db, file_id, script_db: ScriptDatabase::new(), sym_tbl_stack: vec![] }
+    fn new(text: &'a str, file_id: FileId) -> Self {
+        Self { text, file_id, script_db: ScriptDatabase::new(), sym_tbl_stack: vec![] }
     }
 
     fn finish(self) -> ScriptDatabase {
@@ -361,7 +358,7 @@ impl<'a> LowerCtx<'a> {
     }
 
     fn token_text(&mut self, token: &Token) -> &str {
-        token.text(self.file_id.text(self.db))
+        token.text(self.text)
     }
 
     fn push_sym_tbl(&mut self) {

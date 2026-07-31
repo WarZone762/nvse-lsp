@@ -99,7 +99,7 @@ impl Backend {
             .end(Some(format!("Finished loading workspace {} ms", start.elapsed().as_millis())))
             .await;
 
-        for (doc, _) in db.doc_metas.iter() {
+        for (doc, _) in db.files.iter().enumerate() {
             self.publish_diagnostics(&db, Doc(doc.into())).await;
         }
 
@@ -133,17 +133,13 @@ impl Backend {
             }
             i += 1;
             if let Some(p) = &progress {
-                p.report(Some(format!("{i} / {total}")), Some((i * 100 / total) as _))
-                    .await;
+                p.report(Some(format!("{i} / {total}")), Some((i * 100 / total) as _)).await;
             }
         }
 
         if let Some(p) = progress {
-            p.end(Some(format!(
-                "Finished analyzing workspace {} ms",
-                start.elapsed().as_millis()
-            )))
-            .await;
+            p.end(Some(format!("Finished analyzing workspace {} ms", start.elapsed().as_millis())))
+                .await;
         }
     }
 
@@ -180,7 +176,7 @@ impl Backend {
 
     pub async fn publish_diagnostics(&self, db: &Database, doc: Doc) {
         self.client
-            .publish_diagnostics(doc.meta(db).uri.clone(), doc.diagnostics(db).collect(), None)
+            .publish_diagnostics(db[doc.0].meta.uri.clone(), doc.diagnostics(db).collect(), None)
             .await;
     }
 
@@ -391,8 +387,8 @@ struct AstNotificationParams {
 impl AstNotificationParams {
     pub fn new(db: &Database, doc: Doc) -> Self {
         Self {
-            uri: doc.meta(db).uri.clone(),
-            ast: doc.hir(db).node.syntax().tree_string(doc.text(db)),
+            uri: db[doc.0].meta.uri.clone(),
+            ast: db[doc.0].hir.node.syntax().tree_string(&db[doc.0].text),
         }
     }
 }

@@ -1,11 +1,11 @@
 use tower_lsp::lsp_types::*;
 
 use crate::{
+    Doc,
     ast::{self, AstNode},
     db::{Database, Lookup},
     hir::ty::Symbol,
     syntax_node::{NodeKind, TokenKind},
-    Doc,
 };
 
 pub fn capabilities() -> SemanticTokensServerCapabilities {
@@ -20,7 +20,7 @@ impl Doc {
     pub fn semantic_tokens(&self, db: &Database) -> Vec<SemanticToken> {
         let mut builder = SemanticTokenBuilder::new();
 
-        for t in self.hir(db).node.syntax().leafs() {
+        for t in db[self.0].hir.node.syntax().leafs() {
             let kind = if t
                 .parent()
                 .and_then(|x| {
@@ -53,7 +53,7 @@ impl Doc {
                     Symbol::Local(file_id, x) => {
                         let doc = Doc(file_id);
                         Some(
-                            x.lookup(doc.script_db(db)).node.syntax().parent()?.kind
+                            x.lookup(&db[doc.0].script_db).node.syntax().parent()?.kind
                                 == NodeKind::PARAM_LIST,
                         )
                     }
@@ -72,12 +72,13 @@ impl Doc {
             };
             let Position { mut line, character: mut pos } = self.pos_at(db, t.offset);
 
-            for line_text in t.text(self.text(db)).split('\n') {
+            for line_text in t.text(&db[self.0].text).split('\n') {
                 builder.push(&kind, None, line, pos, line_text.len() as _);
                 if t.kind == TokenKind::STR_SHARD {
                     for (i, c) in line_text.chars().enumerate() {
                         let i = i as u32;
-                        if t.text(self.text(db)).chars().nth(i.saturating_sub(1) as _) == Some('\\')
+                        if t.text(&db[self.0].text).chars().nth(i.saturating_sub(1) as _)
+                            == Some('\\')
                         {
                             continue;
                         }

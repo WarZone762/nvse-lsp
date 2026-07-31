@@ -4,7 +4,7 @@ use std::{
     rc::Rc,
 };
 
-use la_arena::{Arena, ArenaMap, Idx, RawIdx};
+use la_arena::Arena;
 use tower_lsp::lsp_types::{TextDocumentItem, Url};
 mod script;
 
@@ -22,32 +22,20 @@ use crate::{
 
 #[derive(Debug)]
 pub struct Database {
-    pub doc_metas: Arena<DocMeta>,
-    pub text_map: ArenaMap<Idx<DocMeta>, Box<str>>,
-
-    pub hir_map: ArenaMap<Idx<DocMeta>, Script>,
-    pub script_db_map: ArenaMap<Idx<DocMeta>, ScriptDatabase>,
-
-    pub type_maps: ArenaMap<Idx<DocMeta>, HashMap<ExprId, Type>>,
-    pub name_type_maps: ArenaMap<Idx<DocMeta>, HashMap<NameId, Type>>,
-
+    pub files: Vec<FileData>,
     pub globals: HashMap<String, Symbol>,
     pub globals_dbs: Arena<GlobalsDatabase>,
     pub globals_db_name_map: HashMap<String, GlobalsDatabaseId>,
 }
 
+// TODO: remove
 unsafe impl Send for Database {}
 unsafe impl Sync for Database {}
 
 impl Database {
     pub fn new() -> Self {
         let mut this = Self {
-            doc_metas: Arena::new(),
-            text_map: ArenaMap::new(),
-            hir_map: ArenaMap::new(),
-            script_db_map: ArenaMap::new(),
-            type_maps: ArenaMap::new(),
-            name_type_maps: ArenaMap::new(),
+            files: vec![],
             globals: HashMap::new(),
             globals_dbs: Arena::new(),
             globals_db_name_map: HashMap::new(),
@@ -119,12 +107,11 @@ impl Database {
             return Some(HirNode::Script(file_id));
         }
 
-        let script_db = file_id.script_db(self);
-        script_db.syntax_to_hir(self, file_id, node)
+        self[file_id].script_db.syntax_to_hir(self, file_id, node)
     }
 
     pub fn resolve(&self, file_id: FileId, name_ref: &NameRef) -> Option<&Symbol> {
-        let script_db = file_id.script_db(self);
+        let script_db = &self[file_id].script_db;
         name_ref
             .node
             .syntax()
@@ -132,7 +119,7 @@ impl Database {
             .ancestors()
             .find_map(|x| match self.syntax_to_hir(file_id, x)? {
                 HirNode::Block(x) => x.lookup(script_db).sym_table.map.get(&name_ref.name),
-                HirNode::Script(x) => x.hir(self).sym_table.map.get(&name_ref.name),
+                HirNode::Script(x) => self[x].hir.sym_table.map.get(&name_ref.name),
                 _ => None,
             })
             .or_else(|| self.globals.get(&name_ref.name))
@@ -201,17 +188,33 @@ impl Database {
     pub fn add_doc(&mut self, doc: TextDocumentItem) -> Doc {
         if let Some(old_doc) = self.doc(&doc.uri) {
             self.update_doc_text(*old_doc, doc.text);
+
             return old_doc;
         }
         let TextDocumentItem { uri, language_id, version, text } = doc;
+
         let mut meta = DocMeta::new(uri, language_id);
         meta.version = version;
+
         let (root, diagnostics) = parse_str(&text);
         meta.diagnostics = diagnostics;
-        let id = FileId(self.doc_metas.alloc(meta));
-        self.text_map.insert(id.0, text.into_boxed_str());
-        lower::lower(self, id, root);
-        Doc(id)
+
+        let file_id = FileId(self.files.len());
+
+        let (hir, script_db) = lower::lower(&text, file_id, root);
+        self.register_script_name(file_id, &hir, &script_db);
+
+        let file_data = FileData {
+            meta,
+            text: text.into_boxed_str(),
+            hir,
+            script_db,
+            types: HashMap::new(),
+            name_types: HashMap::new(),
+        };
+        self.files.push(file_data);
+
+        Doc(file_id)
     }
 
     pub fn add_globals_db(&mut self, name: &str) -> GlobalsDatabaseId {
@@ -226,24 +229,37 @@ impl Database {
 
     pub fn update_doc_text(&mut self, file_id: FileId, new_text: String) {
         let (root, diagnostics) = parse_str(&new_text);
-        self.doc_metas[file_id.0].diagnostics = diagnostics;
-        self.doc_metas[file_id.0].modified = true;
-        self.text_map.insert(file_id.0, new_text.into_boxed_str());
-        lower::lower(self, file_id, root);
+
+        let (hir, script_db) = lower::lower(&new_text, file_id, root);
+        self.register_script_name(file_id, &hir, &script_db);
+
+        self[file_id].meta.diagnostics = diagnostics;
+        self[file_id].meta.modified = true;
+        self[file_id].text = new_text.into_boxed_str();
+        self[file_id].hir = hir;
+        self[file_id].script_db = script_db;
+        self[file_id].types.clear();
+        self[file_id].name_types.clear();
+    }
+
+    fn register_script_name(&mut self, file_id: FileId, hir: &Script, script_db: &ScriptDatabase) {
+        if let Some(name) = &hir.name {
+            self.globals.insert(name.lookup(script_db).name.clone(), Symbol::Local(file_id, *name));
+        }
     }
 
     pub fn analyze_workspace(&mut self) -> impl Iterator<Item = (u8, usize, Doc)> + '_ {
         std::iter::from_coroutine(
             #[coroutine]
             move || {
-                let file_count = self.doc_metas.len();
+                let file_count = self.files.len();
 
                 let gdb = self.globals_db("Scriptrunner").unwrap();
                 let mut globals_snapshot = self.globals_dbs[gdb.0].globals.clone();
 
                 for i in 0..file_count {
-                    let file_id = FileId(Idx::from_raw(RawIdx::from_u32(i as u32)));
-                    if self.doc_metas[file_id.0].modified {
+                    let file_id = FileId(i);
+                    if self[file_id].meta.modified {
                         self.analyze_file(file_id);
                     }
                     yield (0, file_count, Doc(file_id));
@@ -256,7 +272,7 @@ impl Database {
                     globals_snapshot = self.globals_dbs[gdb.0].globals.clone();
 
                     for i in 0..file_count {
-                        let file_id = FileId(Idx::from_raw(RawIdx::from_u32(i as u32)));
+                        let file_id = FileId(i);
                         self.analyze_file(file_id);
                         yield (pass, file_count, Doc(file_id));
                     }
@@ -272,7 +288,7 @@ impl Database {
 
         let result = infer::infer(self, gdb, file_id);
         result.apply(self, file_id);
-        self.doc_metas[file_id.0].modified = false;
+        self[file_id].meta.modified = false;
     }
 
     pub fn sync_scriptrunner_symbols(&mut self) {
@@ -290,7 +306,21 @@ impl Database {
     }
 
     pub fn doc(&self, uri: &Url) -> Option<Doc> {
-        Some(Doc(self.doc_metas.iter().find(|(_, x)| x.uri == *uri)?.0.into()))
+        Some(Doc(self.files.iter().enumerate().find(|(_, x)| x.meta.uri == *uri)?.0.into()))
+    }
+}
+
+impl Index<FileId> for Database {
+    type Output = FileData;
+
+    fn index(&self, index: FileId) -> &Self::Output {
+        &self.files[index.0]
+    }
+}
+
+impl IndexMut<FileId> for Database {
+    fn index_mut(&mut self, index: FileId) -> &mut Self::Output {
+        &mut self.files[index.0]
     }
 }
 
@@ -308,30 +338,25 @@ impl IndexMut<GlobalsDatabaseId> for Database {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct FileId(pub Idx<DocMeta>);
-
-impl From<Idx<DocMeta>> for FileId {
-    fn from(value: Idx<DocMeta>) -> Self {
-        Self(value)
-    }
+#[derive(Debug)]
+pub struct FileData {
+    pub meta: DocMeta,
+    pub text: Box<str>,
+    pub hir: Script,
+    pub script_db: ScriptDatabase,
+    pub types: HashMap<ExprId, Type>,
+    pub name_types: HashMap<NameId, Type>,
 }
 
-impl FileId {
-    pub fn meta<'a>(&self, db: &'a Database) -> &'a DocMeta {
-        &db.doc_metas[self.0]
-    }
+// TODO: remove
+unsafe impl Sync for FileData {}
 
-    pub fn text<'a>(&self, db: &'a Database) -> &'a str {
-        &db.text_map[self.0]
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FileId(pub usize);
 
-    pub fn hir<'a>(&self, db: &'a Database) -> &'a Script {
-        &db.hir_map[self.0]
-    }
-
-    pub fn script_db<'a>(&self, db: &'a Database) -> &'a ScriptDatabase {
-        &db.script_db_map[self.0]
+impl From<usize> for FileId {
+    fn from(value: usize) -> Self {
+        Self(value)
     }
 }
 

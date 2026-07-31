@@ -12,7 +12,7 @@ use crate::{
 
 impl Doc {
     pub fn format(&self, db: &Database, opts: FormattingOptions) -> Vec<TextEdit> {
-        let root = self.hir(db);
+        let root = &db[self.0].hir;
 
         let syntax = root.node.syntax();
         let start = self.pos_at(db, syntax.offset);
@@ -632,9 +632,8 @@ impl<'a> Formatter<'a> {
     fn comments_in_range(&self, start: u32, end: u32) -> String {
         let mut buf = String::new();
         let mut last_end = start;
-        for comment in self
-            .doc
-            .hir(self.db)
+        for comment in self.db[self.doc.0]
+            .hir
             .node
             .syntax()
             .tokens_within_range(start, end)
@@ -701,7 +700,7 @@ impl<'a> Formatter<'a> {
     }
 
     fn text(&self) -> &'a str {
-        self.doc.text(self.db)
+        &self.db[self.doc.0].text
     }
 
     fn indent_str(&self) -> String {

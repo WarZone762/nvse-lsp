@@ -8,7 +8,7 @@ use crate::game_data::{Form, FormType, GlobalsDatabaseId};
 
 pub fn infer(db: &mut Database, gdb_id: GlobalsDatabaseId, file_id: FileId) -> InferResult {
     let mut ctx = InferCtx::new(db, gdb_id, file_id);
-    ctx.script(file_id.hir(db));
+    ctx.script(&db[file_id].hir);
     ctx.into_result()
 }
 
@@ -27,7 +27,7 @@ struct InferCtx<'a> {
 impl<'a> InferCtx<'a> {
     fn new(db: &'a Database, gdb_id: GlobalsDatabaseId, file_id: FileId) -> Self {
         Self {
-            script_db: file_id.script_db(db),
+            script_db: &db[file_id].script_db,
             db,
             gdb_id,
             file_id,
@@ -584,14 +584,15 @@ impl InferResult {
             db.sync_scriptrunner_symbols();
         }
 
-        db.name_type_maps.insert(file_id.0, HashMap::new());
+        let file_data = &mut db[file_id];
+        file_data.name_types = HashMap::new();
         for (name_id, ty) in self.name_types {
-            db.name_type_maps[file_id.0].insert(name_id, ty);
+            file_data.name_types.insert(name_id, ty);
         }
 
-        db.type_maps.insert(file_id.0, HashMap::new());
+        file_data.types = HashMap::new();
         for (expr_id, ty) in self.expr_types {
-            db.type_maps[file_id.0].insert(expr_id, ty);
+            file_data.types.insert(expr_id, ty);
         }
     }
 }
@@ -617,6 +618,6 @@ mod test {
 
         for _ in db.analyze_workspace() {}
 
-        println!("{}", doc.hir(&db).print_str(Printer::new(*doc, &db, doc.script_db(&db))));
+        println!("{}", db[doc.0].hir.print_str(Printer::new(*doc, &db, &db[doc.0].script_db)));
     }
 }

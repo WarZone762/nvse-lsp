@@ -13,12 +13,12 @@ impl Doc {
     pub fn rename(&self, db: &Database, pos: Position, new_name: String) -> Option<WorkspaceEdit> {
         let node = db.syntax_to_hir(
             **self,
-            self.hir(db).node.syntax().token_at_offset(self.offset_at(db, pos))?.parent()?,
+            db[self.0].hir.node.syntax().token_at_offset(self.offset_at(db, pos))?.parent()?,
         )?;
 
         let sym = self.resolve(db, node)?;
 
-        let script_db = self.script_db(db);
+        let script_db = &db[self.0].script_db;
 
         let mut changes = HashMap::new();
         let mut edits = vec![];
@@ -36,7 +36,7 @@ impl Doc {
             edits.push(TextEdit { range: Range::new(start, end), new_text: new_name.clone() })
         }
 
-        changes.insert(self.meta(db).uri.clone(), edits);
+        changes.insert(db[self.0].meta.uri.clone(), edits);
 
         Some(WorkspaceEdit {
             changes: Some(changes),

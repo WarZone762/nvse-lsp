@@ -61,7 +61,7 @@ impl HirNode {
         script_db: &'a ScriptDatabase,
     ) -> Box<dyn Iterator<Item = HirNode> + 'a> {
         match self {
-            HirNode::Script(x) => Box::new(x.hir(db).children()),
+            HirNode::Script(x) => Box::new(db[*x].hir.children()),
             HirNode::Item(x) => x.children(script_db),
             HirNode::Stmt(x) => x.children(script_db),
             HirNode::Expr(x) => x.children(script_db),
@@ -78,7 +78,7 @@ impl HirNode {
         script_db: &'a ScriptDatabase,
     ) -> Option<&'a dyn AstNode> {
         Some(match self {
-            HirNode::Script(x) => &x.hir(db).node,
+            HirNode::Script(x) => &db[*x].hir.node,
             HirNode::Item(x) => x.node(script_db)?,
             HirNode::Stmt(x) => x.node(script_db)?,
             HirNode::Expr(x) => x.node(script_db)?,
