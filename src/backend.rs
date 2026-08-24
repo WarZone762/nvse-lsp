@@ -17,7 +17,12 @@ use tower_lsp::{
     },
 };
 
-use crate::{ast::AstNode, db::Database, doc::Doc, features::*};
+use crate::{
+    ast::AstNode,
+    db::{Database, FileId},
+    doc::Doc,
+    features::*,
+};
 
 #[derive(Debug)]
 pub struct Backend {
@@ -99,8 +104,8 @@ impl Backend {
             .end(Some(format!("Finished loading workspace {} ms", start.elapsed().as_millis())))
             .await;
 
-        for (doc, _) in db.files.iter().enumerate() {
-            self.publish_diagnostics(&db, Doc(doc.into())).await;
+        for (i, _) in db.files.iter().enumerate() {
+            self.publish_diagnostics(&db.doc(FileId(i))).await;
         }
 
         let start = time::Instant::now();
@@ -145,12 +150,12 @@ impl Backend {
 
     pub async fn add_doc(&self, doc: TextDocumentItem) {
         let mut db = self.db.write().await;
-        let doc = db.add_doc(doc);
+        let file_id = db.add_doc(doc);
         for _ in db.analyze_workspace() {}
-        self.publish_diagnostics(&db, doc).await;
+        self.publish_diagnostics(&db.doc(file_id)).await;
         #[cfg(debug_assertions)]
         self.client
-            .send_notification::<AstNotification>(AstNotificationParams::new(&db, doc))
+            .send_notification::<AstNotification>(AstNotificationParams::new(&db.doc(file_id)))
             .await;
     }
 
@@ -161,27 +166,26 @@ impl Backend {
     ) -> Result<()> {
         let mut db = self.db.write().await;
 
-        let doc = Self::doc(&db, &uri)?;
+        let file_id = Self::find_file(&db, &uri)?;
         for change in changes {
-            db.update_doc_text(*doc, change.text)
+            db.update_doc_text(file_id, change.text)
         }
         for _ in db.analyze_workspace() {}
-        self.publish_diagnostics(&db, doc).await;
+        let doc = db.doc(file_id);
+        self.publish_diagnostics(&doc).await;
         #[cfg(debug_assertions)]
-        self.client
-            .send_notification::<AstNotification>(AstNotificationParams::new(&db, doc))
-            .await;
+        self.client.send_notification::<AstNotification>(AstNotificationParams::new(&doc)).await;
         Ok(())
     }
 
-    pub async fn publish_diagnostics(&self, db: &Database, doc: Doc) {
+    pub async fn publish_diagnostics(&self, doc: &Doc<'_>) {
         self.client
-            .publish_diagnostics(db[doc.0].meta.uri.clone(), doc.diagnostics(db).collect(), None)
+            .publish_diagnostics(doc.meta.uri.clone(), doc.diagnostics().collect(), None)
             .await;
     }
 
-    pub fn doc(db: &Database, uri: &Url) -> Result<Doc> {
-        db.doc(uri).ok_or_else(|| request_failed(format!("failed to get document {uri}")))
+    pub fn find_file(db: &Database, uri: &Url) -> Result<FileId> {
+        db.find_file(uri).ok_or_else(|| request_failed(format!("failed to get document {uri}")))
     }
 }
 
@@ -237,16 +241,16 @@ impl LanguageServer for Backend {
     async fn completion(&self, params: CompletionParams) -> Result<Option<CompletionResponse>> {
         let db = self.db.read().await;
         let pos_params = params.text_document_position;
-        let doc = Self::doc(&db, &pos_params.text_document.uri)?;
+        let doc = db.doc(Self::find_file(&db, &pos_params.text_document.uri)?);
 
-        Ok(doc.completion(&db, pos_params.position))
+        Ok(doc.completion(pos_params.position))
     }
 
     async fn formatting(&self, params: DocumentFormattingParams) -> Result<Option<Vec<TextEdit>>> {
         let db = self.db.read().await;
-        let doc = Self::doc(&db, &params.text_document.uri)?;
+        let doc = db.doc(Self::find_file(&db, &params.text_document.uri)?);
 
-        let res = doc.format(&db, params.options);
+        let res = doc.format(params.options);
 
         drop(db);
         self.update_doc(params.text_document.uri, vec![TextDocumentContentChangeEvent {
@@ -262,9 +266,9 @@ impl LanguageServer for Backend {
     async fn hover(&self, params: HoverParams) -> Result<Option<Hover>> {
         let db = self.db.read().await;
         let pos_params = params.text_document_position_params;
-        let doc = Self::doc(&db, &pos_params.text_document.uri)?;
+        let doc = db.doc(Self::find_file(&db, &pos_params.text_document.uri)?);
 
-        Ok(doc.hover(&db, pos_params.position))
+        Ok(doc.hover(pos_params.position))
     }
 
     async fn goto_definition(
@@ -273,27 +277,23 @@ impl LanguageServer for Backend {
     ) -> Result<Option<GotoDefinitionResponse>> {
         let db = self.db.read().await;
         let pos_params = params.text_document_position_params;
-        let doc = Self::doc(&db, &pos_params.text_document.uri)?;
+        let doc = db.doc(Self::find_file(&db, &pos_params.text_document.uri)?);
 
-        Ok(doc.goto_def(&db, pos_params.position))
+        Ok(doc.goto_def(pos_params.position))
     }
 
     async fn references(&self, params: ReferenceParams) -> Result<Option<Vec<Location>>> {
         let db = self.db.read().await;
-        let doc = Self::doc(&db, &params.text_document_position.text_document.uri)?;
+        let doc = db.doc(Self::find_file(&db, &params.text_document_position.text_document.uri)?);
 
-        Ok(doc.refs(
-            &db,
-            params.text_document_position.position,
-            params.context.include_declaration,
-        ))
+        Ok(doc.refs(params.text_document_position.position, params.context.include_declaration))
     }
 
     async fn rename(&self, params: RenameParams) -> Result<Option<WorkspaceEdit>> {
         let db = self.db.read().await;
-        let doc = Self::doc(&db, &params.text_document_position.text_document.uri)?;
+        let doc = db.doc(Self::find_file(&db, &params.text_document_position.text_document.uri)?);
 
-        Ok(doc.rename(&db, params.text_document_position.position, params.new_name))
+        Ok(doc.rename(params.text_document_position.position, params.new_name))
     }
 
     async fn semantic_tokens_full(
@@ -301,10 +301,10 @@ impl LanguageServer for Backend {
         params: SemanticTokensParams,
     ) -> Result<Option<SemanticTokensResult>> {
         let db = self.db.read().await;
-        let doc = Self::doc(&db, &params.text_document.uri)?;
+        let doc = db.doc(Self::find_file(&db, &params.text_document.uri)?);
 
         Ok(Some(SemanticTokensResult::Tokens(SemanticTokens {
-            data: doc.semantic_tokens(&db),
+            data: doc.semantic_tokens(),
             ..Default::default()
         })))
     }
@@ -385,10 +385,7 @@ struct AstNotificationParams {
 }
 
 impl AstNotificationParams {
-    pub fn new(db: &Database, doc: Doc) -> Self {
-        Self {
-            uri: db[doc.0].meta.uri.clone(),
-            ast: db[doc.0].hir.node.syntax().tree_string(&db[doc.0].text),
-        }
+    pub fn new(doc: &Doc<'_>) -> Self {
+        Self { uri: doc.meta.uri.clone(), ast: doc.hir.node.syntax().tree_string(&doc.text) }
     }
 }

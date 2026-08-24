@@ -1,19 +1,17 @@
-use db::Database;
-
 use super::*;
+use crate::doc::Doc;
 
 #[derive(Debug, Clone)]
 pub struct Printer<'a> {
-    db: &'a db::Database,
+    doc: &'a Doc<'a>,
     script_db: &'a ScriptDatabase,
-    file_id: db::FileId,
     indent: usize,
     buf: String,
 }
 
 impl<'a> Printer<'a> {
-    pub fn new(file_id: db::FileId, db: &'a Database, script_db: &'a ScriptDatabase) -> Self {
-        Self { db, script_db, file_id, indent: 0, buf: String::new() }
+    pub fn new(doc: &'a Doc<'a>, script_db: &'a ScriptDatabase) -> Self {
+        Self { doc, script_db, indent: 0, buf: String::new() }
     }
 
     fn push(&mut self, string: &str) {
@@ -267,7 +265,7 @@ impl Print for ExprStmt {
 impl Print for ExprId {
     fn print(&self, p: &mut Printer<'_>) {
         p.push("(");
-        self.type_(p.db, p.file_id).print(p);
+        self.type_(p.doc).print(p);
         p.push(")");
         p.push("(");
         match self.lookup(p.script_db) {
@@ -574,8 +572,10 @@ impl Print for SymbolTable {
             p.push(k);
             p.push(": ");
             match v {
-                Symbol::Local(_, x) => x.type_(p.db, p.file_id).print(p),
-                Symbol::Global(gdb, name) => gdb.lookup(p.db).globals.get(name).unwrap().print(p),
+                Symbol::Local(_, x) => x.type_(p.doc).print(p),
+                Symbol::Global(gdb, name) => {
+                    gdb.lookup(p.doc.db).globals.get(name).unwrap().print(p)
+                }
             }
             p.push(",\n");
         }

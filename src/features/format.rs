@@ -5,22 +5,21 @@ use tower_lsp::lsp_types::{FormattingOptions, Range, TextEdit};
 
 use crate::{
     ast::{self, AsSyntax, AstChildren, AstNode},
-    db::Database,
     doc::Doc,
     syntax_node::{Token, TokenKind},
 };
 
-impl Doc {
-    pub fn format(&self, db: &Database, opts: FormattingOptions) -> Vec<TextEdit> {
-        let root = &db[self.0].hir;
+impl Doc<'_> {
+    pub fn format(&self, opts: FormattingOptions) -> Vec<TextEdit> {
+        let root = &self.hir;
 
         let syntax = root.node.syntax();
-        let start = self.pos_at(db, syntax.offset);
-        let end = self.pos_at(db, syntax.end());
+        let start = self.pos_at(syntax.offset);
+        let end = self.pos_at(syntax.end());
 
         vec![TextEdit {
             range: Range::new(start, end),
-            new_text: Formatter::format(db, *self, opts, &root.node),
+            new_text: Formatter::format(self, opts, &root.node),
         }]
     }
 }
@@ -28,24 +27,18 @@ impl Doc {
 #[derive(Debug)]
 struct Formatter<'a> {
     indent: usize,
-    db: &'a Database,
-    doc: Doc,
+    doc: &'a Doc<'a>,
     opts: FormattingOptions,
 }
 
 impl<'a> Formatter<'a> {
-    pub fn format(
-        db: &'a Database,
-        doc: Doc,
-        opts: FormattingOptions,
-        root: &ast::Script,
-    ) -> String {
-        let mut this = Self::new(db, doc, opts);
+    pub fn format(doc: &'a Doc<'a>, opts: FormattingOptions, root: &ast::Script) -> String {
+        let mut this = Self::new(doc, opts);
         this.script(root)
     }
 
-    pub fn new(db: &'a Database, doc: Doc, opts: FormattingOptions) -> Self {
-        Self { indent: 0, db, doc, opts }
+    pub fn new(doc: &'a Doc<'a>, opts: FormattingOptions) -> Self {
+        Self { indent: 0, doc, opts }
     }
 
     fn script(&mut self, script: &ast::Script) -> String {
@@ -632,7 +625,8 @@ impl<'a> Formatter<'a> {
     fn comments_in_range(&self, start: u32, end: u32) -> String {
         let mut buf = String::new();
         let mut last_end = start;
-        for comment in self.db[self.doc.0]
+        for comment in self
+            .doc
             .hir
             .node
             .syntax()
@@ -700,7 +694,7 @@ impl<'a> Formatter<'a> {
     }
 
     fn text(&self) -> &'a str {
-        &self.db[self.doc.0].text
+        &self.doc.text
     }
 
     fn indent_str(&self) -> String {

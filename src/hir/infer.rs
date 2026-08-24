@@ -4,19 +4,21 @@ use db::{Database, FileId};
 use itertools::Itertools;
 
 use super::*;
-use crate::game_data::{Form, FormType, GlobalsDatabaseId};
+use crate::{
+    doc::Doc,
+    game_data::{Form, FormType, GlobalsDatabaseId},
+};
 
-pub fn infer(db: &mut Database, gdb_id: GlobalsDatabaseId, file_id: FileId) -> InferResult {
-    let mut ctx = InferCtx::new(db, gdb_id, file_id);
-    ctx.script(&db[file_id].hir);
+pub fn infer(doc: &Doc<'_>, gdb_id: GlobalsDatabaseId) -> InferResult {
+    let mut ctx = InferCtx::new(doc, gdb_id);
+    ctx.script(&doc.hir);
     ctx.into_result()
 }
 
 struct InferCtx<'a> {
-    db: &'a Database,
+    doc: &'a Doc<'a>,
     script_db: &'a ScriptDatabase,
     gdb_id: GlobalsDatabaseId,
-    file_id: FileId,
     expr_types: HashMap<ExprId, Type>,
     name_types: HashMap<NameId, Type>,
     globals: HashMap<String, (Type, GlobalsDatabaseId)>,
@@ -25,12 +27,11 @@ struct InferCtx<'a> {
 }
 
 impl<'a> InferCtx<'a> {
-    fn new(db: &'a Database, gdb_id: GlobalsDatabaseId, file_id: FileId) -> Self {
+    fn new(doc: &'a Doc<'a>, gdb_id: GlobalsDatabaseId) -> Self {
         Self {
-            script_db: &db[file_id].script_db,
-            db,
+            doc,
+            script_db: &doc.script_db,
             gdb_id,
-            file_id,
             expr_types: HashMap::new(),
             name_types: HashMap::new(),
             globals: HashMap::new(),
@@ -331,7 +332,7 @@ impl<'a> InferCtx<'a> {
 
     fn handle_assignment(&mut self, lhs: ExprId, ty: &Type) {
         if let Expr::NameRef(name_ref) = lhs.lookup(self.script_db)
-            && let Some(Symbol::Local(_, name_id)) = self.db.resolve(self.file_id, name_ref)
+            && let Some(Symbol::Local(_, name_id)) = self.doc.resolve_name_ref(name_ref)
         {
             self.name_types
                 .entry(*name_id)
@@ -469,7 +470,7 @@ impl<'a> InferCtx<'a> {
     fn resolve<'b>(&mut self, name_ref: &NameRef, expected: impl Into<Option<&'b Type>>) -> Type {
         let expected = expected.into().unwrap_or(&Type::Never);
 
-        match self.db.resolve(self.file_id, name_ref) {
+        match self.doc.resolve_name_ref(name_ref) {
             Some(Symbol::Local(_, name_id)) => {
                 self.name_types
                     .entry(*name_id)
@@ -479,7 +480,7 @@ impl<'a> InferCtx<'a> {
                 self.get_name_type(*name_id)
             }
             Some(Symbol::Global(gdb, _)) => {
-                let ty = self.db[*gdb].globals[&name_ref.name].union(expected);
+                let ty = self.doc.db[*gdb].globals[&name_ref.name].union(expected);
 
                 self.globals
                     .entry(name_ref.name.clone())
@@ -500,7 +501,7 @@ impl<'a> InferCtx<'a> {
 
     fn extract_narrowing(&self, expr_id: ExprId) -> Option<Narrowing> {
         match expr_id.lookup(self.script_db) {
-            Expr::NameRef(x) => match self.db.resolve(self.file_id, x) {
+            Expr::NameRef(x) => match self.doc.resolve_name_ref(x) {
                 Some(Symbol::Local(_, name)) => Some(Narrowing::Truthy(*name)),
                 _ => None,
             },
@@ -607,7 +608,7 @@ mod test {
     #[test]
     fn a() {
         let mut db = Database::new();
-        let doc = db.add_doc(TextDocumentItem {
+        let file_id = db.add_doc(TextDocumentItem {
             uri: Url::parse("file://test").unwrap(),
             language_id: "NVSEScript".into(),
             version: 0,
@@ -618,6 +619,8 @@ mod test {
 
         for _ in db.analyze_workspace() {}
 
-        println!("{}", db[doc.0].hir.print_str(Printer::new(*doc, &db, &db[doc.0].script_db)));
+        let doc = db.doc(file_id);
+
+        println!("{}", doc.hir.print_str(Printer::new(&doc, &db[file_id].script_db)));
     }
 }

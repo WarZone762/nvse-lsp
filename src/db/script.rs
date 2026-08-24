@@ -1,8 +1,9 @@
 use std::{cell::UnsafeCell, collections::HashMap, rc::Rc};
 
-use super::{Database, FileId, Lookup};
+use super::Lookup;
 use crate::{
     ast::AstNode,
+    doc::Doc,
     hir::{ty::Type, *},
     syntax_node::Node,
 };
@@ -34,12 +35,7 @@ impl ScriptDatabase {
         }
     }
 
-    pub fn syntax_to_hir(
-        &self,
-        db: &Database,
-        file_id: FileId,
-        syntax: Rc<Node>,
-    ) -> Option<HirNode> {
+    pub fn syntax_to_hir(&self, doc: &Doc<'_>, syntax: Rc<Node>) -> Option<HirNode> {
         if let Some(hir_node) =
             unsafe { (*self.syntax_to_hir_cache.get()).get(&(Rc::as_ptr(&syntax) as _)) }
         {
@@ -49,9 +45,9 @@ impl ScriptDatabase {
         let hir_node = syntax
             .clone()
             .ancestors()
-            .filter_map(|x| db.syntax_to_hir(file_id, x))
-            .flat_map(|x| x.children(db, self))
-            .find(|x| x.node(db, self).is_some_and(|x| *x.syntax() == syntax));
+            .filter_map(|x| doc.syntax_to_hir(x))
+            .flat_map(|x| x.children(doc.db, self))
+            .find(|x| x.node(doc.db, self).is_some_and(|x| *x.syntax() == syntax));
 
         unsafe { (*self.syntax_to_hir_cache.get()).insert(Rc::as_ptr(&syntax) as _, hir_node) };
         hir_node
@@ -214,8 +210,8 @@ impl ExprId {
         self.lookup(db).node()
     }
 
-    pub fn type_(&self, db: &Database, file_id: FileId) -> Type {
-        db[file_id].types.get(self).cloned().unwrap_or(Type::Any)
+    pub fn type_(&self, doc: &Doc<'_>) -> Type {
+        doc.types.get(self).cloned().unwrap_or(Type::Any)
     }
 }
 
@@ -240,8 +236,8 @@ impl VarDeclId {
 }
 
 impl NameId {
-    pub fn type_(&self, db: &Database, file_id: FileId) -> Type {
-        db[file_id].name_types.get(self).cloned().unwrap_or(Type::Any)
+    pub fn type_(&self, doc: &Doc<'_>) -> Type {
+        doc.name_types.get(self).cloned().unwrap_or(Type::Any)
     }
 
     pub fn node<'a>(&self, db: &'a ScriptDatabase) -> Option<&'a dyn AstNode> {

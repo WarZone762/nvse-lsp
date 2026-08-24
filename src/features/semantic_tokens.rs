@@ -3,7 +3,7 @@ use tower_lsp::lsp_types::*;
 use crate::{
     Doc,
     ast::{self, AstNode},
-    db::{Database, Lookup},
+    db::Lookup,
     hir::ty::Symbol,
     syntax_node::{NodeKind, TokenKind},
 };
@@ -16,11 +16,11 @@ pub fn capabilities() -> SemanticTokensServerCapabilities {
     })
 }
 
-impl Doc {
-    pub fn semantic_tokens(&self, db: &Database) -> Vec<SemanticToken> {
+impl Doc<'_> {
+    pub fn semantic_tokens(&self) -> Vec<SemanticToken> {
         let mut builder = SemanticTokenBuilder::new();
 
-        for t in db[self.0].hir.node.syntax().leafs() {
+        for t in self.hir.node.syntax().leafs() {
             let kind = if t
                 .parent()
                 .and_then(|x| {
@@ -49,11 +49,11 @@ impl Doc {
                 }
             } else if t
                 .parent()
-                .and_then(|x| match self.resolve(db, db.syntax_to_hir(**self, x)?)? {
+                .and_then(|x| match self.resolve(self.syntax_to_hir(x)?)? {
                     Symbol::Local(file_id, x) => {
-                        let doc = Doc(file_id);
+                        let doc = self.db.doc(file_id);
                         Some(
-                            x.lookup(&db[doc.0].script_db).node.syntax().parent()?.kind
+                            x.lookup(&doc.script_db).node.syntax().parent()?.kind
                                 == NodeKind::PARAM_LIST,
                         )
                     }
@@ -70,16 +70,14 @@ impl Doc {
                 let Some(kind) = t.kind.to_semantic() else { continue };
                 kind
             };
-            let Position { mut line, character: mut pos } = self.pos_at(db, t.offset);
+            let Position { mut line, character: mut pos } = self.pos_at(t.offset);
 
-            for line_text in t.text(&db[self.0].text).split('\n') {
+            for line_text in t.text(&self.text).split('\n') {
                 builder.push(&kind, None, line, pos, line_text.len() as _);
                 if t.kind == TokenKind::STR_SHARD {
                     for (i, c) in line_text.chars().enumerate() {
                         let i = i as u32;
-                        if t.text(&db[self.0].text).chars().nth(i.saturating_sub(1) as _)
-                            == Some('\\')
-                        {
+                        if t.text(&self.text).chars().nth(i.saturating_sub(1) as _) == Some('\\') {
                             continue;
                         }
                         if c == '\\' {

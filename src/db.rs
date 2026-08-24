@@ -1,7 +1,6 @@
 use std::{
     collections::HashMap,
     ops::{Index, IndexMut},
-    rc::Rc,
 };
 
 use la_arena::Arena;
@@ -12,11 +11,9 @@ pub use script::*;
 use ty::{Symbol, Type};
 
 use crate::{
-    ast::{self, AstNode},
     doc::{Doc, DocMeta},
     game_data::{FnData, FormData, GlobalsDatabase, GlobalsDatabaseId},
     hir::*,
-    syntax_node::Node,
     tree_builder::parse_str,
 };
 
@@ -44,85 +41,6 @@ impl Database {
         this.add_globals_db("Scriptrunner");
 
         this
-    }
-
-    pub fn script_to_hir(&self, file_id: FileId, node: &ast::Script) -> Option<FileId> {
-        match self.syntax_to_hir(file_id, node.syntax().clone())? {
-            HirNode::Script(x) => Some(x),
-            _ => None,
-        }
-    }
-
-    pub fn item_to_hir(&self, file_id: FileId, node: &ast::Item) -> Option<ItemId> {
-        match self.syntax_to_hir(file_id, node.syntax().clone())? {
-            HirNode::Item(x) => Some(x),
-            _ => None,
-        }
-    }
-
-    pub fn stmt_to_hir(&self, file_id: FileId, node: &ast::Stmt) -> Option<StmtId> {
-        match self.syntax_to_hir(file_id, node.syntax().clone())? {
-            HirNode::Stmt(x) => Some(x),
-            _ => None,
-        }
-    }
-
-    pub fn expr_to_hir(&self, file_id: FileId, node: &ast::Expr) -> Option<ExprId> {
-        match self.syntax_to_hir(file_id, node.syntax().clone())? {
-            HirNode::Expr(x) => Some(x),
-            _ => None,
-        }
-    }
-
-    pub fn var_decl_to_hir(&self, file_id: FileId, node: ast::VarDecl) -> Option<VarDeclId> {
-        match self.syntax_to_hir(file_id, node.syntax().clone())? {
-            HirNode::VarDecl(x) => Some(x),
-            _ => None,
-        }
-    }
-
-    pub fn block_to_hir(&self, file_id: FileId, node: ast::BlockStmt) -> Option<BlockId> {
-        match self.syntax_to_hir(file_id, node.syntax().clone())? {
-            HirNode::Block(x) => Some(x),
-            _ => None,
-        }
-    }
-
-    pub fn name_to_hir(&self, file_id: FileId, node: ast::Name) -> Option<NameId> {
-        match self.syntax_to_hir(file_id, node.syntax().clone())? {
-            HirNode::Name(x) => Some(x),
-            _ => None,
-        }
-    }
-
-    pub fn str_shard_to_hir(&self, file_id: FileId, node: ast::StrShard) -> Option<StrShardId> {
-        match self.syntax_to_hir(file_id, node.syntax().clone())? {
-            HirNode::StrShard(x) => Some(x),
-            _ => None,
-        }
-    }
-
-    pub fn syntax_to_hir(&self, file_id: FileId, node: Rc<Node>) -> Option<HirNode> {
-        if node.parent.is_none() {
-            return Some(HirNode::Script(file_id));
-        }
-
-        self[file_id].script_db.syntax_to_hir(self, file_id, node)
-    }
-
-    pub fn resolve(&self, file_id: FileId, name_ref: &NameRef) -> Option<&Symbol> {
-        let script_db = &self[file_id].script_db;
-        name_ref
-            .node
-            .syntax()
-            .clone()
-            .ancestors()
-            .find_map(|x| match self.syntax_to_hir(file_id, x)? {
-                HirNode::Block(x) => x.lookup(script_db).sym_table.map.get(&name_ref.name),
-                HirNode::Script(x) => self[x].hir.sym_table.map.get(&name_ref.name),
-                _ => None,
-            })
-            .or_else(|| self.globals.get(&name_ref.name))
     }
 
     pub fn load_json(&mut self) {
@@ -185,11 +103,11 @@ impl Database {
         load_fns!("ttw_nvse");
     }
 
-    pub fn add_doc(&mut self, doc: TextDocumentItem) -> Doc {
-        if let Some(old_doc) = self.doc(&doc.uri) {
-            self.update_doc_text(*old_doc, doc.text);
+    pub fn add_doc(&mut self, doc: TextDocumentItem) -> FileId {
+        if let Some(old_file_id) = self.find_file(&doc.uri) {
+            self.update_doc_text(old_file_id, doc.text);
 
-            return old_doc;
+            return old_file_id;
         }
         let TextDocumentItem { uri, language_id, version, text } = doc;
 
@@ -214,7 +132,7 @@ impl Database {
         };
         self.files.push(file_data);
 
-        Doc(file_id)
+        file_id
     }
 
     pub fn add_globals_db(&mut self, name: &str) -> GlobalsDatabaseId {
@@ -248,7 +166,7 @@ impl Database {
         }
     }
 
-    pub fn analyze_workspace(&mut self) -> impl Iterator<Item = (u8, usize, Doc)> + '_ {
+    pub fn analyze_workspace(&mut self) -> impl Iterator<Item = (u8, usize, FileId)> + '_ {
         std::iter::from_coroutine(
             #[coroutine]
             move || {
@@ -262,7 +180,7 @@ impl Database {
                     if self[file_id].meta.modified {
                         self.analyze_file(file_id);
                     }
-                    yield (0, file_count, Doc(file_id));
+                    yield (0, file_count, file_id);
                 }
 
                 for pass in 1..=2u8 {
@@ -274,7 +192,7 @@ impl Database {
                     for i in 0..file_count {
                         let file_id = FileId(i);
                         self.analyze_file(file_id);
-                        yield (pass, file_count, Doc(file_id));
+                        yield (pass, file_count, file_id);
                     }
                 }
             },
@@ -286,7 +204,7 @@ impl Database {
         self.globals_dbs[gdb.0].drop_file(file_id);
         self.sync_scriptrunner_symbols();
 
-        let result = infer::infer(self, gdb, file_id);
+        let result = infer::infer(&self.doc(file_id), gdb);
         result.apply(self, file_id);
         self[file_id].meta.modified = false;
     }
@@ -305,8 +223,12 @@ impl Database {
         }
     }
 
-    pub fn doc(&self, uri: &Url) -> Option<Doc> {
-        Some(Doc(self.files.iter().enumerate().find(|(_, x)| x.meta.uri == *uri)?.0.into()))
+    pub fn find_file(&self, uri: &Url) -> Option<FileId> {
+        Some(FileId(self.files.iter().enumerate().find(|(_, x)| x.meta.uri == *uri)?.0))
+    }
+
+    pub fn doc(&self, file_id: FileId) -> Doc<'_> {
+        Doc { file_id, db: self }
     }
 }
 
@@ -353,12 +275,6 @@ unsafe impl Sync for FileData {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FileId(pub usize);
-
-impl From<usize> for FileId {
-    fn from(value: usize) -> Self {
-        Self(value)
-    }
-}
 
 pub trait Lookup {
     type DB;
