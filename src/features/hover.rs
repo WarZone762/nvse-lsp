@@ -11,12 +11,9 @@ impl Doc<'_> {
             Symbol::Local(file_id, x) => {
                 x.type_(self).to_string_with_name(&x.lookup(&self.db[file_id].script_db).name, 0)
             }
-            Symbol::Global(gdb, name) => gdb
-                .lookup(self.db)
-                .globals
-                .get(&name)
-                .unwrap()
-                .to_string_with_name(token.text(&self.text), 0),
+            Symbol::Global(gdb_id, name) => {
+                self.db[gdb_id].get(&name).to_string_with_name(token.text(&self.text), 0)
+            }
         };
 
         Some(Hover {

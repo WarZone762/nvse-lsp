@@ -4,70 +4,51 @@ use la_arena::Idx;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    db::{Database, FileId, Lookup},
+    db::FileId,
     hir::ty::{FunctionSignature, Type},
 };
 
 #[derive(Debug)]
 pub struct GlobalsDatabase {
     pub name: String,
-    pub globals: HashMap<String, Type>,
-    base_globals: HashMap<String, Type>,
-    file_globals: HashMap<FileId, HashMap<String, Type>>,
+    pub base: HashMap<String, Type>,
+    pub file_inferred: HashMap<String, HashMap<FileId, Type>>,
 }
 
 impl GlobalsDatabase {
     pub fn new(name: String) -> Self {
-        Self {
-            name,
-            globals: HashMap::new(),
-            base_globals: HashMap::new(),
-            file_globals: HashMap::new(),
-        }
+        Self { name, base: HashMap::new(), file_inferred: HashMap::new() }
     }
 
     pub fn add_global(&mut self, name: String, ty: Type) {
-        self.base_globals.insert(name.clone(), ty.clone());
-        self.globals.insert(name, ty);
+        self.base.insert(name.clone(), ty.clone());
     }
 
     pub fn set_file_globals(&mut self, file_id: FileId, contributions: HashMap<String, Type>) {
-        self.file_globals.insert(file_id, contributions);
-        self.rebuild_merged();
-    }
-
-    pub fn drop_file(&mut self, file_id: FileId) {
-        if self.file_globals.remove(&file_id).is_some() {
-            self.rebuild_merged();
+        for (k, v) in contributions {
+            self.file_inferred.entry(k).or_default().insert(file_id, v);
         }
     }
 
-    fn rebuild_merged(&mut self) {
-        self.globals = self.base_globals.clone();
-        for file_map in self.file_globals.values() {
-            for (name, ty) in file_map {
-                let merged = if let Some(existing) = self.globals.get(name) {
-                    existing.union(ty)
-                } else {
-                    ty.clone()
-                };
-                self.globals.insert(name.clone(), merged);
-            }
+    pub fn get(&self, name: &str) -> Type {
+        let base = self.base.get(name).unwrap_or(&Type::Never);
+        if let Some(file_layer) = self.file_inferred.get(name) {
+            base.union(&file_layer.iter().map(|x| x.1).fold(Type::Never, |acc, x| acc.union(x)))
+                .clone()
+        } else {
+            base.clone()
+        }
+    }
+
+    pub fn drop_file(&mut self, file_id: FileId) {
+        for v in self.file_inferred.values_mut() {
+            v.remove(&file_id);
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GlobalsDatabaseId(pub Idx<GlobalsDatabase>);
-
-impl Lookup for GlobalsDatabaseId {
-    type DB = Database;
-    type Output = GlobalsDatabase;
-
-    fn lookup<'a>(&self, db: &'a Self::DB) -> &'a Self::Output {
-        &db.globals_dbs[self.0]
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Form {

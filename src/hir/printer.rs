@@ -573,9 +573,7 @@ impl Print for SymbolTable {
             p.push(": ");
             match v {
                 Symbol::Local(_, x) => x.type_(p.doc).print(p),
-                Symbol::Global(gdb, name) => {
-                    gdb.lookup(p.doc.db).globals.get(name).unwrap().print(p)
-                }
+                Symbol::Global(gdb_id, name) => p.doc.db[*gdb_id].get(name).print(p),
             }
             p.push(",\n");
         }

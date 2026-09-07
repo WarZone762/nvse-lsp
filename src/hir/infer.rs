@@ -479,13 +479,14 @@ impl<'a> InferCtx<'a> {
 
                 self.get_name_type(*name_id)
             }
-            Some(Symbol::Global(gdb, _)) => {
-                let ty = self.doc.db[*gdb].globals[&name_ref.name].union(expected);
+            Some(Symbol::Global(gdb_id, _)) => {
+                let gdb = &self.doc.db[*gdb_id];
+                let ty = gdb.get(&name_ref.name).union(expected);
 
                 self.globals
                     .entry(name_ref.name.clone())
                     .and_modify(|(t, _)| *t = t.union(&ty))
-                    .or_insert((ty, *gdb))
+                    .or_insert((ty, *gdb_id))
                     .0
                     .clone()
             }
@@ -579,9 +580,9 @@ pub struct InferResult {
 impl InferResult {
     pub fn apply(self, db: &mut Database, file_id: FileId) {
         let grouped = self.globals.into_iter().into_group_map_by(|x| x.1.1);
-        for (gdb, globals) in grouped {
+        for (gdb_id, globals) in grouped {
             let file_globals = globals.into_iter().map(|(name, (ty, _))| (name, ty)).collect();
-            db.globals_dbs[gdb.0].set_file_globals(file_id, file_globals);
+            db[gdb_id].set_file_globals(file_id, file_globals);
             db.sync_scriptrunner_symbols();
         }
 

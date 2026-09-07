@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ops::{Index, IndexMut},
 };
 
@@ -172,8 +172,8 @@ impl Database {
             move || {
                 let file_count = self.files.len();
 
-                let gdb = self.globals_db("Scriptrunner").unwrap();
-                let mut globals_snapshot = self.globals_dbs[gdb.0].globals.clone();
+                let gdb_id = self.globals_db("Scriptrunner").unwrap();
+                let mut globals_snapshot = self[gdb_id].file_inferred.clone();
 
                 for i in 0..file_count {
                     let file_id = FileId(i);
@@ -184,10 +184,11 @@ impl Database {
                 }
 
                 for pass in 1..=2u8 {
-                    if self.globals_dbs[gdb.0].globals == globals_snapshot {
+                    let gdb = &self[gdb_id];
+                    if gdb.file_inferred == globals_snapshot {
                         break;
                     }
-                    globals_snapshot = self.globals_dbs[gdb.0].globals.clone();
+                    globals_snapshot = gdb.file_inferred.clone();
 
                     for i in 0..file_count {
                         let file_id = FileId(i);
@@ -200,26 +201,33 @@ impl Database {
     }
 
     fn analyze_file(&mut self, file_id: FileId) {
-        let gdb = self.globals_db("Scriptrunner").unwrap();
-        self.globals_dbs[gdb.0].drop_file(file_id);
+        let gdb_id = self.globals_db("Scriptrunner").unwrap();
+        self[gdb_id].drop_file(file_id);
         self.sync_scriptrunner_symbols();
 
-        let result = infer::infer(&self.doc(file_id), gdb);
+        let result = infer::infer(&self.doc(file_id), gdb_id);
         result.apply(self, file_id);
         self[file_id].meta.modified = false;
     }
 
     pub fn sync_scriptrunner_symbols(&mut self) {
-        let gdb = self.globals_db("Scriptrunner").unwrap();
-        let current_names: Vec<String> = self.globals_dbs[gdb.0].globals.keys().cloned().collect();
+        let gdb_id = self.globals_db("Scriptrunner").unwrap();
+        let gdb = &self[gdb_id];
+
+        let current_names = gdb
+            .base
+            .keys()
+            .cloned()
+            .chain(gdb.file_inferred.keys().cloned())
+            .collect::<HashSet<_>>();
 
         self.globals.retain(|_, sym| match sym {
-            Symbol::Global(id, _) => *id != gdb,
+            Symbol::Global(id, _) => *id != gdb_id,
             _ => true,
         });
 
         for name in current_names {
-            self.globals.entry(name.clone()).or_insert_with(|| Symbol::Global(gdb, name));
+            self.globals.entry(name.clone()).or_insert_with(|| Symbol::Global(gdb_id, name));
         }
     }
 

@@ -18,7 +18,11 @@ impl SymbolTable {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Symbol {
+    /// Symbol with local definition, including globally available ones defined
+    /// in script files.
     Local(FileId, NameId),
+    /// Symbol without an accessible definition (GECK global variables, inferred
+    /// globals).
     Global(GlobalsDatabaseId, String),
 }
 

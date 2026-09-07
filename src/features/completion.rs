@@ -35,13 +35,11 @@ impl Doc<'_> {
                     let detail = ty.to_string_with_name(&name, 0);
                     (ty, detail)
                 }
-                Symbol::Global(gdb, name) => {
-                    let ty = gdb.lookup(self.db).globals.get(&name).unwrap().clone();
-                    let detail = format!(
-                        "{}\n\nFrom: {}",
-                        ty.to_string_with_name(&name, 0),
-                        self.db[gdb].name
-                    );
+                Symbol::Global(gdb_id, name) => {
+                    let gdb = &self.db[gdb_id];
+                    let ty = gdb.get(&name).clone();
+                    let detail =
+                        format!("{}\n\nFrom: {}", ty.to_string_with_name(&name, 0), gdb.name);
                     (ty, detail)
                 }
             };
