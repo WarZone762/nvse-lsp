@@ -183,6 +183,7 @@ node! {
 
 enum_! {
     Stmt,
+    FnDecl(FnDeclItem, FN_DECL_ITEM),
     Block(BlockStmt, BLOCK_STMT),
     VarDecl(VarDeclStmt, VAR_DECL_STMT),
     Expr(ExprStmt, EXPR_STMT),

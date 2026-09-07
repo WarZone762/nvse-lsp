@@ -125,6 +125,7 @@ impl<'a> Formatter<'a> {
     fn stmt(&mut self, stmt: &ast::Stmt) -> String {
         let indent = self.indent_str();
         match stmt {
+            ast::Stmt::FnDecl(x) => self.fn_decl(x),
             ast::Stmt::Block(x) => format!("\n{indent}{}", self.block(x)),
             ast::Stmt::VarDecl(x) => {
                 if x.export().is_some() {

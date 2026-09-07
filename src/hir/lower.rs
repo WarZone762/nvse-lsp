@@ -55,8 +55,18 @@ impl<'a> LowerCtx<'a> {
     }
 
     fn fn_decl(&mut self, node: ast::FnDeclItem) -> Option<FnDeclItem> {
+        let name_id = self.name(node.name());
+        if let Some(name_id) = name_id {
+            let name = name_id.lookup(&self.script_db).name.clone();
+            self.sym_tbl_stack
+                .last_mut()
+                .expect("LowerCtx::fn_decl: symbol table stack empty")
+                .map
+                .insert(name, Symbol::Local(self.file_id, name_id));
+        }
+
         Some(FnDeclItem {
-            name: self.name(node.name()),
+            name: name_id,
             params: node
                 .param_list()
                 .as_ref()?
@@ -74,6 +84,7 @@ impl<'a> LowerCtx<'a> {
 
     fn stmt(&mut self, node: ast::Stmt) -> Option<StmtId> {
         let stmt = match node {
+            ast::Stmt::FnDecl(x) => self.fn_decl(x)?.into(),
             ast::Stmt::Block(x) => self.block(Some(x))?.into(),
             ast::Stmt::VarDecl(x) => self.stmt_var_decl(x)?.into(),
             ast::Stmt::Expr(x) => self.stmt_expr(x)?.into(),
