@@ -81,7 +81,7 @@ SCRIPT@0..722
             COMMENT@153..170 "// Nested ternary"
             WHITESPACE@170..175 "\n    "
             VAR_DECL_STMT@175..201
-                VAR_DECL@175..201
+                VAR_DECL@175..200
                     INT_TY@175..178 "int"
                     WHITESPACE@178..179 " "
                     NAME@179..180
@@ -89,13 +89,13 @@ SCRIPT@0..722
                     WHITESPACE@180..181 " "
                     EQ@181..182 "="
                     WHITESPACE@182..183 " "
-                    TERNARY_EXPR@183..201
+                    TERNARY_EXPR@183..200
                         NAME_REF@183..184
                             IDENT@183..184 "a"
                         WHITESPACE@184..185 " "
                         QUESTION_MARK@185..186 "?"
                         WHITESPACE@186..187 " "
-                        TERNARY_EXPR@187..200
+                        TERNARY_EXPR@187..196
                             NAME_REF@187..188
                                 IDENT@187..188 "b"
                             WHITESPACE@188..189 " "
@@ -106,16 +106,14 @@ SCRIPT@0..722
                             WHITESPACE@192..193 " "
                             COLON@193..194 ":"
                             WHITESPACE@194..195 " "
-                            BIN_EXPR@195..200
-                                LITERAL@195..196
-                                    NUMBER@195..196 "2"
-                                WHITESPACE@196..197 " "
-                                COLON@197..198 ":"
-                                WHITESPACE@198..199 " "
-                                LITERAL@199..200
-                                    NUMBER@199..200 "3"
-                        ERROR@200..201
-                            SEMICOLON@200..201 ";"
+                            LITERAL@195..196
+                                NUMBER@195..196 "2"
+                        WHITESPACE@196..197 " "
+                        COLON@197..198 ":"
+                        WHITESPACE@198..199 " "
+                        LITERAL@199..200
+                            NUMBER@199..200 "3"
+                SEMICOLON@200..201 ";"
             WHITESPACE@201..207 "\n\n    "
             COMMENT@207..234 "// Ternary as call argument"
             WHITESPACE@234..239 "\n    "

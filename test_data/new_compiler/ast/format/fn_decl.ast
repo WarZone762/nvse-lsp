@@ -446,23 +446,21 @@ SCRIPT@0..1303
         BLOCK_STMT@1259..1302
             LBRACK@1259..1260 "{"
             WHITESPACE@1260..1265 "\n    "
-            EXPR_STMT@1265..1287
-                LAMBDA_EXPR@1265..1287
-                    FN_KW@1265..1267 "fn"
-                    WHITESPACE@1267..1268 " "
-                    COMMENT@1268..1275 "/* c */"
-                    WHITESPACE@1275..1276 " "
-                    PARAM_LIST@1276..1284
-                        VAR_DECL@1276..1284
-                            IDENT@1276..1281 "inner"
-                            WHITESPACE@1281..1282 " "
-                            LPAREN@1282..1283 "("
-                            ERROR@1283..1284
-                                RPAREN@1283..1284 ")"
-                    WHITESPACE@1284..1285 " "
-                    BLOCK_STMT@1285..1287
-                        LBRACK@1285..1286 "{"
-                        RBRACK@1286..1287 "}"
+            FN_DECL_ITEM@1265..1287
+                FN_KW@1265..1267 "fn"
+                WHITESPACE@1267..1268 " "
+                COMMENT@1268..1275 "/* c */"
+                WHITESPACE@1275..1276 " "
+                NAME@1276..1281
+                    IDENT@1276..1281 "inner"
+                WHITESPACE@1281..1282 " "
+                PARAM_LIST@1282..1284
+                    LPAREN@1282..1283 "("
+                    RPAREN@1283..1284 ")"
+                WHITESPACE@1284..1285 " "
+                BLOCK_STMT@1285..1287
+                    LBRACK@1285..1286 "{"
+                    RBRACK@1286..1287 "}"
             WHITESPACE@1287..1292 "\n    "
             EXPR_STMT@1292..1300
                 CALL_EXPR@1292..1299

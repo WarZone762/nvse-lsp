@@ -226,6 +226,7 @@ hir_children! {
 
 #[derive(Debug, Clone)]
 pub enum Stmt {
+    FnDecl(FnDeclItem),
     For(ForStmt),
     ForRange(ForRangeStmt),
     If(IfStmt),
@@ -241,6 +242,7 @@ pub enum Stmt {
 
 impl_from! {
     Stmt,
+    FnDecl(FnDeclItem),
     For(ForStmt),
     ForRange(ForRangeStmt),
     If(IfStmt),
@@ -260,6 +262,7 @@ impl Stmt {
         db: &'a ScriptDatabase,
     ) -> Box<dyn Iterator<Item = HirNode> + 'a> {
         match self {
+            Stmt::FnDecl(x) => Box::new(x.children()),
             Stmt::For(x) => Box::new(x.children()),
             Stmt::ForRange(x) => Box::new(x.children()),
             Stmt::If(x) => Box::new(x.children()),
@@ -276,6 +279,7 @@ impl Stmt {
 
     pub fn node<'a>(&'a self, db: &'a ScriptDatabase) -> Option<&'a dyn AstNode> {
         Some(match self {
+            Stmt::FnDecl(x) => &x.node,
             Stmt::For(x) => &x.node,
             Stmt::ForRange(x) => &x.node,
             Stmt::If(x) => &x.node,

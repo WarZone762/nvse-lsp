@@ -52,27 +52,29 @@ impl<'a> InferCtx<'a> {
     fn item(&mut self, node: ItemId) {
         match node.lookup(self.script_db) {
             Item::FnDecl(x) => {
-                self.return_types.push(vec![]);
-                for p in &x.params {
-                    self.var_decl(*p, None);
-                }
-                self.block(x.block);
-                let params: Vec<Type> = x
-                    .params
-                    .iter()
-                    .map(|p| self.name_types[&p.lookup(self.script_db).name].clone())
-                    .collect();
-                let returns = self.return_types.pop().unwrap_or_default();
-                let ret_ty = returns.into_iter().fold(Type::void(), |acc, ty| acc.union(&ty));
-                if let Some(name) = x.name {
-                    self.name_types.insert(
-                        name,
-                        Type::Function(Box::new(FunctionSignature { ret: ret_ty, params })),
-                    );
-                }
+                self.fn_decl(x);
             }
             Item::BlockType(x) => self.block(x.block),
             Item::VarDecl(x) => self.var_decl(x.decl, None),
+        }
+    }
+
+    fn fn_decl(&mut self, node: &FnDeclItem) {
+        self.return_types.push(vec![]);
+        for p in &node.params {
+            self.var_decl(*p, None);
+        }
+        self.block(node.block);
+        let params: Vec<Type> = node
+            .params
+            .iter()
+            .map(|p| self.name_types[&p.lookup(self.script_db).name].clone())
+            .collect();
+        let returns = self.return_types.pop().unwrap_or_default();
+        let ret_ty = returns.into_iter().fold(Type::void(), |acc, ty| acc.union(&ty));
+        if let Some(name) = node.name {
+            self.name_types
+                .insert(name, Type::Function(Box::new(FunctionSignature { ret: ret_ty, params })));
         }
     }
 
@@ -84,6 +86,7 @@ impl<'a> InferCtx<'a> {
 
     fn stmt(&mut self, node: StmtId) {
         match node.lookup(self.script_db) {
+            Stmt::FnDecl(x) => self.fn_decl(x),
             Stmt::For(x) => self.stmt_for(x),
             Stmt::ForRange(x) => self.stmt_for_range(x),
             Stmt::If(x) => self.stmt_if(x),

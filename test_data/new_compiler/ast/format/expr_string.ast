@@ -1,18 +1,18 @@
-SCRIPT@0..1209
+SCRIPT@0..1212
     NAME_KW@0..4 "name"
     WHITESPACE@4..5 " "
     NAME@5..16
         IDENT@5..16 "expr_string"
     SEMICOLON@16..17 ";"
     WHITESPACE@17..19 "\n\n"
-    FN_DECL_ITEM@19..1208
+    FN_DECL_ITEM@19..1211
         FN_KW@19..21 "fn"
         WHITESPACE@21..22 " "
         PARAM_LIST@22..24
             LPAREN@22..23 "("
             RPAREN@23..24 ")"
         WHITESPACE@24..25 " "
-        BLOCK_STMT@25..1208
+        BLOCK_STMT@25..1211
             LBRACK@25..26 "{"
             WHITESPACE@26..31 "\n    "
             COMMENT@31..47 "// Plain strings"
@@ -83,8 +83,8 @@ SCRIPT@0..1209
             WHITESPACE@189..195 "\n\n    "
             COMMENT@195..218 "// Single interpolation"
             WHITESPACE@218..223 "\n    "
-            VAR_DECL_STMT@223..251
-                VAR_DECL@223..250
+            VAR_DECL_STMT@223..252
+                VAR_DECL@223..251
                     STRING_TY@223..229 "string"
                     WHITESPACE@229..230 " "
                     NAME@230..232
@@ -92,366 +92,366 @@ SCRIPT@0..1209
                     WHITESPACE@232..233 " "
                     EQ@233..234 "="
                     WHITESPACE@234..235 " "
-                    STR_EXPR@235..250
+                    STR_EXPR@235..251
                         QUOTE_DOUBLE@235..236 "\""
                         STR_SHARD_LITERAL@236..242
                             STR_SHARD@236..242 "hello "
-                        STR_SHARD_EXPR@242..249
+                        STR_SHARD_EXPR@242..250
                             DOLLAR_LBRACK@242..244 "${"
-                            ERROR@244..248
-                                NAME_KW@244..248 "name"
-                            RBRACK@248..249 "}"
-                        QUOTE_DOUBLE@249..250 "\""
-                SEMICOLON@250..251 ";"
-            WHITESPACE@251..257 "\n\n    "
-            COMMENT@257..282 "// Interpolation at start"
-            WHITESPACE@282..287 "\n    "
-            VAR_DECL_STMT@287..319
-                VAR_DECL@287..318
-                    STRING_TY@287..293 "string"
-                    WHITESPACE@293..294 " "
-                    NAME@294..296
-                        IDENT@294..296 "s6"
-                    WHITESPACE@296..297 " "
-                    EQ@297..298 "="
-                    WHITESPACE@298..299 " "
-                    STR_EXPR@299..318
-                        QUOTE_DOUBLE@299..300 "\""
-                        STR_SHARD_EXPR@300..311
-                            DOLLAR_LBRACK@300..302 "${"
-                            NAME_REF@302..310
-                                IDENT@302..310 "greeting"
-                            RBRACK@310..311 "}"
-                        STR_SHARD_LITERAL@311..317
-                            STR_SHARD@311..317 " world"
-                        QUOTE_DOUBLE@317..318 "\""
-                SEMICOLON@318..319 ";"
-            WHITESPACE@319..325 "\n\n    "
-            COMMENT@325..348 "// Interpolation at end"
-            WHITESPACE@348..353 "\n    "
-            VAR_DECL_STMT@353..381
-                VAR_DECL@353..380
-                    STRING_TY@353..359 "string"
-                    WHITESPACE@359..360 " "
-                    NAME@360..362
-                        IDENT@360..362 "s7"
-                    WHITESPACE@362..363 " "
-                    EQ@363..364 "="
-                    WHITESPACE@364..365 " "
-                    STR_EXPR@365..380
-                        QUOTE_DOUBLE@365..366 "\""
-                        STR_SHARD_LITERAL@366..372
-                            STR_SHARD@366..372 "hello "
-                        STR_SHARD_EXPR@372..379
-                            DOLLAR_LBRACK@372..374 "${"
-                            ERROR@374..378
-                                NAME_KW@374..378 "name"
-                            RBRACK@378..379 "}"
-                        QUOTE_DOUBLE@379..380 "\""
-                SEMICOLON@380..381 ";"
-            WHITESPACE@381..387 "\n\n    "
-            COMMENT@387..413 "// Multiple interpolations"
-            WHITESPACE@413..418 "\n    "
-            VAR_DECL_STMT@418..451
-                VAR_DECL@418..450
-                    STRING_TY@418..424 "string"
-                    WHITESPACE@424..425 " "
-                    NAME@425..427
-                        IDENT@425..427 "s8"
-                    WHITESPACE@427..428 " "
-                    EQ@428..429 "="
+                            NAME_REF@244..249
+                                IDENT@244..249 "name_"
+                            RBRACK@249..250 "}"
+                        QUOTE_DOUBLE@250..251 "\""
+                SEMICOLON@251..252 ";"
+            WHITESPACE@252..258 "\n\n    "
+            COMMENT@258..283 "// Interpolation at start"
+            WHITESPACE@283..288 "\n    "
+            VAR_DECL_STMT@288..320
+                VAR_DECL@288..319
+                    STRING_TY@288..294 "string"
+                    WHITESPACE@294..295 " "
+                    NAME@295..297
+                        IDENT@295..297 "s6"
+                    WHITESPACE@297..298 " "
+                    EQ@298..299 "="
+                    WHITESPACE@299..300 " "
+                    STR_EXPR@300..319
+                        QUOTE_DOUBLE@300..301 "\""
+                        STR_SHARD_EXPR@301..312
+                            DOLLAR_LBRACK@301..303 "${"
+                            NAME_REF@303..311
+                                IDENT@303..311 "greeting"
+                            RBRACK@311..312 "}"
+                        STR_SHARD_LITERAL@312..318
+                            STR_SHARD@312..318 " world"
+                        QUOTE_DOUBLE@318..319 "\""
+                SEMICOLON@319..320 ";"
+            WHITESPACE@320..326 "\n\n    "
+            COMMENT@326..349 "// Interpolation at end"
+            WHITESPACE@349..354 "\n    "
+            VAR_DECL_STMT@354..383
+                VAR_DECL@354..382
+                    STRING_TY@354..360 "string"
+                    WHITESPACE@360..361 " "
+                    NAME@361..363
+                        IDENT@361..363 "s7"
+                    WHITESPACE@363..364 " "
+                    EQ@364..365 "="
+                    WHITESPACE@365..366 " "
+                    STR_EXPR@366..382
+                        QUOTE_DOUBLE@366..367 "\""
+                        STR_SHARD_LITERAL@367..373
+                            STR_SHARD@367..373 "hello "
+                        STR_SHARD_EXPR@373..381
+                            DOLLAR_LBRACK@373..375 "${"
+                            NAME_REF@375..380
+                                IDENT@375..380 "name_"
+                            RBRACK@380..381 "}"
+                        QUOTE_DOUBLE@381..382 "\""
+                SEMICOLON@382..383 ";"
+            WHITESPACE@383..389 "\n\n    "
+            COMMENT@389..415 "// Multiple interpolations"
+            WHITESPACE@415..420 "\n    "
+            VAR_DECL_STMT@420..453
+                VAR_DECL@420..452
+                    STRING_TY@420..426 "string"
+                    WHITESPACE@426..427 " "
+                    NAME@427..429
+                        IDENT@427..429 "s8"
                     WHITESPACE@429..430 " "
-                    STR_EXPR@430..450
-                        QUOTE_DOUBLE@430..431 "\""
-                        STR_SHARD_EXPR@431..435
-                            DOLLAR_LBRACK@431..433 "${"
-                            NAME_REF@433..434
-                                IDENT@433..434 "a"
-                            RBRACK@434..435 "}"
-                        STR_SHARD_LITERAL@435..438
-                            STR_SHARD@435..438 " + "
-                        STR_SHARD_EXPR@438..442
-                            DOLLAR_LBRACK@438..440 "${"
-                            NAME_REF@440..441
-                                IDENT@440..441 "b"
-                            RBRACK@441..442 "}"
-                        STR_SHARD_LITERAL@442..445
-                            STR_SHARD@442..445 " = "
-                        STR_SHARD_EXPR@445..449
-                            DOLLAR_LBRACK@445..447 "${"
-                            NAME_REF@447..448
-                                IDENT@447..448 "c"
-                            RBRACK@448..449 "}"
-                        QUOTE_DOUBLE@449..450 "\""
-                SEMICOLON@450..451 ";"
-            WHITESPACE@451..457 "\n\n    "
-            COMMENT@457..489 "// Interpolation with expression"
-            WHITESPACE@489..494 "\n    "
-            VAR_DECL_STMT@494..524
-                VAR_DECL@494..523
-                    STRING_TY@494..500 "string"
-                    WHITESPACE@500..501 " "
-                    NAME@501..503
-                        IDENT@501..503 "s9"
-                    WHITESPACE@503..504 " "
-                    EQ@504..505 "="
+                    EQ@430..431 "="
+                    WHITESPACE@431..432 " "
+                    STR_EXPR@432..452
+                        QUOTE_DOUBLE@432..433 "\""
+                        STR_SHARD_EXPR@433..437
+                            DOLLAR_LBRACK@433..435 "${"
+                            NAME_REF@435..436
+                                IDENT@435..436 "a"
+                            RBRACK@436..437 "}"
+                        STR_SHARD_LITERAL@437..440
+                            STR_SHARD@437..440 " + "
+                        STR_SHARD_EXPR@440..444
+                            DOLLAR_LBRACK@440..442 "${"
+                            NAME_REF@442..443
+                                IDENT@442..443 "b"
+                            RBRACK@443..444 "}"
+                        STR_SHARD_LITERAL@444..447
+                            STR_SHARD@444..447 " = "
+                        STR_SHARD_EXPR@447..451
+                            DOLLAR_LBRACK@447..449 "${"
+                            NAME_REF@449..450
+                                IDENT@449..450 "c"
+                            RBRACK@450..451 "}"
+                        QUOTE_DOUBLE@451..452 "\""
+                SEMICOLON@452..453 ";"
+            WHITESPACE@453..459 "\n\n    "
+            COMMENT@459..491 "// Interpolation with expression"
+            WHITESPACE@491..496 "\n    "
+            VAR_DECL_STMT@496..526
+                VAR_DECL@496..525
+                    STRING_TY@496..502 "string"
+                    WHITESPACE@502..503 " "
+                    NAME@503..505
+                        IDENT@503..505 "s9"
                     WHITESPACE@505..506 " "
-                    STR_EXPR@506..523
-                        QUOTE_DOUBLE@506..507 "\""
-                        STR_SHARD_LITERAL@507..514
-                            STR_SHARD@507..514 "value: "
-                        STR_SHARD_EXPR@514..522
-                            DOLLAR_LBRACK@514..516 "${"
-                            BIN_EXPR@516..521
-                                NAME_REF@516..517
-                                    IDENT@516..517 "x"
-                                WHITESPACE@517..518 " "
-                                PLUS@518..519 "+"
+                    EQ@506..507 "="
+                    WHITESPACE@507..508 " "
+                    STR_EXPR@508..525
+                        QUOTE_DOUBLE@508..509 "\""
+                        STR_SHARD_LITERAL@509..516
+                            STR_SHARD@509..516 "value: "
+                        STR_SHARD_EXPR@516..524
+                            DOLLAR_LBRACK@516..518 "${"
+                            BIN_EXPR@518..523
+                                NAME_REF@518..519
+                                    IDENT@518..519 "x"
                                 WHITESPACE@519..520 " "
-                                LITERAL@520..521
-                                    NUMBER@520..521 "1"
-                            RBRACK@521..522 "}"
-                        QUOTE_DOUBLE@522..523 "\""
-                SEMICOLON@523..524 ";"
-            WHITESPACE@524..530 "\n\n    "
-            COMMENT@530..556 "// Interpolation with call"
-            WHITESPACE@556..561 "\n    "
-            VAR_DECL_STMT@561..594
-                VAR_DECL@561..593
-                    STRING_TY@561..567 "string"
-                    WHITESPACE@567..568 " "
-                    NAME@568..571
-                        IDENT@568..571 "s10"
-                    WHITESPACE@571..572 " "
-                    EQ@572..573 "="
+                                PLUS@520..521 "+"
+                                WHITESPACE@521..522 " "
+                                LITERAL@522..523
+                                    NUMBER@522..523 "1"
+                            RBRACK@523..524 "}"
+                        QUOTE_DOUBLE@524..525 "\""
+                SEMICOLON@525..526 ";"
+            WHITESPACE@526..532 "\n\n    "
+            COMMENT@532..558 "// Interpolation with call"
+            WHITESPACE@558..563 "\n    "
+            VAR_DECL_STMT@563..596
+                VAR_DECL@563..595
+                    STRING_TY@563..569 "string"
+                    WHITESPACE@569..570 " "
+                    NAME@570..573
+                        IDENT@570..573 "s10"
                     WHITESPACE@573..574 " "
-                    STR_EXPR@574..593
-                        QUOTE_DOUBLE@574..575 "\""
-                        STR_SHARD_LITERAL@575..583
-                            STR_SHARD@575..583 "result: "
-                        STR_SHARD_EXPR@583..592
-                            DOLLAR_LBRACK@583..585 "${"
-                            CALL_EXPR@585..591
-                                NAME_REF@585..588
-                                    IDENT@585..588 "foo"
-                                ARG_LIST@588..591
-                                    LPAREN@588..589 "("
-                                    NAME_REF@589..590
-                                        IDENT@589..590 "x"
-                                    RPAREN@590..591 ")"
-                            RBRACK@591..592 "}"
-                        QUOTE_DOUBLE@592..593 "\""
-                SEMICOLON@593..594 ";"
-            WHITESPACE@594..600 "\n\n    "
-            COMMENT@600..634 "// Interpolation with field access"
-            WHITESPACE@634..639 "\n    "
-            VAR_DECL_STMT@639..672
-                VAR_DECL@639..671
-                    STRING_TY@639..645 "string"
-                    WHITESPACE@645..646 " "
-                    NAME@646..649
-                        IDENT@646..649 "s11"
-                    WHITESPACE@649..650 " "
-                    EQ@650..651 "="
+                    EQ@574..575 "="
+                    WHITESPACE@575..576 " "
+                    STR_EXPR@576..595
+                        QUOTE_DOUBLE@576..577 "\""
+                        STR_SHARD_LITERAL@577..585
+                            STR_SHARD@577..585 "result: "
+                        STR_SHARD_EXPR@585..594
+                            DOLLAR_LBRACK@585..587 "${"
+                            CALL_EXPR@587..593
+                                NAME_REF@587..590
+                                    IDENT@587..590 "foo"
+                                ARG_LIST@590..593
+                                    LPAREN@590..591 "("
+                                    NAME_REF@591..592
+                                        IDENT@591..592 "x"
+                                    RPAREN@592..593 ")"
+                            RBRACK@593..594 "}"
+                        QUOTE_DOUBLE@594..595 "\""
+                SEMICOLON@595..596 ";"
+            WHITESPACE@596..602 "\n\n    "
+            COMMENT@602..636 "// Interpolation with field access"
+            WHITESPACE@636..641 "\n    "
+            VAR_DECL_STMT@641..675
+                VAR_DECL@641..674
+                    STRING_TY@641..647 "string"
+                    WHITESPACE@647..648 " "
+                    NAME@648..651
+                        IDENT@648..651 "s11"
                     WHITESPACE@651..652 " "
-                    STR_EXPR@652..671
-                        QUOTE_DOUBLE@652..653 "\""
-                        STR_SHARD_LITERAL@653..659
-                            STR_SHARD@653..659 "name: "
-                        STR_SHARD_EXPR@659..670
-                            DOLLAR_LBRACK@659..661 "${"
-                            FIELD_EXPR@661..669
-                                NAME_REF@661..664
-                                    IDENT@661..664 "obj"
-                                DOT@664..665 "."
-                                ERROR@665..669
-                                    NAME_KW@665..669 "name"
-                            RBRACK@669..670 "}"
-                        QUOTE_DOUBLE@670..671 "\""
-                SEMICOLON@671..672 ";"
-            WHITESPACE@672..678 "\n\n    "
-            COMMENT@678..705 "// Interpolation with unary"
-            WHITESPACE@705..710 "\n    "
-            VAR_DECL_STMT@710..740
-                VAR_DECL@710..739
-                    STRING_TY@710..716 "string"
-                    WHITESPACE@716..717 " "
-                    NAME@717..720
-                        IDENT@717..720 "s12"
-                    WHITESPACE@720..721 " "
-                    EQ@721..722 "="
-                    WHITESPACE@722..723 " "
-                    STR_EXPR@723..739
-                        QUOTE_DOUBLE@723..724 "\""
-                        STR_SHARD_LITERAL@724..731
-                            STR_SHARD@724..731 "count: "
-                        STR_SHARD_EXPR@731..738
-                            DOLLAR_LBRACK@731..733 "${"
-                            UNARY_EXPR@733..737
-                                NUM_SIGN@733..734 "#"
-                                NAME_REF@734..737
-                                    IDENT@734..737 "arr"
-                            RBRACK@737..738 "}"
-                        QUOTE_DOUBLE@738..739 "\""
-                SEMICOLON@739..740 ";"
-            WHITESPACE@740..746 "\n\n    "
-            COMMENT@746..792 "// Nested string (string inside interpolation)"
-            WHITESPACE@792..797 "\n    "
-            VAR_DECL_STMT@797..842
-                VAR_DECL@797..841
-                    STRING_TY@797..803 "string"
-                    WHITESPACE@803..804 " "
-                    NAME@804..807
-                        IDENT@804..807 "s13"
-                    WHITESPACE@807..808 " "
-                    EQ@808..809 "="
-                    WHITESPACE@809..810 " "
-                    STR_EXPR@810..841
-                        QUOTE_DOUBLE@810..811 "\""
-                        STR_SHARD_LITERAL@811..818
-                            STR_SHARD@811..818 "prefix "
-                        STR_SHARD_EXPR@818..833
-                            DOLLAR_LBRACK@818..820 "${"
-                            CALL_EXPR@820..832
-                                NAME_REF@820..823
-                                    IDENT@820..823 "foo"
-                                ARG_LIST@823..832
-                                    LPAREN@823..824 "("
-                                    STR_EXPR@824..831
-                                        QUOTE_DOUBLE@824..825 "\""
-                                        STR_SHARD_LITERAL@825..830
-                                            STR_SHARD@825..830 "inner"
-                                        QUOTE_DOUBLE@830..831 "\""
-                                    RPAREN@831..832 ")"
-                            RBRACK@832..833 "}"
-                        STR_SHARD_LITERAL@833..840
-                            STR_SHARD@833..840 " suffix"
-                        QUOTE_DOUBLE@840..841 "\""
-                SEMICOLON@841..842 ";"
-            WHITESPACE@842..848 "\n\n    "
-            COMMENT@848..878 "// Comment between ${ and expr"
-            WHITESPACE@878..883 "\n    "
-            VAR_DECL_STMT@883..910
-                VAR_DECL@883..909
-                    STRING_TY@883..889 "string"
-                    WHITESPACE@889..890 " "
-                    NAME@890..892
-                        IDENT@890..892 "c1"
+                    EQ@652..653 "="
+                    WHITESPACE@653..654 " "
+                    STR_EXPR@654..674
+                        QUOTE_DOUBLE@654..655 "\""
+                        STR_SHARD_LITERAL@655..661
+                            STR_SHARD@655..661 "name: "
+                        STR_SHARD_EXPR@661..673
+                            DOLLAR_LBRACK@661..663 "${"
+                            FIELD_EXPR@663..672
+                                NAME_REF@663..666
+                                    IDENT@663..666 "obj"
+                                DOT@666..667 "."
+                                NAME_REF@667..672
+                                    IDENT@667..672 "name_"
+                            RBRACK@672..673 "}"
+                        QUOTE_DOUBLE@673..674 "\""
+                SEMICOLON@674..675 ";"
+            WHITESPACE@675..681 "\n\n    "
+            COMMENT@681..708 "// Interpolation with unary"
+            WHITESPACE@708..713 "\n    "
+            VAR_DECL_STMT@713..743
+                VAR_DECL@713..742
+                    STRING_TY@713..719 "string"
+                    WHITESPACE@719..720 " "
+                    NAME@720..723
+                        IDENT@720..723 "s12"
+                    WHITESPACE@723..724 " "
+                    EQ@724..725 "="
+                    WHITESPACE@725..726 " "
+                    STR_EXPR@726..742
+                        QUOTE_DOUBLE@726..727 "\""
+                        STR_SHARD_LITERAL@727..734
+                            STR_SHARD@727..734 "count: "
+                        STR_SHARD_EXPR@734..741
+                            DOLLAR_LBRACK@734..736 "${"
+                            UNARY_EXPR@736..740
+                                NUM_SIGN@736..737 "#"
+                                NAME_REF@737..740
+                                    IDENT@737..740 "arr"
+                            RBRACK@740..741 "}"
+                        QUOTE_DOUBLE@741..742 "\""
+                SEMICOLON@742..743 ";"
+            WHITESPACE@743..749 "\n\n    "
+            COMMENT@749..795 "// Nested string (string inside interpolation)"
+            WHITESPACE@795..800 "\n    "
+            VAR_DECL_STMT@800..845
+                VAR_DECL@800..844
+                    STRING_TY@800..806 "string"
+                    WHITESPACE@806..807 " "
+                    NAME@807..810
+                        IDENT@807..810 "s13"
+                    WHITESPACE@810..811 " "
+                    EQ@811..812 "="
+                    WHITESPACE@812..813 " "
+                    STR_EXPR@813..844
+                        QUOTE_DOUBLE@813..814 "\""
+                        STR_SHARD_LITERAL@814..821
+                            STR_SHARD@814..821 "prefix "
+                        STR_SHARD_EXPR@821..836
+                            DOLLAR_LBRACK@821..823 "${"
+                            CALL_EXPR@823..835
+                                NAME_REF@823..826
+                                    IDENT@823..826 "foo"
+                                ARG_LIST@826..835
+                                    LPAREN@826..827 "("
+                                    STR_EXPR@827..834
+                                        QUOTE_DOUBLE@827..828 "\""
+                                        STR_SHARD_LITERAL@828..833
+                                            STR_SHARD@828..833 "inner"
+                                        QUOTE_DOUBLE@833..834 "\""
+                                    RPAREN@834..835 ")"
+                            RBRACK@835..836 "}"
+                        STR_SHARD_LITERAL@836..843
+                            STR_SHARD@836..843 " suffix"
+                        QUOTE_DOUBLE@843..844 "\""
+                SEMICOLON@844..845 ";"
+            WHITESPACE@845..851 "\n\n    "
+            COMMENT@851..881 "// Comment between ${ and expr"
+            WHITESPACE@881..886 "\n    "
+            VAR_DECL_STMT@886..913
+                VAR_DECL@886..912
+                    STRING_TY@886..892 "string"
                     WHITESPACE@892..893 " "
-                    EQ@893..894 "="
-                    WHITESPACE@894..895 " "
-                    STR_EXPR@895..909
-                        QUOTE_DOUBLE@895..896 "\""
-                        STR_SHARD_EXPR@896..908
-                            DOLLAR_LBRACK@896..898 "${"
-                            WHITESPACE@898..899 " "
-                            COMMENT@899..906 "/* c */"
-                            NAME_REF@906..907
-                                IDENT@906..907 "x"
-                            RBRACK@907..908 "}"
-                        QUOTE_DOUBLE@908..909 "\""
-                SEMICOLON@909..910 ";"
-            WHITESPACE@910..916 "\n\n    "
-            COMMENT@916..945 "// Comment between expr and }"
-            WHITESPACE@945..950 "\n    "
-            VAR_DECL_STMT@950..977
-                VAR_DECL@950..976
-                    STRING_TY@950..956 "string"
-                    WHITESPACE@956..957 " "
-                    NAME@957..959
-                        IDENT@957..959 "c2"
+                    NAME@893..895
+                        IDENT@893..895 "c1"
+                    WHITESPACE@895..896 " "
+                    EQ@896..897 "="
+                    WHITESPACE@897..898 " "
+                    STR_EXPR@898..912
+                        QUOTE_DOUBLE@898..899 "\""
+                        STR_SHARD_EXPR@899..911
+                            DOLLAR_LBRACK@899..901 "${"
+                            WHITESPACE@901..902 " "
+                            COMMENT@902..909 "/* c */"
+                            NAME_REF@909..910
+                                IDENT@909..910 "x"
+                            RBRACK@910..911 "}"
+                        QUOTE_DOUBLE@911..912 "\""
+                SEMICOLON@912..913 ";"
+            WHITESPACE@913..919 "\n\n    "
+            COMMENT@919..948 "// Comment between expr and }"
+            WHITESPACE@948..953 "\n    "
+            VAR_DECL_STMT@953..980
+                VAR_DECL@953..979
+                    STRING_TY@953..959 "string"
                     WHITESPACE@959..960 " "
-                    EQ@960..961 "="
-                    WHITESPACE@961..962 " "
-                    STR_EXPR@962..976
-                        QUOTE_DOUBLE@962..963 "\""
-                        STR_SHARD_EXPR@963..975
-                            DOLLAR_LBRACK@963..965 "${"
-                            NAME_REF@965..966
-                                IDENT@965..966 "x"
-                            WHITESPACE@966..967 " "
-                            COMMENT@967..974 "/* c */"
-                            RBRACK@974..975 "}"
-                        QUOTE_DOUBLE@975..976 "\""
-                SEMICOLON@976..977 ";"
-            WHITESPACE@977..983 "\n\n    "
-            COMMENT@983..1012 "// Comments in both positions"
-            WHITESPACE@1012..1017 "\n    "
-            VAR_DECL_STMT@1017..1052
-                VAR_DECL@1017..1051
-                    STRING_TY@1017..1023 "string"
-                    WHITESPACE@1023..1024 " "
-                    NAME@1024..1026
-                        IDENT@1024..1026 "c3"
+                    NAME@960..962
+                        IDENT@960..962 "c2"
+                    WHITESPACE@962..963 " "
+                    EQ@963..964 "="
+                    WHITESPACE@964..965 " "
+                    STR_EXPR@965..979
+                        QUOTE_DOUBLE@965..966 "\""
+                        STR_SHARD_EXPR@966..978
+                            DOLLAR_LBRACK@966..968 "${"
+                            NAME_REF@968..969
+                                IDENT@968..969 "x"
+                            WHITESPACE@969..970 " "
+                            COMMENT@970..977 "/* c */"
+                            RBRACK@977..978 "}"
+                        QUOTE_DOUBLE@978..979 "\""
+                SEMICOLON@979..980 ";"
+            WHITESPACE@980..986 "\n\n    "
+            COMMENT@986..1015 "// Comments in both positions"
+            WHITESPACE@1015..1020 "\n    "
+            VAR_DECL_STMT@1020..1055
+                VAR_DECL@1020..1054
+                    STRING_TY@1020..1026 "string"
                     WHITESPACE@1026..1027 " "
-                    EQ@1027..1028 "="
-                    WHITESPACE@1028..1029 " "
-                    STR_EXPR@1029..1051
-                        QUOTE_DOUBLE@1029..1030 "\""
-                        STR_SHARD_EXPR@1030..1050
-                            DOLLAR_LBRACK@1030..1032 "${"
-                            WHITESPACE@1032..1033 " "
-                            COMMENT@1033..1040 "/* a */"
-                            NAME_REF@1040..1041
-                                IDENT@1040..1041 "x"
-                            WHITESPACE@1041..1042 " "
-                            COMMENT@1042..1049 "/* b */"
-                            RBRACK@1049..1050 "}"
-                        QUOTE_DOUBLE@1050..1051 "\""
-                SEMICOLON@1051..1052 ";"
-            WHITESPACE@1052..1058 "\n\n    "
-            COMMENT@1058..1086 "// Interpolation in call arg"
-            WHITESPACE@1086..1091 "\n    "
-            EXPR_STMT@1091..1111
-                CALL_EXPR@1091..1110
-                    NAME_REF@1091..1094
-                        IDENT@1091..1094 "foo"
-                    ARG_LIST@1094..1110
-                        LPAREN@1094..1095 "("
-                        STR_EXPR@1095..1109
-                            QUOTE_DOUBLE@1095..1096 "\""
-                            STR_SHARD_LITERAL@1096..1104
-                                STR_SHARD@1096..1104 "result: "
-                            STR_SHARD_EXPR@1104..1108
-                                DOLLAR_LBRACK@1104..1106 "${"
-                                NAME_REF@1106..1107
-                                    IDENT@1106..1107 "x"
-                                RBRACK@1107..1108 "}"
-                            QUOTE_DOUBLE@1108..1109 "\""
-                        RPAREN@1109..1110 ")"
-                SEMICOLON@1110..1111 ";"
-            WHITESPACE@1111..1117 "\n\n    "
-            COMMENT@1117..1157 "// Multiple interpolations with comments"
-            WHITESPACE@1157..1162 "\n    "
-            VAR_DECL_STMT@1162..1206
-                VAR_DECL@1162..1205
-                    STRING_TY@1162..1168 "string"
-                    WHITESPACE@1168..1169 " "
-                    NAME@1169..1171
-                        IDENT@1169..1171 "c4"
+                    NAME@1027..1029
+                        IDENT@1027..1029 "c3"
+                    WHITESPACE@1029..1030 " "
+                    EQ@1030..1031 "="
+                    WHITESPACE@1031..1032 " "
+                    STR_EXPR@1032..1054
+                        QUOTE_DOUBLE@1032..1033 "\""
+                        STR_SHARD_EXPR@1033..1053
+                            DOLLAR_LBRACK@1033..1035 "${"
+                            WHITESPACE@1035..1036 " "
+                            COMMENT@1036..1043 "/* a */"
+                            NAME_REF@1043..1044
+                                IDENT@1043..1044 "x"
+                            WHITESPACE@1044..1045 " "
+                            COMMENT@1045..1052 "/* b */"
+                            RBRACK@1052..1053 "}"
+                        QUOTE_DOUBLE@1053..1054 "\""
+                SEMICOLON@1054..1055 ";"
+            WHITESPACE@1055..1061 "\n\n    "
+            COMMENT@1061..1089 "// Interpolation in call arg"
+            WHITESPACE@1089..1094 "\n    "
+            EXPR_STMT@1094..1114
+                CALL_EXPR@1094..1113
+                    NAME_REF@1094..1097
+                        IDENT@1094..1097 "foo"
+                    ARG_LIST@1097..1113
+                        LPAREN@1097..1098 "("
+                        STR_EXPR@1098..1112
+                            QUOTE_DOUBLE@1098..1099 "\""
+                            STR_SHARD_LITERAL@1099..1107
+                                STR_SHARD@1099..1107 "result: "
+                            STR_SHARD_EXPR@1107..1111
+                                DOLLAR_LBRACK@1107..1109 "${"
+                                NAME_REF@1109..1110
+                                    IDENT@1109..1110 "x"
+                                RBRACK@1110..1111 "}"
+                            QUOTE_DOUBLE@1111..1112 "\""
+                        RPAREN@1112..1113 ")"
+                SEMICOLON@1113..1114 ";"
+            WHITESPACE@1114..1120 "\n\n    "
+            COMMENT@1120..1160 "// Multiple interpolations with comments"
+            WHITESPACE@1160..1165 "\n    "
+            VAR_DECL_STMT@1165..1209
+                VAR_DECL@1165..1208
+                    STRING_TY@1165..1171 "string"
                     WHITESPACE@1171..1172 " "
-                    EQ@1172..1173 "="
-                    WHITESPACE@1173..1174 " "
-                    STR_EXPR@1174..1205
-                        QUOTE_DOUBLE@1174..1175 "\""
-                        STR_SHARD_EXPR@1175..1187
-                            DOLLAR_LBRACK@1175..1177 "${"
-                            WHITESPACE@1177..1178 " "
-                            COMMENT@1178..1185 "/* a */"
-                            NAME_REF@1185..1186
-                                IDENT@1185..1186 "a"
-                            RBRACK@1186..1187 "}"
-                        STR_SHARD_LITERAL@1187..1192
-                            STR_SHARD@1187..1192 " and "
-                        STR_SHARD_EXPR@1192..1204
-                            DOLLAR_LBRACK@1192..1194 "${"
-                            WHITESPACE@1194..1195 " "
-                            COMMENT@1195..1202 "/* b */"
-                            NAME_REF@1202..1203
-                                IDENT@1202..1203 "b"
-                            RBRACK@1203..1204 "}"
-                        QUOTE_DOUBLE@1204..1205 "\""
-                SEMICOLON@1205..1206 ";"
-            WHITESPACE@1206..1207 "\n"
-            RBRACK@1207..1208 "}"
-    WHITESPACE@1208..1209 "\n"
+                    NAME@1172..1174
+                        IDENT@1172..1174 "c4"
+                    WHITESPACE@1174..1175 " "
+                    EQ@1175..1176 "="
+                    WHITESPACE@1176..1177 " "
+                    STR_EXPR@1177..1208
+                        QUOTE_DOUBLE@1177..1178 "\""
+                        STR_SHARD_EXPR@1178..1190
+                            DOLLAR_LBRACK@1178..1180 "${"
+                            WHITESPACE@1180..1181 " "
+                            COMMENT@1181..1188 "/* a */"
+                            NAME_REF@1188..1189
+                                IDENT@1188..1189 "a"
+                            RBRACK@1189..1190 "}"
+                        STR_SHARD_LITERAL@1190..1195
+                            STR_SHARD@1190..1195 " and "
+                        STR_SHARD_EXPR@1195..1207
+                            DOLLAR_LBRACK@1195..1197 "${"
+                            WHITESPACE@1197..1198 " "
+                            COMMENT@1198..1205 "/* b */"
+                            NAME_REF@1205..1206
+                                IDENT@1205..1206 "b"
+                            RBRACK@1206..1207 "}"
+                        QUOTE_DOUBLE@1207..1208 "\""
+                SEMICOLON@1208..1209 ";"
+            WHITESPACE@1209..1210 "\n"
+            RBRACK@1210..1211 "}"
+    WHITESPACE@1211..1212 "\n"

@@ -12,7 +12,7 @@ pub fn script(p: &mut Parser) {
         match p.cur() {
             TokenKind::BLOCK_TYPE => begin(p),
             TokenKind::FN_KW => fn_decl(p),
-            x if x.is_type() => stmt_var_decl(p),
+            x if x.is_type() || p.at(TokenKind::EXPORT_KW) => stmt_var_decl(p),
             _ => p.err_and_next("expected block type (GameMode, MenuMode, ...) or 'fn'"),
         }
     }

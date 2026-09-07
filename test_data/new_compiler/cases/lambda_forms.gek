@@ -5,8 +5,8 @@ fn () {
 	ref addLambda = fn (int a, int b) -> a + b;
 
 	// Block form: fn(params) { stmts }
-	ref greetLambda = fn (string name) {
-		return "Hello " + name;
+	ref greetLambda = fn (string name_) {
+		return "Hello " + name_;
 	};
 
 	// No-param arrow form

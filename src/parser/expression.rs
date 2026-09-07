@@ -66,7 +66,7 @@ pub fn expr_postfix(p: &mut Parser, mut lhs: CompletedMarker) -> CompletedMarker
                 p.next_any();
                 expr_bp(p, bin_op_bp(TokenKind::COLON) * 2 + 1);
                 p.expect(TokenKind::COLON);
-                expr(p);
+                expr_bp(p, bin_op_bp(TokenKind::COLON) * 2 + 1);
                 m.complete(p, NodeKind::TERNARY_EXPR)
             }
             TokenKind::DOT => {

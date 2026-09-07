@@ -10,13 +10,13 @@ fn () {
     string s4 = "line1\nline2";
 
     // Single interpolation
-    string s5 = "hello ${name}";
+    string s5 = "hello ${name_}";
 
     // Interpolation at start
     string s6 = "${greeting} world";
 
     // Interpolation at end
-    string s7 = "hello ${name}";
+    string s7 = "hello ${name_}";
 
     // Multiple interpolations
     string s8 = "${a} + ${b} = ${c}";
@@ -28,7 +28,7 @@ fn () {
     string s10 = "result: ${foo(x)}";
 
     // Interpolation with field access
-    string s11 = "name: ${obj.name}";
+    string s11 = "name: ${obj.name_}";
 
     // Interpolation with unary
     string s12 = "count: ${#arr}";

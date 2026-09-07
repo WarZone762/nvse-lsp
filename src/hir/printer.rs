@@ -125,6 +125,7 @@ impl Print for StmtId {
     fn print(&self, p: &mut Printer<'_>) {
         p.push_indent();
         match self.lookup(p.script_db) {
+            Stmt::FnDecl(x) => x.print(p),
             Stmt::For(x) => x.print(p),
             Stmt::ForRange(x) => x.print(p),
             Stmt::If(x) => x.print(p),

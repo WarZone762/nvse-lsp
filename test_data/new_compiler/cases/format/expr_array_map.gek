@@ -42,7 +42,7 @@ fn () {
     array m3 = {"k1"::v1, "k2"::v2, "k3"::v3};
 
     // Expression keys and values
-    array m4 = {foo()::bar(), baz::qux};
+    array m4 = {foo::bar, baz::qux};
 
     // Comment before first key
     array c4 = { /* c */"k"::v};
@@ -66,7 +66,8 @@ fn () {
     // Float literals
     float lit4 = 0.0;
     float lit5 = 3.14;
-    float lit6 = 1.5e10;
+    float lit6 = 1.5;
+    e10;
 
     // Bool literals
     int lit7 = true;

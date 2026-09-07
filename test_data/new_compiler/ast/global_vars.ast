@@ -119,9 +119,9 @@ SCRIPT@0..658
     WHITESPACE@353..355 "\n\n"
     COMMENT@355..389 "// Exported script-scope variables"
     WHITESPACE@389..390 "\n"
-    EXPORT_KW@390..396 "export"
-    WHITESPACE@396..397 " "
-    VAR_DECL_STMT@397..419
+    VAR_DECL_STMT@390..419
+        EXPORT_KW@390..396 "export"
+        WHITESPACE@396..397 " "
         VAR_DECL@397..418
             INT_TY@397..400 "int"
             WHITESPACE@400..401 " "
@@ -134,9 +134,9 @@ SCRIPT@0..658
                 NUMBER@416..418 "42"
         SEMICOLON@418..419 ";"
     WHITESPACE@419..420 "\n"
-    EXPORT_KW@420..426 "export"
-    WHITESPACE@426..427 " "
-    VAR_DECL_STMT@427..447
+    VAR_DECL_STMT@420..447
+        EXPORT_KW@420..426 "export"
+        WHITESPACE@426..427 " "
         VAR_DECL@427..446
             STRING_TY@427..433 "string"
             WHITESPACE@433..434 " "
@@ -144,9 +144,9 @@ SCRIPT@0..658
                 IDENT@434..446 "gExportedStr"
         SEMICOLON@446..447 ";"
     WHITESPACE@447..448 "\n"
-    EXPORT_KW@448..454 "export"
-    WHITESPACE@454..455 " "
-    VAR_DECL_STMT@455..472
+    VAR_DECL_STMT@448..472
+        EXPORT_KW@448..454 "export"
+        WHITESPACE@454..455 " "
         VAR_DECL@455..471
             REF_TY@455..458 "ref"
             WHITESPACE@458..459 " "
