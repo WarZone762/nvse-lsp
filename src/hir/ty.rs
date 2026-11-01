@@ -161,6 +161,18 @@ impl Ty {
         self.diff(other).is_never()
     }
 
+    pub fn without_elements(&self) -> Self {
+        match self {
+            Self::Set(x) if x.array.is_some() => {
+                let key = x.array.as_ref().map_or(Self::Any, |x| x.key.clone());
+                let mut set = x.clone();
+                set.array = Some(Box::new(ArrayTy { key, elem: Self::Any }));
+                Self::Set(set)
+            }
+            x => x.clone(),
+        }
+    }
+
     pub fn to_string_with_name(&self, name: &str) -> String {
         match self.as_only_func() {
             Some(sig) => format!("fn {name}{}", sig.params_ret_string()),

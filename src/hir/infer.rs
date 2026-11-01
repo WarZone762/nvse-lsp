@@ -1,4 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    mem,
+};
 
 use db::{Database, FileId};
 use itertools::Itertools;
@@ -14,6 +17,7 @@ use crate::{
 
 pub fn infer(doc: &Doc<'_>) -> InferResult {
     let mut ctx = InferCtx::new(doc);
+    ctx.find_writes(HirNode::Script(doc.file_id), None);
     ctx.script(&doc.hir);
     ctx.into_result()
 }
@@ -27,12 +31,56 @@ struct InferCtx<'a> {
     constraints: Vec<Constraint>,
     unknowns: HashSet<String>,
     fn_bodies: Vec<FnBody>,
+    env: Env,
+    loops: Vec<Loop>,
+    quiet: u32,
+    /// The function being walked, by its body.
+    body: Option<BlockOrExpr>,
+    /// The functions that assign each variable, by their bodies.
+    writers: HashMap<NameId, Vec<BlockOrExpr>>,
+}
+
+const MAX_LOOP_ITERATIONS: usize = 8;
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Env {
+    vars: HashMap<NameId, EnvEntry>,
+    dead: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct EnvEntry {
+    ty: Ty,
+    guarded: bool,
+}
+
+#[derive(Debug, Default)]
+struct Loop {
+    breaks: Option<Env>,
+    continues: Option<Env>,
+}
+
+#[derive(Debug, Clone)]
+enum Narrow {
+    Intersect(NameId, Ty),
+    Subtract(NameId, Ty),
+}
+
+#[derive(Debug, Default)]
+struct Guards {
+    on_true: Vec<Narrow>,
+    on_false: Vec<Narrow>,
+}
+
+impl Guards {
+    fn invert(self) -> Self {
+        Self { on_true: self.on_false, on_false: self.on_true }
+    }
 }
 
 struct FnBody {
     tv: Option<TyVar>,
     ret: Ty,
-    returned: bool,
 }
 
 enum NameBinding {
@@ -53,23 +101,29 @@ impl<'a> InferCtx<'a> {
             constraints: vec![],
             unknowns: HashSet::new(),
             fn_bodies: vec![],
+            env: Env::default(),
+            loops: vec![],
+            quiet: 0,
+            body: None,
+            writers: HashMap::new(),
         }
     }
 
     fn lower_bound(&mut self, ty: Ty, tv: TyVar) {
-        if !ty.is_any() && !ty.is_never() {
+        if self.quiet == 0 && !ty.is_any() && !ty.is_never() {
             self.constraints.push(Constraint::Lower(ty, tv));
         }
     }
 
     fn subtype(&mut self, from: TyVar, to: TyVar) {
-        if from != to {
+        if self.quiet == 0 && from != to {
             self.constraints.push(Constraint::Sub(from, to));
         }
     }
 
     fn upper_bound(&mut self, expr_ty: &ExprTy, ty: Ty) {
-        if let Some(tv) = &expr_ty.tv
+        if self.quiet == 0
+            && let Some(tv) = &expr_ty.tv
             && !ty.is_any()
         {
             self.constraints.push(Constraint::Upper(tv.clone(), ty));
@@ -110,9 +164,75 @@ impl<'a> InferCtx<'a> {
                 };
                 self.fn_decl(x, root);
             }
-            Item::BlockType(x) => self.block(x.block),
+            Item::BlockType(x) => self.in_new_body(None, |ctx| ctx.block(x.block)),
             Item::VarDecl(x) => self.var_decl(x.decl),
         }
+    }
+
+    fn in_new_body<T>(&mut self, body: Option<BlockOrExpr>, f: impl FnOnce(&mut Self) -> T) -> T {
+        let env = mem::take(&mut self.env);
+        let loops = mem::take(&mut self.loops);
+        let outer = mem::replace(&mut self.body, body);
+
+        let res = f(self);
+
+        self.env = env;
+        self.loops = loops;
+        self.body = outer;
+
+        res
+    }
+
+    /// Records the functions that assign each variable.
+    fn find_writes(&mut self, node: HirNode, mut body: Option<BlockOrExpr>) {
+        let written = match node {
+            HirNode::Item(x) => {
+                if let Item::FnDecl(x) = x.lookup(self.script_db) {
+                    body = Some(BlockOrExpr::Block(x.block));
+                }
+                None
+            }
+            HirNode::Stmt(x) => {
+                if let Stmt::FnDecl(x) = x.lookup(self.script_db) {
+                    body = Some(BlockOrExpr::Block(x.block));
+                }
+                None
+            }
+            HirNode::Expr(x) => match x.lookup(self.script_db) {
+                Expr::Lambda(x) => {
+                    body = Some(x.block_or_expr);
+                    None
+                }
+                Expr::Bin(x) if is_assignment(x.op) => self.expr_local(x.lhs),
+                Expr::Unary(x) if matches!(x.op, UnaryOpKind::Plus2 | UnaryOpKind::Minus2) => {
+                    self.expr_local(x.operand)
+                }
+                Expr::Postfix(x) => self.expr_local(x.operand),
+                _ => None,
+            },
+            _ => None,
+        };
+
+        if let (Some(name), Some(body)) = (written, body) {
+            let writers = self.writers.entry(name).or_default();
+            if !writers.contains(&body) {
+                writers.push(body);
+            }
+        }
+
+        let (db, script_db) = (self.doc.db, self.script_db);
+        for child in node.children(db, script_db) {
+            self.find_writes(child, body);
+        }
+    }
+
+    /// Drops what the flow says about the variables that another function
+    /// assigns, as a call might have run it.
+    fn forget_shared(&mut self) {
+        let (writers, body) = (&self.writers, self.body);
+        let is_shared =
+            |name: &NameId| writers.get(name).is_some_and(|x| x.iter().any(|x| Some(*x) != body));
+        self.env.vars.retain(|name, _| !is_shared(name));
     }
 
     fn fn_decl(&mut self, node: &FnDeclItem, tv: impl Into<Option<TyVar>>) {
@@ -121,9 +241,11 @@ impl<'a> InferCtx<'a> {
             self.function_value(tv.clone());
         }
         self.params(&node.params, tv.as_ref());
-        self.fn_bodies.push(FnBody { tv, ret: Ty::never(), returned: false });
-        self.block(node.block);
-        self.pop_body();
+        self.fn_bodies.push(FnBody { tv, ret: Ty::never() });
+        self.in_new_body(Some(BlockOrExpr::Block(node.block)), |ctx| {
+            ctx.block(node.block);
+            ctx.pop_body();
+        });
     }
 
     fn params<'b>(&mut self, params: &'b [VarDeclId], tv: impl Into<Option<&'b TyVar>>) {
@@ -139,15 +261,15 @@ impl<'a> InferCtx<'a> {
 
     fn pop_body(&mut self) -> Ty {
         let body = self.fn_bodies.pop().expect("no body left to pop");
-        let returns = if body.returned { body.ret } else { Ty::void() };
+        if self.env.dead {
+            return body.ret;
+        }
 
-        if !body.returned
-            && let Some(ret) = body.tv.and_then(|x| x.ret())
-        {
+        if let Some(ret) = body.tv.and_then(|x| x.ret()) {
             self.lower_bound(Ty::void(), ret);
         }
 
-        returns
+        body.ret.union(&Ty::void())
     }
 
     fn block(&mut self, node: BlockId) {
@@ -166,7 +288,8 @@ impl<'a> InferCtx<'a> {
             Stmt::While(x) => self.stmt_while(x),
             Stmt::VarDecl(x) => self.var_decl(x.decl),
             Stmt::Return(x) => self.stmt_return(x),
-            Stmt::Break(_) | Stmt::Continue(_) => (),
+            Stmt::Break(_) => self.loop_jump(|x| &mut x.breaks),
+            Stmt::Continue(_) => self.loop_jump(|x| &mut x.continues),
             Stmt::Block(x) => self.block(*x),
             Stmt::Expr(x) => {
                 self.expr(x.expr);
@@ -179,26 +302,91 @@ impl<'a> InferCtx<'a> {
             Some(expr) => self.expr(expr),
             None => ExprTy::from(Ty::void()),
         };
+        self.env.dead = true;
 
         let Some(body) = self.fn_bodies.last_mut() else { return };
         body.ret = body.ret.union(&expr_ty.ty);
-        body.returned = true;
 
         let ret = body.tv.as_ref().and_then(|x| x.ret());
         self.sink(&expr_ty, ret);
+    }
+
+    fn loop_jump(&mut self, exits: impl Fn(&mut Loop) -> &mut Option<Env>) {
+        let env = mem::take(&mut self.env);
+
+        if let Some(state) = self.loops.last_mut() {
+            let joined = match exits(state).take() {
+                Some(earlier) => self.join(&earlier, &env, &env),
+                None => env.clone(),
+            };
+
+            *self.loops.last_mut().map(exits).expect("no loop left to save state for") =
+                Some(joined);
+        }
+
+        self.env = Env { dead: true, ..env };
+    }
+
+    fn stable_loop(&mut self, mut iteration: impl FnMut(&mut Self) -> Env) {
+        let entry = self.env.clone();
+        let mut head = entry.clone();
+
+        self.quiet += 1;
+        let mut stable = false;
+        for _ in 0..MAX_LOOP_ITERATIONS {
+            self.env = head.clone();
+            iteration(self);
+            let next = self.join(&entry, &self.env.clone(), &entry);
+
+            stable = next == head;
+            if stable {
+                break;
+            }
+
+            head = next;
+        }
+        self.quiet -= 1;
+
+        self.env = if stable { head } else { Env { vars: HashMap::new(), dead: entry.dead } };
+        self.env = iteration(self);
+    }
+
+    fn loop_body(&mut self, node: BlockId) -> Loop {
+        self.loops.push(Loop::default());
+        self.block(node);
+
+        let state = self.loops.pop().expect("no loop left to pop");
+        if let Some(env) = &state.continues {
+            let env = self.join(&self.env.clone(), env, env);
+            self.env = env;
+        }
+
+        state
+    }
+
+    fn loop_exit(&self, exit: Env, state: Loop) -> Env {
+        match state.breaks {
+            Some(breaks) => self.join(&exit, &breaks, &exit),
+            None => exit,
+        }
     }
 
     fn stmt_for(&mut self, node: &ForStmt) {
         if let Some(init) = node.init {
             self.var_decl(init);
         }
-        if let Some(cond) = node.cond {
-            self.expr(cond);
-        }
-        if let Some(loop_expr) = node.loop_expr {
-            self.expr(loop_expr);
-        }
-        self.block(node.block);
+
+        self.stable_loop(|ctx| {
+            let guards = node.cond.map(|x| ctx.cond(x)).unwrap_or_default();
+            let exit = ctx.env.clone();
+            let exit = ctx.narrowed(exit, &guards.on_false);
+            ctx.env = ctx.narrowed(ctx.env.clone(), &guards.on_true);
+            let state = ctx.loop_body(node.block);
+            if let Some(loop_expr) = node.loop_expr {
+                ctx.expr(loop_expr);
+            }
+            ctx.loop_exit(exit, state)
+        });
     }
 
     fn stmt_for_range(&mut self, node: &ForRangeStmt) {
@@ -219,7 +407,11 @@ impl<'a> InferCtx<'a> {
             pat => self.iterator_pat(pat, &elem),
         }
 
-        self.block(node.block);
+        self.stable_loop(|ctx| {
+            let exit = ctx.env.clone();
+            let state = ctx.loop_body(node.block);
+            ctx.loop_exit(exit, state)
+        });
     }
 
     fn iterator_pat(&mut self, node: &Pat, elem: &ExprTy) {
@@ -234,27 +426,162 @@ impl<'a> InferCtx<'a> {
     }
 
     fn stmt_if(&mut self, node: &IfStmt) {
-        self.expr(node.cond);
+        let guards = self.cond(node.cond);
+        let pre = self.env.clone();
+
+        self.env = self.narrowed(pre.clone(), &guards.on_true);
         self.block(node.true_branch);
+
+        let after_true = mem::take(&mut self.env);
+
+        self.env = self.narrowed(pre.clone(), &guards.on_false);
 
         match &node.false_branch {
             Some(ElseBranch::Block(x)) => self.block(*x),
             Some(ElseBranch::If(x)) => self.stmt(*x),
             None => (),
         }
+
+        self.env = self.join(&after_true, &self.env.clone(), &pre);
     }
 
     fn stmt_match(&mut self, node: &MatchStmt) {
         let expr_ty = self.expr(node.expr);
+        let pre = self.env.clone();
+        let mut after = pre.clone();
+
         for arm in &node.arms {
+            self.env = pre.clone();
             self.pat(&arm.pat, &expr_ty);
             self.block(arm.block);
+            after = self.join(&after, &self.env.clone(), &pre);
         }
+
+        self.env = after;
     }
 
     fn stmt_while(&mut self, node: &WhileStmt) {
-        self.expr(node.cond);
-        self.block(node.block);
+        self.stable_loop(|ctx| {
+            let guards = ctx.cond(node.cond);
+            let exit = ctx.env.clone();
+            let exit = ctx.narrowed(exit, &guards.on_false);
+            ctx.env = ctx.narrowed(ctx.env.clone(), &guards.on_true);
+            let state = ctx.loop_body(node.block);
+            ctx.loop_exit(exit, state)
+        });
+    }
+
+    fn cond(&mut self, node: ExprId) -> Guards {
+        self.expr(node);
+        self.guards(node)
+    }
+
+    fn guards(&self, node: ExprId) -> Guards {
+        match node.lookup(self.script_db) {
+            Expr::Paren(x) => self.guards(x.expr),
+            Expr::Unary(x) if x.op == UnaryOpKind::Exclamation => self.guards(x.operand).invert(),
+            Expr::Bin(x) if x.op == BinOpKind::Ampersand2 => Guards {
+                on_true: [self.guards(x.lhs).on_true, self.guards(x.rhs).on_true].concat(),
+                on_false: vec![],
+            },
+            Expr::Bin(x) if x.op == BinOpKind::Vbar2 => Guards {
+                on_true: vec![],
+                on_false: [self.guards(x.lhs).on_false, self.guards(x.rhs).on_false].concat(),
+            },
+            Expr::NameRef(x) => match self.local_name(x) {
+                Some(name) => {
+                    Guards { on_true: vec![Narrow::Subtract(name, Ty::void())], on_false: vec![] }
+                }
+                None => Guards::default(),
+            },
+            _ => Guards::default(),
+        }
+    }
+
+    fn local_name(&self, name_ref: &NameRef) -> Option<NameId> {
+        match self.doc.resolve_name_ref(name_ref) {
+            Some(Symbol::Local(file_id, name))
+                if *file_id == self.file_id && !self.is_script_name(*file_id, *name) =>
+            {
+                Some(*name)
+            }
+            _ => None,
+        }
+    }
+
+    fn expr_local(&self, node: ExprId) -> Option<NameId> {
+        match node.lookup(self.script_db) {
+            Expr::NameRef(x) => self.local_name(x),
+            Expr::Paren(x) => self.expr_local(x.expr),
+            _ => None,
+        }
+    }
+
+    fn declared_ty(&self, name: NameId) -> Ty {
+        self.declared.get(&name).cloned().unwrap_or(Ty::Any)
+    }
+
+    fn entry(&self, env: &Env, name: NameId) -> EnvEntry {
+        env.vars
+            .get(&name)
+            .cloned()
+            .unwrap_or(EnvEntry { ty: self.declared_ty(name), guarded: false })
+    }
+
+    fn set_entry(&self, env: &mut Env, name: NameId, entry: EnvEntry) {
+        if !entry.guarded && entry.ty == self.declared_ty(name) {
+            env.vars.remove(&name);
+        } else {
+            env.vars.insert(name, entry);
+        }
+    }
+
+    fn narrowed(&self, mut env: Env, narrows: &[Narrow]) -> Env {
+        for narrow in narrows {
+            let (name, ty) = match narrow {
+                Narrow::Intersect(name, ty) => (*name, self.entry(&env, *name).ty.intersect(ty)),
+                Narrow::Subtract(name, ty) => (*name, self.entry(&env, *name).ty.diff(ty)),
+            };
+            // An impossible branch proves nothing worth reporting on.
+            if !ty.is_never() && ty != self.entry(&env, name).ty {
+                self.set_entry(&mut env, name, EnvEntry { ty, guarded: true });
+            }
+        }
+        env
+    }
+
+    fn join(&self, a: &Env, b: &Env, pre: &Env) -> Env {
+        match (a.dead, b.dead) {
+            (true, false) => return b.clone(),
+            (false, true) => return a.clone(),
+            (true, true) => return Env { dead: true, ..a.clone() },
+            (false, false) => (),
+        }
+
+        let mut env = Env::default();
+        for name in a.vars.keys().chain(b.vars.keys()).collect::<HashSet<_>>() {
+            let (x, y) = (self.entry(a, *name), self.entry(b, *name));
+            let before = self.entry(pre, *name);
+            let ty = x.ty.union(&y.ty);
+            let entry = if ty == before.ty {
+                before
+            } else {
+                EnvEntry { ty, guarded: x.guarded || y.guarded }
+            };
+            self.set_entry(&mut env, *name, entry);
+        }
+        env
+    }
+
+    /// Records what a variable holds after a value is stored in it. A value
+    /// that had to convert leaves the variable with its storage type.
+    fn store(&mut self, name: NameId, ty: &Ty) {
+        let declared = self.declared_ty(name);
+        let stored = ty.intersect(&declared);
+        let ty = if stored.is_never() { declared } else { stored };
+        let mut env = mem::take(&mut self.env);
+        self.set_entry(&mut env, name, EnvEntry { ty: ty.without_elements(), guarded: false });
+        self.env = env;
     }
 
     fn pat(&mut self, node: &Pat, expr_ty: &ExprTy) {
@@ -280,12 +607,18 @@ impl<'a> InferCtx<'a> {
         let var_decl = node.lookup(self.script_db);
         let tv = TyVar::new(TvRoot::Local(self.file_id, var_decl.name));
 
-        let decl_ty = self.declared.get(&var_decl.name).cloned().unwrap_or(Ty::Any);
+        let decl_ty = self.declared_ty(var_decl.name);
         self.upper_bound(&ExprTy { ty: Ty::Any, tv: Some(tv.clone()) }, decl_ty);
 
-        if let Some(init) = var_decl.init {
-            let expr_ty = self.expr(init);
-            self.sink(&expr_ty, tv);
+        match var_decl.init {
+            Some(init) => {
+                let expr_ty = self.expr(init);
+                self.sink(&expr_ty, tv);
+                self.store(var_decl.name, &expr_ty.ty);
+            }
+            None => {
+                self.env.vars.remove(&var_decl.name);
+            }
         }
     }
 
@@ -298,7 +631,11 @@ impl<'a> InferCtx<'a> {
             Expr::Postfix(x) => self.expr_postfix(x),
             Expr::Field(x) => self.expr_field(x),
             Expr::Subscript(x) => self.expr_subscript(x),
-            Expr::Call(x) => self.expr_call(x),
+            Expr::Call(x) => {
+                let expr_ty = self.expr_call(x);
+                self.forget_shared();
+                expr_ty
+            }
             Expr::Paren(x) => self.expr(x.expr),
             Expr::Lambda(x) => self.expr_lambda(x, node),
             Expr::NameRef(x) => self.name_ref(x),
@@ -374,8 +711,14 @@ impl<'a> InferCtx<'a> {
                 ExprTy::from(Ty::bool_())
             }
             BinOpKind::Vbar2 | BinOpKind::Ampersand2 => {
-                self.expr(node.lhs);
+                let guards = self.cond(node.lhs);
+                let pre = self.env.clone();
+                let narrows =
+                    if node.op == BinOpKind::Ampersand2 { guards.on_true } else { guards.on_false };
+                self.env = self.narrowed(pre.clone(), &narrows);
                 self.expr(node.rhs);
+                // The right side might not run.
+                self.env = self.join(&pre, &self.env.clone(), &pre);
                 ExprTy::from(Ty::bool_())
             }
             BinOpKind::Colon | BinOpKind::Colon2 | BinOpKind::Unknown => {
@@ -417,6 +760,16 @@ impl<'a> InferCtx<'a> {
     }
 
     fn assign(&mut self, target: ExprId, lhs: &ExprTy, rhs: &ExprTy) {
+        // The variable might be narrowed, which doesn't change where it stores.
+        if let Expr::NameRef(x) = target.lookup(self.script_db)
+            && let Some(name) = self.local_name(x)
+        {
+            self.sink(rhs, TyVar::new(TvRoot::Local(self.file_id, name)));
+            self.store(name, &rhs.ty);
+
+            return;
+        }
+
         self.sink(rhs, lhs.tv.clone());
 
         if let Expr::Subscript(x) = target.lookup(self.script_db) {
@@ -467,12 +820,21 @@ impl<'a> InferCtx<'a> {
     }
 
     fn expr_ternary(&mut self, node: &TernaryExpr, id: ExprId) -> ExprTy {
-        self.expr(node.cond);
+        let guards = self.cond(node.cond);
+        let pre = self.env.clone();
+        self.env = self.narrowed(pre.clone(), &guards.on_true);
+
         let true_ty = self.expr(node.true_expr);
+        let after_true = mem::take(&mut self.env);
+        self.env = self.narrowed(pre.clone(), &guards.on_false);
+
         let false_ty = self.expr(node.false_expr);
+        self.env = self.join(&after_true, &self.env.clone(), &pre);
+
         let tv = self.temp(id, 0);
         self.sink(&true_ty, tv.clone());
         self.sink(&false_ty, tv.clone());
+
         ExprTy { ty: true_ty.ty.union(&false_ty.ty), tv: Some(tv) }
     }
 
@@ -570,26 +932,23 @@ impl<'a> InferCtx<'a> {
         let tv = TyVar::new(TvRoot::Lambda(self.file_id, id));
         self.function_value(tv.clone());
         self.params(&node.params, &tv);
-        self.fn_bodies.push(FnBody { tv: Some(tv.clone()), ret: Ty::never(), returned: false });
+        self.fn_bodies.push(FnBody { tv: Some(tv.clone()), ret: Ty::never() });
 
-        let ret = match node.block_or_expr {
+        let ret = self.in_new_body(Some(node.block_or_expr), |ctx| match node.block_or_expr {
             BlockOrExpr::Block(x) => {
-                self.block(x);
-                self.pop_body()
+                ctx.block(x);
+                ctx.pop_body()
             }
             BlockOrExpr::Expr(x) => {
-                let expr_ty = self.expr(x);
-                let body = self.fn_bodies.pop().expect("no body left to pop");
-                self.sink(&expr_ty, body.tv.and_then(|x| x.ret()));
+                let expr_ty = ctx.expr(x);
+                let body = ctx.fn_bodies.pop().expect("no body left to pop");
+                ctx.sink(&expr_ty, body.tv.and_then(|x| x.ret()));
                 expr_ty.ty
             }
-        };
+        });
 
-        let params = node
-            .params
-            .iter()
-            .map(|p| self.declared.get(&p.lookup(self.script_db).name).cloned().unwrap_or(Ty::Any))
-            .collect();
+        let params =
+            node.params.iter().map(|p| self.declared_ty(p.lookup(self.script_db).name)).collect();
 
         ExprTy { ty: Ty::func(FunctionSignature { ret, params }), tv: Some(tv) }
     }
@@ -652,10 +1011,13 @@ impl<'a> InferCtx<'a> {
 
     fn binding_ty(&mut self, binding: &NameBinding, name_ref: &NameRef) -> ExprTy {
         match binding {
-            NameBinding::Local(name) => ExprTy {
-                ty: self.declared.get(name).cloned().unwrap_or(Ty::Any),
-                tv: Some(TyVar::new(TvRoot::Local(self.file_id, *name))),
-            },
+            NameBinding::Local(name) => {
+                let entry = self.entry(&self.env, *name);
+                // Narrowed values contribute their flow type, so that a guarded
+                // use doesn't bound the variable everywhere.
+                let tv = TyVar::new(TvRoot::Local(self.file_id, *name));
+                ExprTy { ty: entry.ty, tv: (!entry.guarded).then_some(tv) }
+            }
             NameBinding::Script(file_id, _) => ExprTy {
                 ty: self.doc.db.doc(*file_id).script_ty(),
                 tv: Some(TyVar::global(&name_ref.name)),
@@ -764,6 +1126,21 @@ fn element_of(expr_ty: &ExprTy) -> ExprTy {
 
 fn key_of(ty: &Ty) -> Ty {
     ty.as_array().map(|x| x.key.clone()).unwrap_or(Ty::Any)
+}
+
+fn is_assignment(op: BinOpKind) -> bool {
+    matches!(
+        op,
+        BinOpKind::Eq
+            | BinOpKind::PlusEq
+            | BinOpKind::MinusEq
+            | BinOpKind::AsteriskEq
+            | BinOpKind::SlashEq
+            | BinOpKind::PercentEq
+            | BinOpKind::CircumflexEq
+            | BinOpKind::VbarEq
+            | BinOpKind::AmpersandEq
+    )
 }
 
 fn compound_op(op: BinOpKind) -> BinOpKind {
@@ -902,6 +1279,162 @@ mod test {
         let constraints = constraints("name a; fn () { x = y; }");
         assert!(!constraints.iter().any(|x| matches!(x, Constraint::Lower(Ty::Any, _))));
         assert!(!constraints.iter().any(|x| matches!(x, Constraint::Upper(_, Ty::Any))));
+    }
+
+    /// The flow types passed to `probe` calls, in source order, and whether
+    /// each value still has a type variable.
+    fn probes(text: &str) -> Vec<(Ty, bool)> {
+        let mut db = Database::new();
+        let file_id = add_doc(&mut db, "test", text);
+        for _ in db.analyze_workspace() {}
+        let file = &db[file_id];
+        file.script_db
+            .exprs
+            .iter()
+            .filter_map(|x| match x {
+                Expr::Call(x) => Some(x),
+                _ => None,
+            })
+            .filter(
+                |x| matches!(x.lhs.lookup(&file.script_db), Expr::NameRef(x) if x.name == "probe"),
+            )
+            .map(|x| {
+                let expr_ty = &file.types[&x.args[0]];
+                (expr_ty.ty.clone(), expr_ty.tv.is_some())
+            })
+            .collect()
+    }
+
+    fn lambda() -> Ty {
+        Ty::func(FunctionSignature { ret: Ty::number(), params: vec![] })
+    }
+
+    fn body(text: &str) -> String {
+        format!("name a; fn () {{ {text} }}")
+    }
+
+    #[test]
+    fn assignment_refines_the_declared_type() {
+        let probes =
+            probes(&body("ref x; probe(x); x = fn () -> 1; probe(x); x = GetFoo(); probe(x);"));
+        assert_eq!(probes[0].0, Ty::ref_());
+        assert_eq!(probes[1].0, lambda());
+        assert_eq!(probes[2].0, Ty::ref_());
+    }
+
+    #[test]
+    fn converted_values_leave_the_storage_type() {
+        assert_eq!(probes(&body("ref x = 5; probe(x);"))[0].0, Ty::ref_());
+        assert_eq!(probes(&body("int x = true; probe(x);"))[0].0, Ty::number());
+    }
+
+    #[test]
+    fn branches_union_afterwards() {
+        let probes = probes(&body(
+            "ref x; if (c) { x = fn () -> 1; probe(x); } else { x = GetFoo(); } probe(x);",
+        ));
+        assert_eq!(probes[0].0, lambda());
+        assert_eq!(probes[1].0, Ty::ref_());
+    }
+
+    #[test]
+    fn branches_that_leave_do_not_join() {
+        let probes = probes(&body("ref x; if (c) { x = fn () -> 1; } else { return; } probe(x);"));
+        assert_eq!(probes[0].0, lambda());
+    }
+
+    #[test]
+    fn bodies_that_can_reach_their_end_also_return_nothing() {
+        let probes = probes(&body(
+            "ref f = fn () { if (c) { return 1; } }; probe(f); ref g = fn () { if (c) { return 1; \
+             } else { return 2; } }; probe(g); ref h = fn () {}; probe(h);",
+        ));
+        let ret = |i: usize| probes[i].0.as_func().unwrap().ret.clone();
+        assert_eq!(ret(0), Ty::number().union(&Ty::void()));
+        assert_eq!(ret(1), Ty::number());
+        assert_eq!(ret(2), Ty::void());
+
+        let ret = TyVar::global("a").ret().unwrap();
+        let lower = Constraint::Lower(Ty::void(), ret);
+        assert!(constraints("name a; fn () { if (c) { return 1; } }").contains(&lower));
+        assert!(!constraints("name a; fn () { return 1; }").contains(&lower));
+    }
+
+    #[test]
+    fn returns_leave_block_types_too() {
+        let probes = probes(
+            "name a; ref v; GameMode { if (c) { v = fn () -> 1; } else { return; } probe(v); }",
+        );
+        assert_eq!(probes[0].0, lambda());
+    }
+
+    #[test]
+    fn loops_iterate_until_stable() {
+        let probes =
+            probes(&body("ref x = fn () -> 1; while (c) { probe(x); x = GetFoo(); } probe(x);"));
+        assert_eq!(probes[0].0, Ty::ref_());
+        assert_eq!(probes[1].0, Ty::ref_());
+    }
+
+    #[test]
+    fn breaks_reach_the_end_of_the_loop() {
+        let probes = probes(&body(
+            "ref x = fn () -> 1; for (;;) { if (c) { x = GetFoo(); break; } } probe(x);",
+        ));
+        assert_eq!(probes[0].0, Ty::ref_());
+    }
+
+    #[test]
+    fn loops_emit_constraints_once() {
+        let once = constraints(&body("while (c) { x = 1; }"));
+        let lowers =
+            once.iter().filter(|x| matches!(x, Constraint::Lower(ty, _) if *ty == Ty::number()));
+        assert_eq!(lowers.count(), 1);
+    }
+
+    #[test]
+    fn bodies_start_from_the_declared_type() {
+        let probes = probes(
+            "name a; ref v; begin GameMode { v = fn () -> 1; probe(v); } begin MenuMode { \
+             probe(v); }",
+        );
+        assert_eq!(probes[0].0, lambda());
+        assert_eq!(probes[1].0, Ty::ref_());
+    }
+
+    #[test]
+    fn captured_variables_start_from_the_declared_type() {
+        let probes = probes(&body(
+            "ref x = fn () -> 1; ref f = fn () { probe(x); x = GetFoo(); }; probe(x);",
+        ));
+        assert_eq!(probes[0].0, Ty::ref_());
+        assert_eq!(probes[1].0, lambda());
+    }
+
+    #[test]
+    fn calls_forget_what_other_functions_assign() {
+        let probes = probes(&body(
+            "ref x = fn () -> 1; ref y = fn () -> 1; ref f = fn () { x = GetFoo(); }; probe(x); \
+             probe(x); probe(y); x = fn () -> 1; probe(x);",
+        ));
+        assert_eq!(probes[0].0, lambda());
+        // The first `probe` might have called `f`.
+        assert_eq!(probes[1].0, Ty::ref_());
+        assert_eq!(probes[2].0, lambda());
+        assert_eq!(probes[3].0, lambda());
+    }
+
+    #[test]
+    fn calls_keep_what_only_this_function_assigns() {
+        let probes = probes(&body(
+            "ref x = fn () -> 1; ref f = fn () { probe(x); x = fn () -> 1; probe(0); probe(x); }; \
+             probe(0); probe(x);",
+        ));
+        // The lambda is the only function to assign `x`, so no call changes it
+        // under the lambda. One can under the function that declares it.
+        assert_eq!(probes[0].0, Ty::ref_());
+        assert_eq!(probes[2].0, lambda());
+        assert_eq!(probes[4].0, Ty::ref_());
     }
 
     #[test]
