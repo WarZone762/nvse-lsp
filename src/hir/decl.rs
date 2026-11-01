@@ -1,6 +1,8 @@
 use std::{collections::HashMap, iter::Peekable, str::Chars, sync::Arc};
 
-use super::ty::{FunctionSignature, Ty};
+use strum::VariantArray;
+
+use super::ty::{ArrayKinds, FunctionSignature, Ty};
 use crate::game_data::{FormSet, FormType as FT, form_sets};
 
 /// Where a declaration came from, and so how far it can be trusted.
@@ -66,7 +68,12 @@ pub struct Param {
 pub enum TyPat {
     Ty(Ty),
     Var(u8),
-    Map(Box<TyPat>, Box<TyPat>),
+    /// An array of these kinds.
+    Array(ArrayKinds, Box<TyPat>),
+    /// An array of any kind, whose key type the variable stands for. Returning
+    /// it makes an array of the same kind.
+    Keyed(u8, Box<TyPat>),
+    Pair(Box<TyPat>, Box<TyPat>),
     Fn(Vec<TyPat>, Box<TyPat>),
 }
 
@@ -152,31 +159,54 @@ const FORM_TYPE_CODES: &[Option<FT>] = &{
 };
 
 /// Hand-written signatures, replacing what the JSON says about a function.
-/// Repeating a name adds an overload. `callee` as a return type means whatever
-/// the function passed in returns.
+/// Repeating a name adds an overload, and overloads are tried in order.
+/// `callee` as a return type means whatever the function passed in returns.
+///
+/// `array<T>` is a packed array, `map<number, T>` and `map<string, T>` are the
+/// two kinds of map, and `arrayvar<T>` is any of them. In `map<K, V>`, a type
+/// variable `K` also makes it any of them, and keeps the kind for the return.
 const OVERRIDES: &[&str] = &[
     "Call(ref, any...) -> callee",
     "CallAfterFrames(number, ref, number?, any...) -> number",
     "CallAfterSeconds(number, ref, number?, any...) -> number",
     "CallForSeconds(number, ref, number?, any...) -> number",
+    r#"ar_Construct("array") -> array<any>"#,
+    r#"ar_Construct("map") -> map<number, any>"#,
+    r#"ar_Construct("stringmap") -> map<string, any>"#,
+    // Anything that isn't a map makes a packed array.
+    "ar_Construct(string) -> array<any>",
+    // The first key decides the kind, and later keys of another type are ignored.
+    "ar_Map<V>(pair<number|bool, V>, pair<any, V>...) -> map<number, V>",
+    "ar_Map<V>(pair<string, V>, pair<any, V>...) -> map<string, V>",
     "ar_Append<T>(array<T>, T) -> number",
     "ar_Insert<T>(array<T>, number, T) -> number",
     "ar_InsertRange<T>(array<T>, number, array<T>) -> number",
-    "ar_Find<T>(T, array<T>, any?) -> number|string",
+    "ar_Find<T>(T, arrayvar<T>, any?) -> number|string",
     "ar_List<T>(T...) -> array<T>",
     "ar_Init<T>(number, T) -> array<T>",
     "ar_Resize<T>(array<T>, number, T?) -> number",
     "ar_Keys<K, V>(map<K, V>) -> array<K>",
     "ar_Copy<K, V>(map<K, V>) -> map<K, V>",
     "ar_DeepCopy<K, V>(map<K, V>) -> map<K, V>",
-    "ar_Sort<T>(array<T>, number?) -> array<T>",
-    "ar_SortAlpha<T>(array<T>, number?) -> array<T>",
-    "ar_CustomSort<T>(array<T>, fn(array<T>) -> bool, number?) -> array<T>",
+    "ar_Sort<T>(arrayvar<T>, number?) -> array<T>",
+    "ar_SortAlpha<T>(arrayvar<T>, number?) -> array<T>",
+    "ar_CustomSort<T>(arrayvar<T>, fn(array<T>) -> bool, number?) -> array<T>",
     "ar_Filter<K, V>(map<K, V>, fn(map<string, V>) -> bool) -> map<K, V>",
-    "ar_ForEach<V>(array<V>, fn(map<string, V>) -> any) -> number",
-    "ar_Any<V>(array<V>, fn(map<string, V>) -> bool) -> bool",
-    "ar_All<V>(array<V>, fn(map<string, V>) -> bool) -> bool",
-    "ar_MapTo<V, R>(array<V>, fn(map<string, V>) -> R) -> array<R>",
+    "ar_ForEach<V>(arrayvar<V>, fn(map<string, V>) -> any) -> number",
+    "ar_Any<V>(arrayvar<V>, fn(map<string, V>) -> bool) -> bool",
+    "ar_All<V>(arrayvar<V>, fn(map<string, V>) -> bool) -> bool",
+    "ar_MapTo<K, V, R>(map<K, V>, fn(map<string, V>) -> R) -> map<K, R>",
+    r#"TypeOf(number|bool) -> "Number""#,
+    r#"TypeOf(string) -> "String""#,
+    r#"TypeOf(ref) -> "Form""#,
+    r#"TypeOf(array<any>) -> "Array"|"<Bad Array>""#,
+    r#"TypeOf(map<number, any>) -> "Map"|"<Bad Array>""#,
+    r#"TypeOf(map<string, any>) -> "StringMap"|"<Bad Array>""#,
+    r#"TypeOf(any) -> "NULL""#,
+    // Weapons only match the weapon slot, but armor can take it too, as Dead
+    // Money's nvdlc01starletSkeleton does.
+    "GetEquippedObject(5) -> WEAP|ARMO",
+    "GetEquippedObject(0|1|2|3|4|6|7|8|9|10|11|12|13|14|15|16|17|18|19) -> ARMO",
     "GetEquippedWeaponRef() -> Reference",
 ];
 
@@ -265,7 +295,9 @@ impl TyPat {
         match self {
             Self::Ty(x) => x.clone(),
             Self::Var(_) => Ty::Any,
-            Self::Map(k, v) => Ty::map(k.erased(), v.erased()),
+            Self::Array(kinds, elem) => Ty::arrays(*kinds, elem.erased()),
+            Self::Keyed(_, elem) => Ty::arrays(ArrayKinds::ALL, elem.erased()),
+            Self::Pair(k, v) => Ty::pair(k.erased(), v.erased()),
             Self::Fn(params, ret) => Ty::func(FunctionSignature {
                 ret: ret.erased(),
                 params: params.iter().map(Self::erased).collect(),
@@ -379,6 +411,15 @@ impl SignatureParser<'_> {
     }
 
     fn ty_part(&mut self) -> Option<TyPat> {
+        if self.eat('"') {
+            let mut text = String::new();
+            while let Some(c) = self.chars.next_if(|x| *x != '"') {
+                text.push(c);
+            }
+            self.expect('"')?;
+            return Some(TyPat::Ty(Ty::string_lit(&text)));
+        }
+
         let name = self.ident();
         if let Some(var) = self.vars.get(&name) {
             return Some(TyPat::Var(*var));
@@ -396,20 +437,40 @@ impl SignatureParser<'_> {
                 Some(TyPat::Fn(params, Box::new(self.ty()?)))
             }
             "array" if self.eat('<') => {
-                let elem = self.ty()?;
-                self.expect('>')?;
-                Some(TyPat::Map(Box::new(TyPat::Ty(Ty::Any)), Box::new(elem)))
+                Some(TyPat::Array(ArrayKinds::ARRAY, Box::new(self.ty_end()?)))
+            }
+            "arrayvar" => {
+                self.expect('<')?;
+                Some(TyPat::Array(ArrayKinds::ALL, Box::new(self.ty_end()?)))
             }
             "map" => {
                 self.expect('<')?;
                 let key = self.ty()?;
                 self.expect(',')?;
-                let value = self.ty()?;
-                self.expect('>')?;
-                Some(TyPat::Map(Box::new(key), Box::new(value)))
+                let value = Box::new(self.ty_end()?);
+                match key {
+                    TyPat::Var(x) => Some(TyPat::Keyed(x, value)),
+                    TyPat::Ty(key) => {
+                        Some(TyPat::Array(ArrayKinds::for_key(&key) - ArrayKinds::ARRAY, value))
+                    }
+                    _ => None,
+                }
+            }
+            "pair" => {
+                self.expect('<')?;
+                let key = self.ty()?;
+                self.expect(',')?;
+                Some(TyPat::Pair(Box::new(key), Box::new(self.ty_end()?)))
             }
             name => named_ty(name).map(TyPat::Ty),
         }
+    }
+
+    /// A type that closes a list of type arguments.
+    fn ty_end(&mut self) -> Option<TyPat> {
+        let ty = self.ty()?;
+        self.expect('>')?;
+        Some(ty)
     }
 }
 
@@ -421,10 +482,15 @@ fn named_ty(name: &str) -> Option<Ty> {
         "string" => Ty::string(),
         "void" => Ty::void(),
         "ref" => Ty::ref_(),
-        "array" => Ty::map(Ty::Any, Ty::Any),
+        "array" => Ty::any_array(),
+        "true" => Ty::bool_lit(true),
+        "false" => Ty::bool_lit(false),
         "Actor" => Ty::forms(form_sets::ACTOR),
         "Reference" => Ty::forms(form_sets::REFERENCE),
-        _ => return None,
+        name => match name.parse::<u32>() {
+            Ok(x) => Ty::number_lit(x as f32),
+            Err(_) => Ty::form(*FT::VARIANTS.iter().find(|x| x.class_name() == name)?),
+        },
     })
 }
 
@@ -469,11 +535,36 @@ mod test {
         let decl = parse_signature("ar_Append<T>(array<T>, T) -> number").unwrap();
         let overload = &decl.overloads[0];
         assert_eq!(overload.params[1].ty, TyPat::Var(0));
-        assert_eq!(
-            overload.params[0].ty,
-            TyPat::Map(Box::new(TyPat::Ty(Ty::Any)), Box::new(TyPat::Var(0)))
-        );
+        assert_eq!(overload.params[0].ty, TyPat::Array(ArrayKinds::ARRAY, Box::new(TyPat::Var(0))));
         assert_eq!(overload.ret, TyPat::Ty(Ty::number()));
+    }
+
+    fn param(signature: &str) -> Ty {
+        parse_signature(signature).unwrap().overloads[0].params[0].ty.erased()
+    }
+
+    #[test]
+    fn literals_in_signatures() {
+        assert_eq!(param(r#"Foo("StringMap")"#), Ty::string_lit("stringmap"));
+        assert_eq!(param("Foo(5)"), Ty::number_lit(5.0));
+        assert_eq!(param("Foo(true)"), Ty::bool_lit(true));
+        assert_eq!(param(r#"Foo("a"|"b")"#), Ty::string_lit("a").union(&Ty::string_lit("b")));
+        assert_eq!(param("Foo(WEAP|ARMO)"), Ty::form(FT::WEAP).union(&Ty::form(FT::ARMO)));
+    }
+
+    #[test]
+    fn array_kinds_in_signatures() {
+        assert_eq!(param("Foo(array<any>)"), Ty::array(Ty::Any));
+        assert_eq!(param("Foo(map<number, any>)"), Ty::map(Ty::Any));
+        assert_eq!(param("Foo(map<string, any>)"), Ty::string_map(Ty::Any));
+        assert_eq!(param("Foo(arrayvar<any>)"), Ty::any_array());
+        assert_eq!(param("Foo(array)"), Ty::any_array());
+        assert_eq!(param("Foo<K>(map<K, any>)"), Ty::any_array());
+    }
+
+    #[test]
+    fn pairs_in_signatures() {
+        assert_eq!(param("Foo(pair<string, number>)"), Ty::pair(Ty::string(), Ty::number()));
     }
 
     #[test]

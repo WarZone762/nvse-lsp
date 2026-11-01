@@ -201,7 +201,7 @@ impl From<TypeName> for Ty {
 
         match value {
             TypeName::Ambiguous | TypeName::AnyType => Ty::Any,
-            TypeName::Array => Ty::map(Ty::Any, Ty::Any),
+            TypeName::Array => Ty::any_array(),
             TypeName::ArrayIndex | TypeName::StringOrNumber => Ty::number().union(&Ty::string()),
             TypeName::Double
             | TypeName::Float
@@ -221,7 +221,8 @@ impl From<TypeName> for Ty {
             | TypeName::Unknown
             | TypeName::Variable
             | TypeName::VariableName => Ty::Any,
-            TypeName::Slice | TypeName::Pair => Ty::Any,
+            TypeName::Pair => Ty::pair(Ty::Any, Ty::Any),
+            TypeName::Slice => Ty::Any,
             TypeName::ActorValue
             | TypeName::Alignment
             | TypeName::AnimationGroup

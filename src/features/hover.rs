@@ -253,6 +253,94 @@ mod test {
     }
 
     #[test]
+    fn ar_construct_shows_the_kind_it_makes() {
+        assert_eq!(
+            hover_fns("name a; fn () { array §b = ar_Construct(\"map\"); b[1] = \"\"; }"),
+            "map<number, string> b (inferred)"
+        );
+        assert_eq!(
+            hover_fns("name a; fn () { array §b = ar_Construct(\"StringMap\"); b[\"k\"] = 1; }"),
+            "map<string, number> b (inferred)"
+        );
+        assert_eq!(
+            hover_fns("name a; fn () { array b = ar_Construct(\"map\"); §b; }"),
+            "map<number, any> b"
+        );
+    }
+
+    #[test]
+    fn unknown_kinds_read_as_arrays() {
+        assert_eq!(hover_fns("name a; fn () { string s; array §b = ar_Construct(s); }"), "array b");
+    }
+
+    #[test]
+    fn string_keys_prove_a_map() {
+        assert_eq!(
+            hover("name a; fn () { §b = Foo(); b[\"k\"] = 1; }"),
+            "map<string, number> b (inferred)"
+        );
+    }
+
+    #[test]
+    fn conflicting_kinds_are_conflicting_uses() {
+        assert_eq!(
+            hover_fns("name a; fn () { array b = ar_Construct(\"stringmap\"); §b; b[0] = 1; }"),
+            "map<string, number> b (inferred, conflicting uses)"
+        );
+    }
+
+    #[test]
+    fn literals_show_on_values_but_not_inferred_types() {
+        assert_eq!(hover("name a; fn () { string s = \"x\"; §s; }"), "\"x\" s");
+        assert_eq!(hover("name a; fn () { §foo = \"x\"; foo = \"y\"; }"), "string foo (inferred)");
+    }
+
+    #[test]
+    fn pairs_are_one_of_the_values_a_variable_holds() {
+        assert_eq!(hover("name a; fn () { §foo = 1::2; }"), "pair<number, number> foo (inferred)");
+        assert_eq!(
+            hover("name a; fn () { §foo = 1::2; foo = \"s\"; }"),
+            "string | pair<number, number> foo (inferred)"
+        );
+    }
+
+    #[test]
+    fn literals_show_as_they_are_spelled() {
+        assert_eq!(hover("name a; fn () { string s = \"Hello\"; §s; }"), "\"Hello\" s");
+        assert_eq!(hover_fns("name a; fn () { string t = TypeOf(1); §t; }"), "\"Number\" t");
+    }
+
+    #[test]
+    fn arrays_need_proof() {
+        // `a` only goes where an array also goes.
+        assert_eq!(hover("name s; fn () { §a; b = a; b = [1]; }"), "any a");
+        assert_eq!(hover("name s; fn () { a; §b; b = a; b = [1]; }"), "array<number> b (inferred)");
+        assert_eq!(hover("name s; fn () { §a; b = a; b[0] = 1; }"), "array<number> a (inferred)");
+    }
+
+    #[test]
+    fn overloads_show_as_their_union() {
+        assert_eq!(
+            hover_fns("name a; fn () { §ar_Construct(\"map\"); }"),
+            "fn ar_Construct(string) -> array"
+        );
+    }
+
+    #[test]
+    fn arguments_to_overloads_are_bounded() {
+        assert_eq!(hover_fns("name a; fn () { §x; ar_Construct(x); }"), "string x (inferred)");
+    }
+
+    #[test]
+    fn strings_passed_by_id_are_not_conflicting_uses() {
+        assert_eq!(
+            hover_fns("name a; fn () { ref r; string §s; r.GetEquippedObject(s); }"),
+            "string s"
+        );
+        assert_eq!(hover_fns("name a; fn () { array a; string §s; ar_Resize(a, s); }"), "string s");
+    }
+
+    #[test]
     fn generic_returns_read_their_argument() {
         assert_eq!(
             hover_fns("name a; fn () { array b; b[0] = \"\"; §c = ar_Copy(b); }"),

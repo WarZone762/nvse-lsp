@@ -136,6 +136,16 @@ impl Database {
             self[overrides].add_fn(decl);
             self.globals.insert(fold_name(&name), Symbol::Global(overrides, name));
         }
+
+        // Aliases still point at what the overrides replaced.
+        let fns = &self.globals_dbs[overrides.0].fns;
+        for symbol in self.globals.values_mut() {
+            if let Symbol::Global(db, name) = symbol
+                && fns.contains_key(name)
+            {
+                *db = overrides;
+            }
+        }
     }
 
     #[cfg(test)]

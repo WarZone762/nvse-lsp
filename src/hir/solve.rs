@@ -264,23 +264,20 @@ impl Solution {
             None => (flow_ty.clone(), false),
         };
 
-        if let Some(child) = node.child(&TvProj::Elem) {
-            let elem_flow_ty = ty.as_array().map(|x| x.elem.clone()).unwrap_or(Ty::Any);
-            let elem = self.resolve_node(&elem_flow_ty, child).ty;
-
+        // Every type variable connected to an array has a type variable for
+        // elements, so they only count where the type has an array.
+        if let Some(array) = ty.as_array().cloned()
+            && let Some(child) = node.child(&TvProj::Elem)
+        {
+            let elem = self.resolve_node(&array.elem, child).ty;
             if !elem.is_any() {
-                let key = ty.as_array().map(|x| x.key.clone()).unwrap_or(Ty::Any);
-                if ty.as_array().is_some() {
-                    ty = ty.diff(&Ty::map(Ty::Any, Ty::Any)).union(&Ty::map(key, elem));
-                } else if ty.is_any() {
-                    ty = Ty::map(key, elem);
-                }
+                ty = ty.diff(&Ty::any_array()).union(&Ty::arrays(array.kinds, elem));
             }
         }
 
-        // Every type variable connected to a function has type variables for
-        // a signature, so they only count where something proves a function:
-        // one that flows in, or a call. A script form alone doesn't.
+        // The same goes for the type variables of a signature. They only count
+        // where something proves a function: one that flows in, or a call. A
+        // script form alone doesn't.
         if ty.as_func().is_some() {
             let sig = self.resolve_sig(&ty, node);
             ty = ty.diff(&Ty::form(FormType::SCPT)).union(&Ty::func(sig));
@@ -429,6 +426,7 @@ mod test {
     fn aliased_arrays_share_elements_both_ways() {
         let (a, b) = (tv("a"), tv("b"));
         let constraints = [
+            lower_bound(Ty::array(Ty::Any), &a),
             subtype(&a, &b),
             lower_bound(Ty::string(), &b.elem().unwrap()),
             lower_bound(Ty::number(), &a.elem().unwrap()),
@@ -437,6 +435,14 @@ mod test {
         let elem = |ty: ResolvedTy| ty.ty.as_array().unwrap().elem.clone();
         assert_eq!(elem(resolve(&constraints, &a)), expected.as_array().unwrap().elem);
         assert_eq!(elem(resolve(&constraints, &b)), expected.as_array().unwrap().elem);
+    }
+
+    #[test]
+    fn elements_need_an_array_to_belong_to() {
+        let (a, b) = (tv("a"), tv("b"));
+        let constraints = [subtype(&a, &b), lower_bound(Ty::number(), &b.elem().unwrap())];
+        // `a` got a type variable for elements from `b`.
+        assert_eq!(resolve(&constraints, &a).ty, Ty::Any);
     }
 
     #[test]

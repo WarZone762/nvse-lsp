@@ -8,14 +8,15 @@ use itertools::Itertools;
 
 use super::{
     constraint::{Constraint, ExprTy, TvRoot, TyVar},
-    decl::{self, FnDecl, FnDeclRef, FormTypeGuard, Guard, GuardTarget, Overload, TyPat},
-    ty::Target,
+    decl::{
+        self, DeclSource, FnDecl, FnDeclRef, FormTypeGuard, Guard, GuardTarget, Overload, TyPat,
+    },
+    ty::{ArrayKinds, Target},
     *,
 };
 use crate::{
     doc::Doc,
     game_data::{FormType, form_sets},
-    hir::decl::DeclSource,
 };
 
 pub fn infer(doc: &Doc<'_>) -> InferResult {
@@ -104,6 +105,7 @@ enum NameBinding {
 struct Generics {
     id: ExprId,
     types: HashMap<u8, Ty>,
+    kinds: HashMap<u8, ArrayKinds>,
 }
 
 /// Index of the temporary type variable for a generic return type, which comes
@@ -132,7 +134,7 @@ impl<'a> InferCtx<'a> {
 
     fn lower_bound(&mut self, ty: Ty, tv: TyVar) {
         if self.quiet == 0 && !ty.is_any() && !ty.is_never() {
-            self.constraints.push(Constraint::Lower(ty, tv));
+            self.constraints.push(Constraint::Lower(ty.widened(), tv));
         }
     }
 
@@ -147,7 +149,7 @@ impl<'a> InferCtx<'a> {
             && let Some(tv) = &expr_ty.tv
             && !ty.is_any()
         {
-            self.constraints.push(Constraint::Upper(tv.clone(), ty));
+            self.constraints.push(Constraint::Upper(tv.clone(), ty.widened()));
         }
     }
 
@@ -168,6 +170,12 @@ impl<'a> InferCtx<'a> {
 
     fn temp(&self, node: ExprId, index: u8) -> TyVar {
         TyVar::new(TvRoot::Temp(self.file_id, node, index))
+    }
+
+    /// A new array, whose type variable keeps its kind as a lower bound.
+    fn new_array(&mut self, kinds: ArrayKinds, elem: Ty, tv: TyVar) -> ExprTy {
+        self.lower_bound(Ty::arrays(kinds, Ty::Any), tv.clone());
+        ExprTy::new(Ty::arrays(kinds, elem), Some(tv))
     }
 
     fn script(&mut self, node: &Script) {
@@ -326,7 +334,7 @@ impl<'a> InferCtx<'a> {
         self.env.dead = true;
 
         let Some(body) = self.fn_bodies.last_mut() else { return };
-        body.ret = body.ret.union(&expr_ty.ty);
+        body.ret = body.ret.union(&expr_ty.ty.widened());
 
         let ret = body.tv.as_ref().and_then(|x| x.ret());
         self.sink(&expr_ty, ret);
@@ -778,18 +786,30 @@ impl<'a> InferCtx<'a> {
                         self.expr(*expr);
                     }
                 }
-                ExprTy::from(Ty::string())
+                ExprTy::from(self.str_ty(x))
             }
             Expr::LitArr(x) => self.expr_lit_arr(x, node),
             Expr::LitMap(x) => self.expr_lit_map(x, node),
             Expr::Literal(x) => ExprTy::from(match x {
-                Literal::Number(_) => Ty::number(),
-                Literal::Bool(_) => Ty::bool_(),
+                Literal::Number(x) => Ty::number_lit(x.value),
+                Literal::Bool(x) => Ty::bool_lit(x.value),
             }),
         };
         self.inferred.insert(node, expr_ty.clone());
 
         expr_ty
+    }
+
+    /// A string is only a literal without interpolation.
+    fn str_ty(&self, node: &StrExpr) -> Ty {
+        let mut text = String::new();
+        for shard in &node.shards {
+            match shard.lookup(self.script_db) {
+                StrShard::Str { val, .. } => text.push_str(val),
+                StrShard::Expr { .. } => return Ty::string(),
+            }
+        }
+        Ty::string_lit(&text)
     }
 
     fn expr_bin(&mut self, node: &BinExpr, id: ExprId) -> ExprTy {
@@ -857,7 +877,17 @@ impl<'a> InferCtx<'a> {
                 self.env = self.join(&pre, &self.env.clone(), &pre);
                 ExprTy::from(Ty::bool_())
             }
-            BinOpKind::Colon | BinOpKind::Colon2 | BinOpKind::Unknown => {
+            BinOpKind::Colon2 => {
+                let key = self.expr(node.lhs);
+                let value = self.expr(node.rhs);
+                let tv = self.temp(id, 0);
+                self.sink(&value, tv.elem());
+                // A pair is a value of its own type variable, like a function.
+                let ty = Ty::pair(key.ty.widened(), value.ty.widened());
+                self.lower_bound(ty.clone(), tv.clone());
+                ExprTy::new(ty, Some(tv))
+            }
+            BinOpKind::Colon | BinOpKind::Unknown => {
                 self.expr(node.lhs);
                 self.expr(node.rhs);
                 ExprTy::any()
@@ -926,10 +956,10 @@ impl<'a> InferCtx<'a> {
         if let Expr::Subscript(x) = target.lookup(self.script_db) {
             let key = self.inferred.get(&x.subscript).map(|x| x.ty.clone()).unwrap_or(Ty::Any);
 
-            if let Some(base) = self.inferred.get(&x.lhs).and_then(|x| x.tv.clone())
+            if let Some(base) = self.inferred.get(&x.lhs).cloned()
                 && !key.is_any()
             {
-                self.lower_bound(Ty::map(key, Ty::Any), base);
+                self.upper_bound(&base, Ty::arrays(ArrayKinds::for_key(&key), Ty::Any));
             }
         }
     }
@@ -945,17 +975,14 @@ impl<'a> InferCtx<'a> {
                 ExprTy::from(Ty::number())
             }
             UnaryOpKind::Exclamation => ExprTy::from(Ty::bool_()),
-            UnaryOpKind::Tilde
-            | UnaryOpKind::Minus
-            | UnaryOpKind::Plus
-            | UnaryOpKind::Plus2
-            | UnaryOpKind::Minus2 => {
+            UnaryOpKind::Tilde | UnaryOpKind::Minus | UnaryOpKind::Plus => {
                 self.upper_bound(&operand, Ty::number());
                 self.check_operand(node.operand, &operand, &Ty::number());
                 ExprTy::from(Ty::number())
             }
+            UnaryOpKind::Plus2 | UnaryOpKind::Minus2 => self.increment(node.operand, &operand),
             UnaryOpKind::Asterisk => {
-                let target = Ty::map(Ty::Any, Ty::Any);
+                let target = Ty::any_array();
                 self.upper_bound(&operand, target.clone());
                 self.check_operand(node.operand, &operand, &target);
                 element_of(&operand)
@@ -963,7 +990,7 @@ impl<'a> InferCtx<'a> {
             UnaryOpKind::Ampersand => {
                 let tv = self.temp(id, 0);
                 self.sink(&operand, tv.elem());
-                ExprTy::new(Ty::array(Ty::Any), Some(tv))
+                self.new_array(ArrayKinds::ARRAY, Ty::Any, tv)
             }
             UnaryOpKind::Unknown => ExprTy::any(),
         }
@@ -971,9 +998,21 @@ impl<'a> InferCtx<'a> {
 
     fn expr_postfix(&mut self, node: &PostfixExpr) -> ExprTy {
         let operand = self.expr(node.operand);
-        self.upper_bound(&operand, Ty::number());
-        self.check_operand(node.operand, &operand, &Ty::number());
-        ExprTy::from(Ty::number())
+        self.increment(node.operand, &operand)
+    }
+
+    /// `++` and `--` in either position. They store a number in their operand,
+    /// which is no longer the value the flow knew it by.
+    fn increment(&mut self, node: ExprId, operand: &ExprTy) -> ExprTy {
+        self.upper_bound(operand, Ty::number());
+        self.check_operand(node, operand, &Ty::number());
+
+        let expr_ty = ExprTy::from(Ty::number());
+        if let Some(name) = self.expr_local(node) {
+            self.store(name, &expr_ty);
+        }
+
+        expr_ty
     }
 
     fn expr_ternary(&mut self, node: &TernaryExpr, id: ExprId) -> ExprTy {
@@ -1036,15 +1075,17 @@ impl<'a> InferCtx<'a> {
         if matches!(node.subscript.lookup(self.script_db), Expr::Bin(x) if x.op == BinOpKind::Colon)
         {
             self.upper_bound(&lhs, array_or_string());
-            return ExprTy::from(lhs.ty.intersect(&array_or_string())).with_source(lhs.source);
+            let ty = lhs.ty.widened().intersect(&array_or_string());
+            return ExprTy::from(ty).with_source(lhs.source);
         }
-        self.check_operand(node.subscript, &key, &Ty::number().union(&Ty::string()));
+        self.check_operand(node.subscript, &key, &subscript_key(&lhs.ty));
 
-        if key.ty.is_subset(&Ty::string()) {
-            self.upper_bound(&lhs, Ty::map(Ty::Any, Ty::Any));
-        } else {
-            self.upper_bound(&lhs, array_or_string());
-        }
+        let kinds = ArrayKinds::for_key(&key.ty);
+        let arrays = Ty::arrays(kinds, Ty::Any);
+
+        let target =
+            if kinds == ArrayKinds::STRING_MAP { arrays } else { arrays.union(&Ty::string()) };
+        self.upper_bound(&lhs, target);
 
         element_of(&lhs)
     }
@@ -1126,12 +1167,15 @@ impl<'a> InferCtx<'a> {
                 self.check_args(decl, &params, node, args);
                 self.instantiate(overload, &params, args, id)
             }
-            overloads => overloads
-                .iter()
-                .map(|x| x.ret.erased())
-                .reduce(|acc, x| acc.union(&x))
-                .map(ExprTy::from)
-                .unwrap_or(ExprTy::any()),
+            overloads => {
+                self.check_overloads(decl, overloads, node, args);
+                overloads
+                    .iter()
+                    .map(|x| x.ret.erased())
+                    .reduce(|acc, x| acc.union(&x))
+                    .map(ExprTy::from)
+                    .unwrap_or(ExprTy::any())
+            }
         }
         .with_source(decl.source);
 
@@ -1153,6 +1197,29 @@ impl<'a> InferCtx<'a> {
             function.tv.as_ref().and_then(|x| x.ret()),
         )
         .with_source(function.source)
+    }
+
+    /// Whichever overload a call meant, its arguments have to fit it.
+    fn check_overloads(
+        &mut self,
+        decl: &FnDecl,
+        overloads: &[&Overload],
+        node: &CallExpr,
+        args: &[ExprTy],
+    ) {
+        for (i, arg) in args.iter().enumerate() {
+            let params = overloads.iter().filter_map(|x| param_at(x, i));
+            let Some(ty) = params.map(|x| x.ty.erased()).reduce(|acc, x| acc.union(&x)) else {
+                continue;
+            };
+            let target = ty.diff(&Ty::void());
+            // A string variable passed by ID fits a number without being one.
+            if !arg.ty.reaches(&target, Target::Value) && self.is_string_id(node.args[i], &target) {
+                continue;
+            }
+            self.upper_bound(arg, target.clone());
+            self.check(node.args[i], arg, &target, Target::Value, decl.source);
+        }
     }
 
     /// The parameter each argument goes to, the way NVSE's compiler matches
@@ -1236,7 +1303,7 @@ impl<'a> InferCtx<'a> {
         args: &[ExprTy],
         id: ExprId,
     ) -> ExprTy {
-        let mut generics = Generics { id, types: HashMap::new() };
+        let mut generics = Generics { id, types: HashMap::new(), kinds: HashMap::new() };
         for (i, param) in params {
             self.bind_arg(&param.ty, &args[*i], &mut generics);
         }
@@ -1249,17 +1316,28 @@ impl<'a> InferCtx<'a> {
             TyPat::Ty(ty) => self.upper_bound(arg, ty.diff(&Ty::void())),
             TyPat::Var(var) => {
                 let ty = generics.types.entry(*var).or_insert(Ty::never());
-                *ty = ty.union(&arg.ty);
+                *ty = ty.union(&arg.ty.widened());
                 self.sink(arg, Some(self.temp(generics.id, *var)));
             }
-            TyPat::Map(key, elem) => {
+            TyPat::Array(_, elem) | TyPat::Keyed(_, elem) => {
                 self.upper_bound(arg, pat.erased());
-                if let Some(array) = arg.ty.as_array() {
-                    self.bind_arg(key, &ExprTy::from(array.key.clone()), generics);
+                if let (TyPat::Keyed(var, _), Some(array)) = (pat, arg.ty.as_array()) {
+                    let kinds = generics.kinds.entry(*var).or_insert(array.kinds);
+                    *kinds = *kinds | array.kinds;
+                    self.bind_arg(&TyPat::Var(*var), &ExprTy::from(array.kinds.key()), generics);
                 }
                 self.bind_arg(elem, &element_of(arg), generics);
                 // The function can write the array it's given.
                 self.bind_tv(elem, arg.tv.as_ref().and_then(|x| x.elem()), generics);
+            }
+            TyPat::Pair(key, value) => {
+                self.upper_bound(arg, pat.erased());
+                let pair = arg.ty.as_pair();
+                let key_ty = ExprTy::from(pair.map_or(Ty::Any, |x| x.key.clone()));
+                let value_flow_ty = pair.map_or(Ty::Any, |x| x.value.clone());
+                let value_ty = ExprTy::new(value_flow_ty, arg.tv.as_ref().and_then(|x| x.elem()));
+                self.bind_arg(key, &key_ty, generics);
+                self.bind_arg(value, &value_ty, generics);
             }
             TyPat::Fn(params, ret) => {
                 self.upper_bound(arg, any_function());
@@ -1279,11 +1357,11 @@ impl<'a> InferCtx<'a> {
         match pat {
             TyPat::Ty(ty) => self.lower_bound(ty.clone(), tv),
             TyPat::Var(var) => self.subtype(self.temp(generics.id, *var), tv),
-            TyPat::Map(_, elem) => {
+            TyPat::Array(_, elem) | TyPat::Keyed(_, elem) => {
                 self.lower_bound(pat.erased().without_elements(), tv.clone());
                 self.bind_tv(elem, tv.elem(), generics);
             }
-            TyPat::Fn(..) => (),
+            TyPat::Pair(..) | TyPat::Fn(..) => (),
         }
     }
 
@@ -1294,15 +1372,20 @@ impl<'a> InferCtx<'a> {
                 generics.types.get(var).cloned().unwrap_or(Ty::Any),
                 Some(self.temp(generics.id, *var)),
             ),
-            TyPat::Map(key, elem) => {
-                let tv = self.temp(generics.id, GENERIC_RET);
-                let key = self.instantiate_ret(key, generics).ty;
-                let elem_ty = self.instantiate_ret(elem, generics);
-                self.sink(&elem_ty, tv.elem());
-                ExprTy::new(Ty::map(key, elem_ty.ty), Some(tv))
+            TyPat::Array(kinds, elem) => self.ret_array(*kinds, elem, generics),
+            TyPat::Keyed(var, elem) => {
+                let kinds = generics.kinds.get(var).copied().unwrap_or(ArrayKinds::ALL);
+                self.ret_array(kinds, elem, generics)
             }
-            TyPat::Fn(..) => ExprTy::from(pat.erased()),
+            TyPat::Pair(..) | TyPat::Fn(..) => ExprTy::from(pat.erased()),
         }
+    }
+
+    fn ret_array(&mut self, kinds: ArrayKinds, elem: &TyPat, generics: &Generics) -> ExprTy {
+        let tv = self.temp(generics.id, GENERIC_RET);
+        let elem_ty = self.instantiate_ret(elem, generics);
+        self.sink(&elem_ty, tv.elem());
+        self.new_array(kinds, elem_ty.ty, tv)
     }
 
     fn expr_lambda(&mut self, node: &LambdaExpr, id: ExprId) -> ExprTy {
@@ -1320,7 +1403,7 @@ impl<'a> InferCtx<'a> {
                 let expr_ty = ctx.expr(x);
                 let body = ctx.fn_bodies.pop().expect("no body left to pop");
                 ctx.sink(&expr_ty, body.tv.and_then(|x| x.ret()));
-                expr_ty.ty
+                expr_ty.ty.widened()
             }
         });
 
@@ -1338,22 +1421,22 @@ impl<'a> InferCtx<'a> {
             self.sink(&expr_ty, tv.elem());
         }
 
-        ExprTy::new(Ty::array(Ty::Any), Some(tv))
+        self.new_array(ArrayKinds::ARRAY, Ty::Any, tv)
     }
 
     fn expr_lit_map(&mut self, node: &LitMap, id: ExprId) -> ExprTy {
         let tv = self.temp(id, 0);
-        let mut key = Ty::never();
+        let mut first = None;
 
         for (k, v) in &node.kv_pairs {
-            key = key.union(&self.expr(*k).ty);
+            let key = self.expr(*k).ty;
+            first.get_or_insert(key);
             let expr_ty = self.expr(*v);
             self.sink(&expr_ty, tv.elem());
         }
 
-        let key = if key.is_never() { Ty::Any } else { key };
-
-        ExprTy::new(Ty::map(key, Ty::Any), Some(tv))
+        let key = first.unwrap_or(Ty::Any);
+        self.new_array(ArrayKinds::for_key(&key) - ArrayKinds::ARRAY, Ty::Any, tv)
     }
 
     fn binding(&mut self, name_ref: &NameRef) -> NameBinding {
@@ -1508,15 +1591,27 @@ fn fitting_overloads<'a>(decl: &'a FnDecl, args: &[ExprTy]) -> Vec<&'a Overload>
         let variadic = x.params.last().is_some_and(|x| x.variadic);
         required <= args.len() && (variadic || args.len() <= x.params.len())
     };
-    let overlap = |x: &&Overload| {
-        args.iter().enumerate().all(|(i, arg)| {
-            let Some(param) = param_at(x, i) else { return true };
-            arg.ty.overlaps(&param.ty.erased())
-        })
-    };
 
     let by_arity = decl.overloads.iter().filter(arity).collect::<Vec<_>>();
-    let by_overlap = by_arity.iter().copied().filter(overlap).collect::<Vec<_>>();
+    let mut rest = args.iter().map(|x| x.ty.clone()).collect::<Vec<_>>();
+    let mut by_overlap = vec![];
+    for overload in by_arity.iter().copied() {
+        let params = (0..rest.len()).filter_map(|i| param_at(overload, i));
+        let params = params.map(|x| x.ty.erased()).collect::<Vec<_>>();
+        if !rest.iter().zip(&params).all(|(arg, param)| arg.overlaps(param)) {
+            continue;
+        }
+        by_overlap.push(overload);
+
+        // What's left of one argument is only known while the others are all
+        // taken, as otherwise the overload doesn't take every combination.
+        let partly_taken = |i: &usize| !rest[*i].is_subset(&params[*i]);
+        match (0..params.len()).filter(partly_taken).collect::<Vec<_>>().as_slice() {
+            [] => break,
+            [i] => rest[*i] = rest[*i].diff(&params[*i]),
+            _ => (),
+        }
+    }
     if !by_overlap.is_empty() {
         by_overlap
     } else if !by_arity.is_empty() {
@@ -1527,7 +1622,7 @@ fn fitting_overloads<'a>(decl: &'a FnDecl, args: &[ExprTy]) -> Vec<&'a Overload>
 }
 
 fn array_or_string() -> Ty {
-    Ty::map(Ty::Any, Ty::Any).union(&Ty::string())
+    Ty::any_array().union(&Ty::string())
 }
 
 fn element_of(expr_ty: &ExprTy) -> ExprTy {
@@ -1535,7 +1630,7 @@ fn element_of(expr_ty: &ExprTy) -> ExprTy {
         Ty::Any => Ty::Any,
         ty => {
             let elem = ty.as_array().map(|x| x.elem.clone()).unwrap_or(Ty::never());
-            let string = ty.intersect(&Ty::string());
+            let string = ty.widened().intersect(&Ty::string());
             let forms = Ty::forms(ty.form_set());
 
             let refs = if forms.is_never() { forms } else { Ty::forms(form_sets::REFERENCE) };
@@ -1547,7 +1642,17 @@ fn element_of(expr_ty: &ExprTy) -> ExprTy {
 }
 
 fn key_of(ty: &Ty) -> Ty {
-    ty.as_array().map(|x| x.key.clone()).unwrap_or(Ty::Any)
+    ty.as_array().map(|x| x.kinds.key()).unwrap_or(Ty::Any)
+}
+
+/// What can subscript a value. A key of the wrong type is an error at runtime,
+/// and strings only take numbers.
+fn subscript_key(ty: &Ty) -> Ty {
+    let mut key = ty.as_array().map_or(Ty::never(), |x| x.kinds.key());
+    if ty.overlaps(&Ty::string()) {
+        key = key.union(&Ty::number());
+    }
+    if ty.is_any() || key.is_never() { Ty::number().union(&Ty::string()) } else { key }
 }
 
 fn is_assignment(op: BinOpKind) -> bool {
@@ -1585,7 +1690,7 @@ fn equality_is_valid(lhs: &Ty, rhs: &Ty) -> bool {
         || both(&numeric())
         || both(&Ty::string())
         || both(&Ty::ref_())
-        || both(&Ty::map(Ty::Any, Ty::Any))
+        || both(&Ty::any_array())
         || (lhs.overlaps(&Ty::ref_()) && rhs.overlaps(&numeric()))
 }
 
@@ -1598,7 +1703,8 @@ fn comparison_is_valid(lhs: &Ty, rhs: &Ty) -> bool {
 /// The operands `+` accepts alongside a value of this type.
 fn plus_operand(ty: &Ty) -> Ty {
     let number_or_string = Ty::number().union(&Ty::string());
-    let ty = if ty.overlaps(&Ty::bool_()) { ty.union(&Ty::number()) } else { ty.clone() };
+    let ty = ty.widened();
+    let ty = if ty.overlaps(&Ty::bool_()) { ty.union(&Ty::number()) } else { ty };
     ty.intersect(&number_or_string)
 }
 
@@ -2193,6 +2299,353 @@ mod test {
     fn precedence_matches_nvse() {
         assert_eq!(errors("int n; string s = n > 0 ? \"a\" : \"b\";"), []);
         assert_eq!(errors("array a; if (*a == 0) {} int n = -1 + 2; string s = $n + \"\";"), []);
+    }
+
+    #[test]
+    fn flow_types_keep_literals() {
+        let probes = probes(&body(
+            "probe(\"Map\"); probe(1); probe(true); probe(\"\"); string x; probe(\"a${x}\");",
+        ));
+        assert_eq!(probes[0].0, Ty::string_lit("map"));
+        assert_eq!(probes[1].0, Ty::number_lit(1.0));
+        assert_eq!(probes[2].0, Ty::bool_lit(true));
+        assert_eq!(probes[3].0, Ty::string_lit(""));
+        assert_eq!(probes[4].0, Ty::string());
+    }
+
+    #[test]
+    fn variables_keep_literals_until_they_change() {
+        let probes = probes(&body(
+            "string s = \"a\"; probe(s); if (c) { s = \"b\"; } probe(s); s = GetFoo(); probe(s); \
+             int i = 0; while (c) { i += 1; } probe(i);",
+        ));
+        assert_eq!(probes[0].0, Ty::string_lit("a"));
+        assert_eq!(probes[1].0, Ty::string_lit("a").union(&Ty::string_lit("b")));
+        assert_eq!(probes[2].0, Ty::string());
+        assert_eq!(probes[3].0, Ty::number());
+    }
+
+    #[test]
+    fn increments_leave_a_number() {
+        let probes = probes(&body(
+            "int i = 4; probe(i); i++; probe(i); int j = 4; --j; probe(j); for (int k = 0; k < 3; \
+             k++) { probe(k); } int m = 4; (m)--; probe(m);",
+        ));
+        assert_eq!(probes[0].0, Ty::number_lit(4.0));
+        assert_eq!(probes[1].0, Ty::number());
+        assert_eq!(probes[2].0, Ty::number());
+        assert_eq!(probes[3].0, Ty::number());
+        assert_eq!(probes[4].0, Ty::number());
+
+        // The slot is 5 by the time it's read, which a weapon can be in.
+        let slot = fn_probes(&body("ref r; int i = 4; i++; probe(r.GetEquippedObject(i));"));
+        assert!(Ty::form(FormType::WEAP).is_subset(&slot[0].0));
+    }
+
+    #[test]
+    fn bounds_never_hold_literals() {
+        for constraint in constraints(&body(
+            "x = \"a\"; y = 1; z = true; Foo(\"a\"); w = {\"a\"::1}; v = [\"a\"]; a = x == \"b\";",
+        )) {
+            let ty = match &constraint {
+                Constraint::Lower(ty, _) | Constraint::Upper(_, ty) => ty,
+                Constraint::Sub(..) => continue,
+            };
+            assert_eq!(*ty, ty.widened());
+        }
+    }
+
+    #[test]
+    fn derived_values_widen() {
+        let probes = probes(&body(
+            "probe(\"a\" + \"b\"); probe(1 + 2); probe(\"abc\"[0]); probe(\"abc\"[0:1]); ref f = \
+             fn () -> \"a\"; probe(f);",
+        ));
+        assert_eq!(probes[0].0, Ty::string());
+        assert_eq!(probes[1].0, Ty::number());
+        assert_eq!(probes[2].0, Ty::string());
+        assert_eq!(probes[3].0, Ty::string());
+        assert_eq!(probes[4].0.as_func().unwrap().ret, Ty::string());
+    }
+
+    #[test]
+    fn generics_widen_literals() {
+        assert_eq!(fn_probes(&body("probe(ar_List(\"a\", \"b\"));"))[0].0, Ty::array(Ty::string()));
+    }
+
+    #[test]
+    fn ar_construct_returns_what_its_literal_names() {
+        let probes = fn_probes(&body(
+            "probe(ar_Construct(\"array\")); probe(ar_Construct(\"map\")); \
+             probe(ar_Construct(\"stringmap\"));",
+        ));
+        assert_eq!(probes[0].0, Ty::array(Ty::Any));
+        assert_eq!(probes[1].0, Ty::map(Ty::Any));
+        assert_eq!(probes[2].0, Ty::string_map(Ty::Any));
+    }
+
+    #[test]
+    fn ar_construct_ignores_case() {
+        let probes =
+            fn_probes(&body("probe(Ar_Construct(\"StringMap\")); probe(AR_CONSTRUCT(\"MAP\"));"));
+        assert_eq!(probes[0].0, Ty::string_map(Ty::Any));
+        assert_eq!(probes[1].0, Ty::map(Ty::Any));
+    }
+
+    #[test]
+    fn ar_construct_defaults_to_a_packed_array() {
+        let probes =
+            fn_probes(&body("probe(ar_Construct(\"\")); probe(ar_Construct(\"string\"));"));
+        assert_eq!(probes[0].0, Ty::array(Ty::Any));
+        assert_eq!(probes[1].0, Ty::array(Ty::Any));
+    }
+
+    #[test]
+    fn ar_construct_of_an_unknown_string_can_be_any_array() {
+        let probes = fn_probes(&body(
+            "string s; probe(ar_Construct(s)); probe(ar_Construct(y)); \
+             probe(ar_Construct(\"a${s}\"));",
+        ));
+        assert_eq!(probes[0].0, Ty::any_array());
+        assert_eq!(probes[1].0, Ty::any_array());
+        assert_eq!(probes[2].0, Ty::any_array());
+    }
+
+    #[test]
+    fn ar_construct_reads_literals_through_values() {
+        let probes = fn_probes(&body(
+            "string s = \"map\"; probe(ar_Construct(s)); probe(ar_Construct(c ? \"map\" : \
+             \"stringmap\"));",
+        ));
+        assert_eq!(probes[0].0, Ty::map(Ty::Any));
+        assert_eq!(probes[1].0, Ty::map(Ty::Any).union(&Ty::string_map(Ty::Any)));
+    }
+
+    #[test]
+    fn stored_arrays_keep_their_kind() {
+        let probes = fn_probes(&body("array a = ar_Construct(\"map\"); probe(a);"));
+        assert_eq!(probes[0].0, Ty::map(Ty::Any));
+    }
+
+    #[test]
+    fn packed_only_functions_reject_maps() {
+        assert_eq!(errors("array a = ar_Construct(\"array\"); ar_Append(a, 1);"), []);
+        assert_eq!(errors("array a; ar_Append(a, 1); ar_Resize(a, 2); ar_Insert(a, 0, 1);"), []);
+        assert_eq!(errors("array a = [1]; ar_Append(a, 2); ar_Append(&1, 2);"), []);
+        assert_eq!(
+            errors("array a = ar_Construct(\"map\"); ar_Append(a, 1);")[0],
+            (
+                "Cannot convert from map<number, any> to array<any>".to_string(),
+                DeclSource::Override
+            )
+        );
+        assert_eq!(errors("array a = ar_Construct(\"stringmap\"); ar_Resize(a, 1);").len(), 1);
+        assert_eq!(errors("ar_InsertRange([1], 0, ar_Construct(\"map\"));").len(), 1);
+    }
+
+    #[test]
+    fn functions_on_any_kind_accept_maps() {
+        assert_eq!(
+            errors(
+                "array a = ar_Construct(\"stringmap\"); ar_Sort(a); ar_Find(1, a); ar_Keys(a); \
+                 ar_Copy(a); ar_Size(a); ar_ForEach(a, fn (array x) {}); ar_Any(a, fn (array x) \
+                 -> 1); for (array x in a) {}"
+            ),
+            []
+        );
+    }
+
+    #[test]
+    fn subscripts_match_the_key_type_of_the_kind() {
+        assert_eq!(
+            errors("array a = ar_Construct(\"stringmap\"); a[\"x\"] = 1; int b = a[\"x\"];"),
+            []
+        );
+        assert_eq!(
+            errors("array a = ar_Construct(\"map\"); a[5] = 1; array b = [1]; int c = b[0];"),
+            []
+        );
+        assert_eq!(errors("array a; a[0] = 1; a[\"x\"] = 2;"), []);
+        assert_eq!(
+            errors("array a = ar_Construct(\"stringmap\"); int b = a[0];")[0].0,
+            "Cannot convert from 0 to string"
+        );
+        assert_eq!(
+            errors("array a = ar_Construct(\"map\"); a[\"x\"] = 1;")[0].0,
+            "Cannot convert from \"x\" to number"
+        );
+        assert_eq!(errors("[1][\"x\"];").len(), 1);
+        assert_eq!(errors("\"abc\"[\"x\"];").len(), 1);
+        assert_eq!(errors("\"abc\"[0];"), []);
+    }
+
+    #[test]
+    fn functions_keep_or_lose_the_kind_like_nvse() {
+        let map = "array m = ar_Construct(\"map\");";
+        let probes = fn_probes(&body(&format!(
+            "{map} probe(ar_Copy(m)); probe(ar_DeepCopy(m)); probe(ar_Filter(m, fn (array x) -> \
+             1)); probe(ar_Sort(m)); probe(ar_Keys(m)); probe(m[0:1]);"
+        )));
+        assert_eq!(probes[0].0, Ty::map(Ty::Any));
+        assert_eq!(probes[1].0, Ty::map(Ty::Any));
+        assert_eq!(probes[2].0, Ty::map(Ty::Any));
+        assert_eq!(probes[3].0, Ty::array(Ty::Any));
+        assert_eq!(probes[4].0, Ty::array(Ty::number()));
+        assert_eq!(probes[5].0, Ty::map(Ty::Any));
+
+        let probes = fn_probes(&body("probe(ar_Keys(ar_Construct(\"stringmap\")));"));
+        assert_eq!(probes[0].0, Ty::array(Ty::string()));
+    }
+
+    #[test]
+    fn ar_map_goes_by_its_first_key() {
+        let probes = fn_probes(&body(
+            "probe(ar_Map(1::\"a\")); probe(ar_Map(\"a\"::1)); probe(ar_Map(true::1)); \
+             probe(ar_Map(1::\"a\", \"b\"::\"c\")); probe(ar_Map(x::1));",
+        ));
+        assert_eq!(probes[0].0, Ty::map(Ty::string()));
+        assert_eq!(probes[1].0, Ty::string_map(Ty::number()));
+        assert_eq!(probes[2].0, Ty::map(Ty::number()));
+        assert_eq!(probes[3].0, Ty::map(Ty::string()));
+        assert_eq!(probes[4].0, Ty::map(Ty::Any).union(&Ty::string_map(Ty::Any)));
+    }
+
+    #[test]
+    fn map_literals_go_by_their_first_key() {
+        let probes = probes(&body("probe({1::\"a\"}); probe({\"a\"::1}); probe([1]);"));
+        assert_eq!(probes[0].0, Ty::map(Ty::Any));
+        assert_eq!(probes[1].0, Ty::string_map(Ty::Any));
+        assert_eq!(probes[2].0, Ty::array(Ty::Any));
+    }
+
+    #[test]
+    fn pairs_only_fit_pairs() {
+        assert_eq!(errors("ar_Map(1::2, 3::4);"), []);
+        assert_eq!(errors("ar_Map(1);").len(), 1);
+        assert_eq!(errors("int x = 1::2;").len(), 1);
+    }
+
+    #[test]
+    fn calls_that_fit_no_overload_are_errors() {
+        assert_eq!(
+            errors("ar_Construct(1);")[0],
+            ("Cannot convert from 1 to string".to_string(), DeclSource::Override)
+        );
+        assert_eq!(errors("ref r; ar_Construct(r);").len(), 1);
+        assert_eq!(errors("ref r; r.GetEquippedObject(\"a\");").len(), 1);
+    }
+
+    #[test]
+    fn calls_that_fit_some_overload_are_not_errors() {
+        assert_eq!(
+            errors("ar_Construct(\"anything\"); string s; ar_Construct(s); ar_Construct(y);"),
+            []
+        );
+        assert_eq!(errors("ref r; r.GetEquippedObject(99); int i; r.GetEquippedObject(i);"), []);
+        assert_eq!(errors("ref r; string s; r.GetEquippedObject(s);"), []);
+    }
+
+    #[test]
+    fn type_of_names_the_type_of_its_argument() {
+        let probes = fn_probes(&body(
+            "probe(TypeOf(1)); probe(TypeOf(true)); probe(TypeOf(\"a\")); ref r; \
+             probe(TypeOf(r)); probe(TypeOf(ar_Construct(\"stringmap\"))); probe(TypeOf([1]));",
+        ));
+        let bad = Ty::string_lit("<Bad Array>");
+        assert_eq!(probes[0].0, Ty::string_lit("Number"));
+        assert_eq!(probes[1].0, Ty::string_lit("Number"));
+        assert_eq!(probes[2].0, Ty::string_lit("String"));
+        assert_eq!(probes[3].0, Ty::string_lit("Form"));
+        assert_eq!(probes[4].0, Ty::string_lit("StringMap").union(&bad));
+        assert_eq!(probes[5].0, Ty::string_lit("Array").union(&bad));
+    }
+
+    #[test]
+    fn type_of_an_unknown_value_can_be_any_name() {
+        let ty = fn_probes(&body("probe(TypeOf(y));"))[0].0.clone();
+        for name in ["Number", "String", "Form", "Array", "Map", "StringMap", "NULL"] {
+            assert!(Ty::string_lit(name).is_subset(&ty), "{name}");
+        }
+        assert!(ty.is_subset(&Ty::string()));
+        assert_eq!(errors("string s = TypeOf(y);"), []);
+    }
+
+    #[test]
+    fn get_equipped_object_goes_by_its_slot() {
+        let armor = Ty::form(FormType::ARMO);
+        let weapon_slot = Ty::form(FormType::WEAP).union(&armor);
+        let probes = fn_probes(&body(
+            "ref r; probe(r.GetEquippedObject(5)); probe(r.GetEquippedObject(2)); \
+             probe(r.GetEquippedObject(19)); int i; probe(r.GetEquippedObject(i)); \
+             probe(r.GetEquippedObject(20)); probe(r.GetEqObj(5));",
+        ));
+        assert_eq!(probes[0].0, weapon_slot);
+        assert_eq!(probes[1].0, armor);
+        assert_eq!(probes[2].0, armor);
+        assert_eq!(probes[3].0, weapon_slot);
+        assert_eq!(probes[4].0, weapon_slot);
+        assert_eq!(probes[5].0, weapon_slot);
+    }
+
+    #[test]
+    fn get_equipped_object_still_needs_an_actor() {
+        assert_eq!(errors("ref r; if (IsBaseForm(r)) { r.GetEquippedObject(5); }").len(), 1);
+    }
+
+    #[test]
+    fn overloads_only_see_what_earlier_ones_left() {
+        let mut db = Database::new();
+        let gdb = db.add_globals_db("test");
+        let number_and_string = |x: Ty, ret: Ty| overload(vec![x, Ty::string()], ret);
+        db.add_test_fn(gdb, FnDecl {
+            name: "Foo".into(),
+            overloads: vec![
+                number_and_string(Ty::number_lit(1.0), Ty::bool_()),
+                number_and_string(Ty::number_lit(2.0), Ty::string()),
+                number_and_string(Ty::number(), Ty::ref_()),
+            ],
+            source: decl::DeclSource::Override,
+            receiver: None,
+            callee: None,
+            guard: None,
+        });
+        let probes = probes_db(
+            &mut db,
+            &body(
+                "probe(Foo(c ? 1 : 2, \"\")); string s; probe(Foo(c ? 1 : 2, s)); probe(Foo(y, \
+                 \"\"));",
+            ),
+        );
+        let (first, second) = (Ty::bool_(), Ty::string());
+        assert_eq!(probes[0].0, first.union(&second));
+        assert_eq!(probes[1].0, first.union(&second));
+        assert_eq!(probes[2].0, first.union(&second).union(&Ty::ref_()));
+    }
+
+    #[test]
+    fn overloads_stop_at_the_first_that_covers_the_arguments() {
+        let mut db = Database::new();
+        let gdb = db.add_globals_db("test");
+        db.add_test_fn(gdb, FnDecl {
+            name: "Foo".into(),
+            overloads: vec![
+                overload(vec![Ty::string_lit("a")], Ty::number()),
+                overload(vec![Ty::string()], Ty::bool_()),
+                overload(vec![Ty::string()], Ty::ref_()),
+            ],
+            source: decl::DeclSource::Override,
+            receiver: None,
+            callee: None,
+            guard: None,
+        });
+        let probes = probes_db(
+            &mut db,
+            &body("probe(Foo(\"a\")); probe(Foo(\"b\")); string s; probe(Foo(s)); probe(Foo(y));"),
+        );
+        assert_eq!(probes[0].0, Ty::number());
+        assert_eq!(probes[1].0, Ty::bool_());
+        assert_eq!(probes[2].0, Ty::number().union(&Ty::bool_()));
+        assert_eq!(probes[3].0, Ty::number().union(&Ty::bool_()).union(&Ty::ref_()));
     }
 
     /// Fixtures that are syntactically valid but really are badly typed. They
