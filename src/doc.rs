@@ -1,4 +1,4 @@
-use std::{ops::Deref, rc::Rc};
+use std::{ops::Deref, sync::Arc};
 
 use tower_lsp::lsp_types::*;
 
@@ -133,12 +133,12 @@ impl Doc<'_> {
         }
     }
 
-    pub fn syntax_to_hir(&self, node: Rc<Node>) -> Option<HirNode> {
+    pub fn syntax_to_hir(&self, node: Arc<Node>) -> Option<HirNode> {
         if node.parent.is_none() {
             return Some(HirNode::Script(self.file_id));
         }
 
-        self.script_db.syntax_to_hir(self, node)
+        self.script_db.syntax_to_hir(&node)
     }
 
     pub fn offset_at(&self, mut pos: Position) -> u32 {

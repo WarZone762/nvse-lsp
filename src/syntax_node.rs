@@ -1,6 +1,6 @@
 use std::{
     fmt::Debug,
-    rc::{Rc, Weak},
+    sync::{Arc, Weak},
 };
 
 use tower_lsp::lsp_types::SemanticTokenType;
@@ -11,31 +11,31 @@ mod api;
 
 #[derive(Debug, Clone)]
 pub enum NodeOrToken {
-    Node(Rc<Node>),
-    Token(Rc<Token>),
+    Node(Arc<Node>),
+    Token(Arc<Token>),
 }
 
-impl From<Rc<Node>> for NodeOrToken {
-    fn from(value: Rc<Node>) -> Self {
+impl From<Arc<Node>> for NodeOrToken {
+    fn from(value: Arc<Node>) -> Self {
         Self::Node(value)
     }
 }
 
-impl From<Rc<Token>> for NodeOrToken {
-    fn from(value: Rc<Token>) -> Self {
+impl From<Arc<Token>> for NodeOrToken {
+    fn from(value: Arc<Token>) -> Self {
         Self::Token(value)
     }
 }
 
 impl NodeOrToken {
-    pub fn node(&self) -> Option<&Rc<Node>> {
+    pub fn node(&self) -> Option<&Arc<Node>> {
         match self {
             Self::Node(x) => Some(x),
             Self::Token(_) => None,
         }
     }
 
-    pub fn token(&self) -> Option<&Rc<Token>> {
+    pub fn token(&self) -> Option<&Arc<Token>> {
         match self {
             Self::Node(_) => None,
             Self::Token(x) => Some(x),
@@ -65,8 +65,8 @@ impl NodeOrToken {
 
     pub unsafe fn parent_mut(&mut self) -> &mut Option<Weak<Node>> {
         match self {
-            Self::Node(x) => unsafe { &mut Rc::get_mut_unchecked(x).parent },
-            Self::Token(x) => unsafe { &mut Rc::get_mut_unchecked(x).parent },
+            Self::Node(x) => unsafe { &mut Arc::get_mut_unchecked(x).parent },
+            Self::Token(x) => unsafe { &mut Arc::get_mut_unchecked(x).parent },
         }
     }
 }
@@ -108,9 +108,11 @@ impl<'a> NodeOrTokenRef<'a> {
 
     pub fn parent(&self) -> Option<&'a Node> {
         match self {
-            NodeOrTokenRef::Node(x) => unsafe { Some(Rc::as_ptr(&x.parent()?).as_ref_unchecked()) },
+            NodeOrTokenRef::Node(x) => unsafe {
+                Some(Arc::as_ptr(&x.parent()?).as_ref_unchecked())
+            },
             NodeOrTokenRef::Token(x) => unsafe {
-                Some(Rc::as_ptr(&x.parent()?).as_ref_unchecked())
+                Some(Arc::as_ptr(&x.parent()?).as_ref_unchecked())
             },
         }
     }
@@ -204,7 +206,7 @@ impl Node {
         string
     }
 
-    pub fn parent(&self) -> Option<Rc<Node>> {
+    pub fn parent(&self) -> Option<Arc<Node>> {
         Some(self.parent.as_ref()?.upgrade().unwrap())
     }
 
@@ -259,7 +261,7 @@ impl Token {
         Self { kind, offset, len, byte_offset, byte_len, parent: None }
     }
 
-    pub fn parent(&self) -> Option<Rc<Node>> {
+    pub fn parent(&self) -> Option<Arc<Node>> {
         Some(self.parent.as_ref()?.upgrade().unwrap())
     }
 

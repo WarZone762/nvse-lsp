@@ -1,4 +1,4 @@
-use std::{cell::UnsafeCell, collections::HashMap, rc::Rc};
+use std::{collections::HashMap, sync::Arc};
 
 use super::Lookup;
 use crate::{
@@ -18,7 +18,7 @@ pub struct ScriptDatabase {
     pub names: Vec<Name>,
     pub str_shards: Vec<StrShard>,
 
-    pub syntax_to_hir_cache: UnsafeCell<HashMap<usize, Option<HirNode>>>,
+    pub syntax_to_hir_map: HashMap<usize, HirNode>,
 }
 
 impl ScriptDatabase {
@@ -31,26 +31,12 @@ impl ScriptDatabase {
             var_decls: vec![],
             names: vec![],
             str_shards: vec![],
-            syntax_to_hir_cache: UnsafeCell::new(HashMap::new()),
+            syntax_to_hir_map: HashMap::new(),
         }
     }
 
-    pub fn syntax_to_hir(&self, doc: &Doc<'_>, syntax: Rc<Node>) -> Option<HirNode> {
-        if let Some(hir_node) =
-            unsafe { (*self.syntax_to_hir_cache.get()).get(&(Rc::as_ptr(&syntax) as _)) }
-        {
-            return *hir_node;
-        }
-
-        let hir_node = syntax
-            .clone()
-            .ancestors()
-            .filter_map(|x| doc.syntax_to_hir(x))
-            .flat_map(|x| x.children(doc.db, self))
-            .find(|x| x.node(doc.db, self).is_some_and(|x| *x.syntax() == syntax));
-
-        unsafe { (*self.syntax_to_hir_cache.get()).insert(Rc::as_ptr(&syntax) as _, hir_node) };
-        hir_node
+    pub fn syntax_to_hir(&self, syntax: &Arc<Node>) -> Option<HirNode> {
+        self.syntax_to_hir_map.get(&(Arc::as_ptr(syntax) as usize)).copied()
     }
 
     pub fn add_item(&mut self, item: Item) -> ItemId {

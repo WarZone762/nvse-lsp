@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::sync::Arc;
 
 use tower_lsp::lsp_types::DiagnosticSeverity;
 
@@ -23,10 +23,7 @@ pub fn parse_str(string: &str) -> (ast::Script, Vec<Diagnostic>) {
     (AstNode::cast(root).expect("first node of a file is not a Script"), diagnostics)
 }
 
-pub fn output_to_tree(
-    output: Vec<Event>,
-    tokens: Vec<Token>,
-) -> (Rc<Node>, Vec<Diagnostic>) {
+pub fn output_to_tree(output: Vec<Event>, tokens: Vec<Token>) -> (Arc<Node>, Vec<Diagnostic>) {
     let builder = TriviaBuilder::new(tokens);
     builder.process(output)
 }
@@ -70,7 +67,7 @@ pub struct TreeBuilder {
 
 impl TreeBuilder {
     pub fn token(&mut self, token: Token) {
-        self.children.push(Rc::new(token).into());
+        self.children.push(Arc::new(token).into());
     }
 
     pub fn start_node(&mut self, kind: NodeKind) {
@@ -90,19 +87,19 @@ impl TreeBuilder {
             .parents
             .pop()
             .expect("called TreeBuilder::finish_node more times than TreeBuilder::start_node");
-        let mut node = Rc::new(node);
+        let mut node = Arc::new(node);
         let n = self.children.len() - first_child;
         for _ in 0..n {
             let mut child = self.children.pop().unwrap();
             unsafe {
-                *child.parent_mut() = Some(Rc::downgrade(&node));
-                Rc::get_mut_unchecked(&mut node).children.insert(0, child);
+                *child.parent_mut() = Some(Arc::downgrade(&node));
+                Arc::get_mut_unchecked(&mut node).children.insert(0, child);
             }
         }
         self.children.push(node.into());
     }
 
-    pub fn finish(mut self) -> Rc<Node> {
+    pub fn finish(mut self) -> Arc<Node> {
         let Some(root) = self.children.pop() else { panic!("TreeBuilder has no root node") };
         let NodeOrToken::Node(root) = root else { panic!("TreeBuilder root is a token") };
         root
@@ -122,7 +119,7 @@ impl TriviaBuilder {
         Self { tokens, token_pos: 0, diagnostics: vec![], tree_builder: TreeBuilder::default() }
     }
 
-    pub fn process(mut self, events: Vec<Event>) -> (Rc<Node>, Vec<Diagnostic>) {
+    pub fn process(mut self, events: Vec<Event>) -> (Arc<Node>, Vec<Diagnostic>) {
         for e in events {
             match e {
                 Event::Start(kind, _) => self.start_node(kind),
@@ -180,7 +177,7 @@ impl TriviaBuilder {
         self.token_pos += 1;
     }
 
-    fn finish(mut self) -> (Rc<Node>, Vec<Diagnostic>) {
+    fn finish(mut self) -> (Arc<Node>, Vec<Diagnostic>) {
         self.finish_node(true);
 
         (self.tree_builder.finish(), self.diagnostics)

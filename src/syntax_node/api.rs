@@ -1,4 +1,4 @@
-use std::{iter, rc::Rc};
+use std::{iter, sync::Arc};
 
 use super::{Node, NodeOrToken, NodeOrTokenRef, Token};
 
@@ -25,7 +25,7 @@ impl Node {
         Iter::new(self)
     }
 
-    pub fn ancestors(self: Rc<Self>) -> impl Iterator<Item = Rc<Node>> {
+    pub fn ancestors(self: Arc<Self>) -> impl Iterator<Item = Arc<Node>> {
         iter::successors(self.parent(), |x| x.parent())
     }
 
@@ -67,7 +67,7 @@ impl Node {
 }
 
 impl Token {
-    pub fn ancestors(&self) -> impl Iterator<Item = Rc<Node>> {
+    pub fn ancestors(&self) -> impl Iterator<Item = Arc<Node>> {
         iter::successors(self.parent(), |x| x.parent())
     }
 

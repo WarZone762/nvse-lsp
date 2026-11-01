@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     ops::{Index, IndexMut},
+    sync::Arc,
 };
 
 use la_arena::Arena;
@@ -24,10 +25,6 @@ pub struct Database {
     pub globals_dbs: Arena<GlobalsDatabase>,
     pub globals_db_name_map: HashMap<String, GlobalsDatabaseId>,
 }
-
-// TODO: remove
-unsafe impl Send for Database {}
-unsafe impl Sync for Database {}
 
 impl Database {
     pub fn new() -> Self {
@@ -131,6 +128,7 @@ impl Database {
             name_types: HashMap::new(),
         };
         self.files.push(file_data);
+        self.index_syntax(file_id);
 
         file_id
     }
@@ -158,6 +156,21 @@ impl Database {
         self[file_id].script_db = script_db;
         self[file_id].types.clear();
         self[file_id].name_types.clear();
+
+        self.index_syntax(file_id);
+    }
+
+    fn index_syntax(&mut self, file_id: FileId) {
+        let script_db = &self[file_id].script_db;
+        let mut map = HashMap::new();
+
+        for hir_node in HirNode::Script(file_id).dfs(self, script_db) {
+            if let Some(node) = hir_node.node(self, script_db) {
+                map.entry(Arc::as_ptr(node.syntax()) as usize).or_insert(hir_node);
+            }
+        }
+
+        self[file_id].script_db.syntax_to_hir_map = map;
     }
 
     fn register_script_name(&mut self, file_id: FileId, hir: &Script, script_db: &ScriptDatabase) {
@@ -277,9 +290,6 @@ pub struct FileData {
     pub types: HashMap<ExprId, Type>,
     pub name_types: HashMap<NameId, Type>,
 }
-
-// TODO: remove
-unsafe impl Sync for FileData {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FileId(pub usize);

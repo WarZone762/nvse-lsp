@@ -1,4 +1,4 @@
-use std::{marker::PhantomData, rc::Rc};
+use std::{marker::PhantomData, sync::Arc};
 
 use crate::syntax_node::{Node, NodeKind, NodeOrToken, NodeOrTokenRef, Token, TokenKind};
 
@@ -10,10 +10,10 @@ pub trait AstNode {
     fn can_cast(kind: NodeKind) -> bool
     where
         Self: Sized;
-    fn cast(syntax_node: Rc<Node>) -> Option<Self>
+    fn cast(syntax_node: Arc<Node>) -> Option<Self>
     where
         Self: Sized;
-    fn syntax(&self) -> &Rc<Node>;
+    fn syntax(&self) -> &Arc<Node>;
 }
 
 pub trait AstToken {
@@ -47,7 +47,7 @@ pub struct AstChildren<'a, N> {
 }
 
 impl<'a, N> AstChildren<'a, N> {
-    pub fn new(node: &'a Rc<Node>) -> Self {
+    pub fn new(node: &'a Arc<Node>) -> Self {
         Self { inner: node.children.iter(), _phantom: PhantomData }
     }
 }

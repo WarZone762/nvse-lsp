@@ -49,9 +49,9 @@ impl<P: Print> Print for &P {
     }
 }
 
-impl<P: Print> Print for Rc<P> {
+impl<P: Print> Print for Arc<P> {
     fn print(&self, p: &mut Printer<'_>) {
-        Rc::as_ref(self).print(p);
+        Arc::as_ref(self).print(p);
     }
 }
 

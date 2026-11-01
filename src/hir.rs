@@ -1,4 +1,4 @@
-use std::{iter, rc::Rc};
+use std::{iter, sync::Arc};
 
 use crate::{
     ast::{self, AstNode},

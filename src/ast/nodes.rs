@@ -19,7 +19,7 @@ macro_rules! enum_ {
                 }
             }
 
-            fn cast(syntax_node: Rc<Node>) -> Option<Self>
+            fn cast(syntax_node: Arc<Node>) -> Option<Self>
             where
                 Self: Sized,
             {
@@ -31,7 +31,7 @@ macro_rules! enum_ {
                 }
             }
 
-            fn syntax(&self) -> &Rc<Node> {
+            fn syntax(&self) -> &Arc<Node> {
                 match self {
                     $(
                         Self::$member(x) => &x.syntax_node,
@@ -46,7 +46,7 @@ macro_rules! node {
     ($name:ident, $pat:pat, $($items:item)*) => {
         #[derive(Debug, Clone)]
         pub struct $name {
-            pub syntax_node: Rc<Node>,
+            pub syntax_node: Arc<Node>,
         }
 
         impl $name {
@@ -66,14 +66,14 @@ macro_rules! ast_node {
                 matches!(kind, $pat)
             }
 
-            fn cast(syntax_node: Rc<Node>) -> Option<Self>
+            fn cast(syntax_node: Arc<Node>) -> Option<Self>
             where
                 Self: Sized,
             {
                 if Self::can_cast(syntax_node.kind) { Some(Self { syntax_node }) } else { None }
             }
 
-            fn syntax(&self) -> &Rc<Node> {
+            fn syntax(&self) -> &Arc<Node> {
                 &self.syntax_node
             }
         }
@@ -110,7 +110,7 @@ macro_rules! child {
 
 macro_rules! token {
     ($name:ident, $kinds:pat) => {
-        pub fn $name(&self) -> Option<Rc<Token>> {
+        pub fn $name(&self) -> Option<Arc<Token>> {
             self.syntax_node
                 .children
                 .iter()
@@ -123,7 +123,7 @@ macro_rules! token {
         }
     };
     ($name:ident, $pat:pat, $n:literal) => {
-        pub fn $name(&self) -> Option<Rc<Token>> {
+        pub fn $name(&self) -> Option<Arc<Token>> {
             self.syntax_node
                 .children
                 .iter()
@@ -134,7 +134,7 @@ macro_rules! token {
         }
     };
     ($name:ident, $test:expr) => {
-        pub fn $name(&self) -> Option<Rc<Token>> {
+        pub fn $name(&self) -> Option<Arc<Token>> {
             self.syntax_node
                 .children
                 .iter()
@@ -455,7 +455,7 @@ impl AstNode for BlockOrExpr {
         Expr::can_cast(kind) || BlockStmt::can_cast(kind)
     }
 
-    fn cast(syntax_node: Rc<Node>) -> Option<Self>
+    fn cast(syntax_node: Arc<Node>) -> Option<Self>
     where
         Self: Sized,
     {
@@ -468,7 +468,7 @@ impl AstNode for BlockOrExpr {
         })
     }
 
-    fn syntax(&self) -> &Rc<Node> {
+    fn syntax(&self) -> &Arc<Node> {
         match self {
             Self::Block(x) => &x.syntax_node,
             Self::Expr(x) => x.syntax(),

@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::sync::Arc;
 
 use itertools::Itertools;
 use tower_lsp::lsp_types::{FormattingOptions, Range, TextEdit};
@@ -610,7 +610,7 @@ impl<'a> Formatter<'a> {
         name.into().map(|x| self.token(&x.ident())).unwrap_or_default()
     }
 
-    fn token<'b>(&'b mut self, token: impl Into<Option<&'b Rc<Token>>>) -> &'a str {
+    fn token<'b>(&'b mut self, token: impl Into<Option<&'b Arc<Token>>>) -> &'a str {
         token.into().map(|x| x.text(self.text())).unwrap_or_default()
     }
 
@@ -733,7 +733,7 @@ where
     }
 }
 
-impl<'a, T> MaybeAsSyntax for &'a Option<Rc<T>>
+impl<'a, T> MaybeAsSyntax for &'a Option<Arc<T>>
 where
     &'a T: AsSyntax,
 {
