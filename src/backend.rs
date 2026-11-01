@@ -6,6 +6,7 @@ use std::{
     time,
 };
 
+use itertools::Itertools;
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 use tower_lsp::{
@@ -52,7 +53,8 @@ impl Backend {
                             || bytes.ends_with(b"txt")
                     })
             })
-            .collect::<Vec<_>>();
+            .collect_vec();
+
         let total = files.len();
         let start = time::Instant::now();
         let progress = ProgressReporter::start(
@@ -63,6 +65,7 @@ impl Backend {
             Some(0),
         )
         .await;
+
         for (i, e) in files.iter().enumerate() {
             let path = e.path();
 
@@ -109,43 +112,24 @@ impl Backend {
         }
 
         let start = time::Instant::now();
-        let mut current_pass = None;
-        let mut progress: Option<ProgressReporter<'_>> = None;
+        let progress = ProgressReporter::start(
+            &self.client,
+            "analyzeWorkspace".into(),
+            "Analyzing Workspace".into(),
+            Some(format!("0 / {total}")),
+            Some(0),
+        )
+        .await;
+
         let mut i = 0usize;
-
-        for (pass, total, _doc) in db.analyze_workspace() {
-            if current_pass != Some(pass) {
-                if let Some(p) = progress.take() {
-                    p.end(None).await;
-                }
-                let title = if pass == 0 {
-                    "Analyzing Workspace".into()
-                } else {
-                    format!("Analyzing Workspace (pass {})", pass + 1)
-                };
-                progress = Some(
-                    ProgressReporter::start(
-                        &self.client,
-                        format!("analyzeWorkspace{pass}"),
-                        title,
-                        Some(format!("0 / {total}")),
-                        Some(0),
-                    )
-                    .await,
-                );
-                current_pass = Some(pass);
-                i = 0;
-            }
+        for (total, _doc) in db.analyze_workspace() {
             i += 1;
-            if let Some(p) = &progress {
-                p.report(Some(format!("{i} / {total}")), Some((i * 100 / total) as _)).await;
-            }
+            progress.report(Some(format!("{i} / {total}")), Some((i * 100 / total) as _)).await;
         }
 
-        if let Some(p) = progress {
-            p.end(Some(format!("Finished analyzing workspace {} ms", start.elapsed().as_millis())))
-                .await;
-        }
+        progress
+            .end(Some(format!("Finished analyzing workspace {} ms", start.elapsed().as_millis())))
+            .await;
     }
 
     pub async fn add_doc(&self, doc: TextDocumentItem) {

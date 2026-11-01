@@ -7,52 +7,25 @@ use la_arena::Idx;
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 
-use crate::{
-    db::FileId,
-    hir::ty::{FunctionSignature, Ty},
-};
+use crate::hir::ty::{FunctionSignature, Ty};
 
 #[derive(Debug)]
 pub struct GlobalsDatabase {
     pub name: String,
-    pub base: HashMap<String, Ty>,
-    pub file_inferred: HashMap<String, HashMap<FileId, Ty>>,
+    pub type_map: HashMap<String, Ty>,
 }
 
 impl GlobalsDatabase {
     pub fn new(name: String) -> Self {
-        Self { name, base: HashMap::new(), file_inferred: HashMap::new() }
+        Self { name, type_map: HashMap::new() }
     }
 
     pub fn add_global(&mut self, name: String, ty: Ty) {
-        self.base.insert(name.clone(), ty.clone());
-    }
-
-    pub fn set_file_globals(&mut self, file_id: FileId, contributions: HashMap<String, Ty>) {
-        for (k, v) in contributions {
-            self.file_inferred.entry(k).or_default().insert(file_id, v);
-        }
+        self.type_map.insert(name, ty);
     }
 
     pub fn get(&self, name: &str) -> Option<Ty> {
-        let inferred = self
-            .file_inferred
-            .get(name)
-            .into_iter()
-            .flatten()
-            .map(|x| x.1.clone())
-            .reduce(|acc, x| acc.union(&x));
-
-        match (self.base.get(name), inferred) {
-            (Some(a), Some(b)) => Some(a.union(&b)),
-            (a, b) => a.cloned().or(b),
-        }
-    }
-
-    pub fn drop_file(&mut self, file_id: FileId) {
-        for v in self.file_inferred.values_mut() {
-            v.remove(&file_id);
-        }
+        self.type_map.get(name).cloned()
     }
 }
 

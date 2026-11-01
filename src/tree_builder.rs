@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use itertools::Itertools;
 use tower_lsp::lsp_types::DiagnosticSeverity;
 
 use crate::{
@@ -16,7 +17,7 @@ pub fn generate_ast(text: &str) -> String {
 }
 
 pub fn parse_str(string: &str) -> (ast::Script, Vec<Diagnostic>) {
-    let tokens = Lexer::new(string).collect::<Vec<_>>();
+    let tokens = Lexer::new(string).collect_vec();
 
     let (root, diagnostics) =
         output_to_tree(process_events(parse(tokens.iter().map(|x| x.kind).collect())), tokens);

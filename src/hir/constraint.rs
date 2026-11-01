@@ -1,0 +1,89 @@
+use std::sync::Arc;
+
+use super::{ExprId, FileId, NameId, ty::Ty};
+
+pub const MAX_TV_DEPTH: usize = 4;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TyVar {
+    pub root: TvRoot,
+    pub path: Vec<TvProj>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TvRoot {
+    Local(FileId, NameId),
+    Global(Arc<str>),
+    Lambda(FileId, ExprId),
+    Temp(FileId, ExprId, u8),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TvProj {
+    Elem,
+    Field(Arc<str>),
+    Param(u8),
+    Ret,
+}
+
+impl TyVar {
+    pub fn new(root: TvRoot) -> Self {
+        Self { root, path: vec![] }
+    }
+
+    pub fn global(name: &str) -> Self {
+        Self::new(TvRoot::Global(name.to_ascii_lowercase().into()))
+    }
+
+    pub fn project(&self, proj: TvProj) -> Option<Self> {
+        if self.path.len() >= MAX_TV_DEPTH {
+            return None;
+        }
+
+        let mut path = self.path.clone();
+        path.push(proj);
+
+        Some(Self { root: self.root.clone(), path })
+    }
+
+    pub fn elem(&self) -> Option<Self> {
+        self.project(TvProj::Elem)
+    }
+
+    pub fn field(&self, name: &str) -> Option<Self> {
+        self.project(TvProj::Field(name.to_ascii_lowercase().into()))
+    }
+
+    pub fn param(&self, index: usize) -> Option<Self> {
+        self.project(TvProj::Param(u8::try_from(index).ok()?))
+    }
+
+    pub fn ret(&self) -> Option<Self> {
+        self.project(TvProj::Ret)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Constraint {
+    Lower(Ty, TyVar),
+    Sub(TyVar, TyVar),
+    Upper(TyVar, Ty),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExprTy {
+    pub ty: Ty,
+    pub tv: Option<TyVar>,
+}
+
+impl ExprTy {
+    pub fn any() -> Self {
+        Self::from(Ty::Any)
+    }
+}
+
+impl From<Ty> for ExprTy {
+    fn from(ty: Ty) -> Self {
+        Self { ty, tv: None }
+    }
+}

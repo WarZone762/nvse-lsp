@@ -1,10 +1,9 @@
 #![feature(
     const_ops,
     const_trait_impl,
-    coroutines,
     debug_closure_helpers,
+    gen_blocks,
     get_mut_unchecked,
-    iter_from_coroutine,
     iter_map_windows
 )]
 

@@ -197,7 +197,7 @@ impl ExprId {
     }
 
     pub fn type_(&self, doc: &Doc<'_>) -> Ty {
-        doc.types.get(self).cloned().unwrap_or(Ty::Any)
+        doc.types.get(self).map(|x| x.ty.clone()).unwrap_or(Ty::Any)
     }
 }
 

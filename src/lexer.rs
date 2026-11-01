@@ -253,6 +253,8 @@ enum LexerState {
 
 #[cfg(test)]
 mod test {
+    use itertools::Itertools;
+
     use super::*;
 
     fn token_from_str(kind: TokenKind, string: &str, offset: usize) -> Token {
@@ -389,7 +391,7 @@ mod test {
         fn test(string: &str) {
             let string = string.trim();
             let lexer = Lexer::new(string);
-            let mut ts = lexer.collect::<Vec<_>>();
+            let mut ts = lexer.collect_vec();
             ts.drain(..);
         }
 

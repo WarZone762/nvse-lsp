@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    mem,
     ops::{Index, IndexMut},
     sync::Arc,
 };
@@ -8,6 +9,7 @@ use la_arena::Arena;
 use tower_lsp::lsp_types::{TextDocumentItem, Url};
 mod script;
 
+use constraint::{Constraint, ExprTy};
 pub use script::*;
 use ty::{Symbol, Ty};
 
@@ -24,6 +26,7 @@ pub struct Database {
     pub globals: HashMap<String, Symbol>,
     pub globals_dbs: Arena<GlobalsDatabase>,
     pub globals_db_name_map: HashMap<String, GlobalsDatabaseId>,
+    unknown_uses: HashMap<String, usize>,
 }
 
 impl Database {
@@ -33,6 +36,7 @@ impl Database {
             globals: HashMap::new(),
             globals_dbs: Arena::new(),
             globals_db_name_map: HashMap::new(),
+            unknown_uses: HashMap::new(),
         };
 
         this.add_globals_db("Scriptrunner");
@@ -126,6 +130,8 @@ impl Database {
             script_db,
             types: HashMap::new(),
             name_types: HashMap::new(),
+            constraints: vec![],
+            unknowns: HashSet::new(),
         };
         self.files.push(file_data);
         self.index_syntax(file_id);
@@ -179,68 +185,47 @@ impl Database {
         }
     }
 
-    pub fn analyze_workspace(&mut self) -> impl Iterator<Item = (u8, usize, FileId)> + '_ {
-        std::iter::from_coroutine(
-            #[coroutine]
-            move || {
-                let file_count = self.files.len();
+    pub fn analyze_workspace(&mut self) -> impl Iterator<Item = (usize, FileId)> + '_ {
+        gen {
+            let file_count = self.files.len();
 
-                let gdb_id = self.globals_db("Scriptrunner").unwrap();
-                let mut globals_snapshot = self[gdb_id].file_inferred.clone();
-
-                for i in 0..file_count {
-                    let file_id = FileId(i);
-                    if self[file_id].meta.modified {
-                        self.analyze_file(file_id);
-                    }
-                    yield (0, file_count, file_id);
+            for i in 0..file_count {
+                let file_id = FileId(i);
+                if self[file_id].meta.modified {
+                    self.analyze_file(file_id);
                 }
 
-                for pass in 1..=2u8 {
-                    let gdb = &self[gdb_id];
-                    if gdb.file_inferred == globals_snapshot {
-                        break;
-                    }
-                    globals_snapshot = gdb.file_inferred.clone();
-
-                    for i in 0..file_count {
-                        let file_id = FileId(i);
-                        self.analyze_file(file_id);
-                        yield (pass, file_count, file_id);
-                    }
-                }
-            },
-        )
+                yield (file_count, file_id);
+            }
+        }
     }
 
     fn analyze_file(&mut self, file_id: FileId) {
-        let gdb_id = self.globals_db("Scriptrunner").unwrap();
-        self[gdb_id].drop_file(file_id);
-        self.sync_scriptrunner_symbols();
-
-        let result = infer::infer(&self.doc(file_id), gdb_id);
+        let result = infer::infer(&self.doc(file_id));
         result.apply(self, file_id);
         self[file_id].meta.modified = false;
     }
 
-    pub fn sync_scriptrunner_symbols(&mut self) {
+    pub fn set_file_unknowns(&mut self, file_id: FileId, unknowns: HashSet<String>) {
         let gdb_id = self.globals_db("Scriptrunner").unwrap();
-        let gdb = &self[gdb_id];
 
-        let current_names = gdb
-            .base
-            .keys()
-            .cloned()
-            .chain(gdb.file_inferred.keys().cloned())
-            .collect::<HashSet<_>>();
+        for name in &unknowns {
+            *self.unknown_uses.entry(name.clone()).or_default() += 1;
+            self.globals
+                .entry(name.clone())
+                .or_insert_with(|| Symbol::Global(gdb_id, name.clone()));
+        }
 
-        self.globals.retain(|_, sym| match sym {
-            Symbol::Global(id, _) => *id != gdb_id,
-            _ => true,
-        });
+        for name in mem::replace(&mut self[file_id].unknowns, unknowns) {
+            let uses = self.unknown_uses.get_mut(&name).expect("unknown name without uses");
+            *uses -= 1;
 
-        for name in current_names {
-            self.globals.entry(name.clone()).or_insert_with(|| Symbol::Global(gdb_id, name));
+            if *uses == 0 {
+                self.unknown_uses.remove(&name);
+                if matches!(self.globals.get(&name), Some(Symbol::Global(id, _)) if *id == gdb_id) {
+                    self.globals.remove(&name);
+                }
+            }
         }
     }
 
@@ -287,8 +272,10 @@ pub struct FileData {
     pub text: Box<str>,
     pub hir: Script,
     pub script_db: ScriptDatabase,
-    pub types: HashMap<ExprId, Ty>,
+    pub types: HashMap<ExprId, ExprTy>,
     pub name_types: HashMap<NameId, Ty>,
+    pub constraints: Vec<Constraint>,
+    pub unknowns: HashSet<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

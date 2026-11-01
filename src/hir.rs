@@ -6,6 +6,7 @@ use crate::{
     syntax_node::TokenKind,
 };
 
+pub mod constraint;
 pub mod infer;
 pub mod lower;
 pub mod printer;
@@ -140,12 +141,9 @@ macro_rules! hir_children {
                     };
                 }
 
-                std::iter::from_coroutine(
-                    #[coroutine]
-                    || {
-                        $($stmts)*
-                    },
-                )
+                gen {
+                    $($stmts)*
+                }
             }
         }
     };
@@ -322,16 +320,13 @@ pub struct ForRangeStmt {
 
 impl ForRangeStmt {
     pub fn children(&self) -> impl Iterator<Item = HirNode> {
-        std::iter::from_coroutine(
-            #[coroutine]
-            || {
-                for child in self.pat.children() {
-                    yield child;
-                }
-                yield HirNode::from(self.iterable);
-                yield HirNode::from(self.block);
-            },
-        )
+        gen {
+            for child in self.pat.children() {
+                yield child;
+            }
+            yield HirNode::from(self.iterable);
+            yield HirNode::from(self.block);
+        }
     }
 }
 
@@ -374,17 +369,14 @@ pub struct MatchStmt {
 
 impl MatchStmt {
     pub fn children(&self) -> impl Iterator<Item = HirNode> {
-        std::iter::from_coroutine(
-            #[coroutine]
-            || {
-                yield HirNode::from(self.expr);
-                for arm in &self.arms {
-                    for child in arm.children() {
-                        yield child;
-                    }
+        gen {
+            yield HirNode::from(self.expr);
+            for arm in &self.arms {
+                for child in arm.children() {
+                    yield child;
                 }
-            },
-        )
+            }
+        }
     }
 }
 
@@ -396,15 +388,12 @@ pub struct MatchArm {
 
 impl MatchArm {
     pub fn children(&self) -> impl Iterator<Item = HirNode> {
-        std::iter::from_coroutine(
-            #[coroutine]
-            || {
-                for child in self.pat.children() {
-                    yield child;
-                }
-                yield HirNode::from(self.block);
-            },
-        )
+        gen {
+            for child in self.pat.children() {
+                yield child;
+            }
+            yield HirNode::from(self.block);
+        }
     }
 }
 
