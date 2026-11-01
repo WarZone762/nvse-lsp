@@ -1,4 +1,6 @@
 #![feature(
+    const_ops,
+    const_trait_impl,
     coroutines,
     debug_closure_helpers,
     get_mut_unchecked,

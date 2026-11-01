@@ -566,7 +566,7 @@ hir_children! {
     child!(rhs)
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum BinOpKind {
     Plus,
     Minus,
@@ -665,7 +665,7 @@ hir_children! {
     child!(operand)
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum UnaryOpKind {
     Plus,
     Minus,
@@ -711,7 +711,7 @@ hir_children! {
     child!(operand)
 }
 
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PostfixOpKind {
     Plus2,
     Minus2,

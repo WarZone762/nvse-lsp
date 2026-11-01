@@ -4,7 +4,7 @@ use super::Lookup;
 use crate::{
     ast::AstNode,
     doc::Doc,
-    hir::{ty::Type, *},
+    hir::{ty::Ty, *},
     syntax_node::Node,
 };
 
@@ -196,8 +196,8 @@ impl ExprId {
         self.lookup(db).node()
     }
 
-    pub fn type_(&self, doc: &Doc<'_>) -> Type {
-        doc.types.get(self).cloned().unwrap_or(Type::Any)
+    pub fn type_(&self, doc: &Doc<'_>) -> Ty {
+        doc.types.get(self).cloned().unwrap_or(Ty::Any)
     }
 }
 
@@ -222,8 +222,8 @@ impl VarDeclId {
 }
 
 impl NameId {
-    pub fn type_(&self, doc: &Doc<'_>) -> Type {
-        doc.name_types.get(self).cloned().unwrap_or(Type::Any)
+    pub fn type_(&self, doc: &Doc<'_>) -> Ty {
+        doc.name_types.get(self).cloned().unwrap_or(Ty::Any)
     }
 
     pub fn node<'a>(&self, db: &'a ScriptDatabase) -> Option<&'a dyn AstNode> {

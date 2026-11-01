@@ -9,10 +9,10 @@ impl Doc<'_> {
 
         let string = match self.resolve(node)? {
             Symbol::Local(file_id, x) => {
-                x.type_(self).to_string_with_name(&x.lookup(&self.db[file_id].script_db).name, 0)
+                x.type_(self).to_string_with_name(&x.lookup(&self.db[file_id].script_db).name)
             }
             Symbol::Global(gdb_id, name) => {
-                self.db[gdb_id].get(&name).to_string_with_name(token.text(&self.text), 0)
+                self.db[gdb_id].get(&name)?.to_string_with_name(token.text(&self.text))
             }
         };
 

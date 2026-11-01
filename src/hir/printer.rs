@@ -574,7 +574,9 @@ impl Print for SymbolTable {
             p.push(": ");
             match v {
                 Symbol::Local(_, x) => x.type_(p.doc).print(p),
-                Symbol::Global(gdb_id, name) => p.doc.db[*gdb_id].get(name).print(p),
+                Symbol::Global(gdb_id, name) => {
+                    p.doc.db[*gdb_id].get(name).unwrap_or(Ty::Any).print(p)
+                }
             }
             p.push(",\n");
         }
@@ -584,8 +586,8 @@ impl Print for SymbolTable {
     }
 }
 
-impl Print for Type {
+impl Print for Ty {
     fn print(&self, p: &mut Printer<'_>) {
-        p.push(&self.to_string(p.indent));
+        p.push(&self.to_string());
     }
 }

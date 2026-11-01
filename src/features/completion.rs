@@ -8,7 +8,7 @@ use crate::{
     doc::Doc,
     hir::{
         HirNode,
-        ty::{Symbol, Type, classes},
+        ty::{Symbol, Ty},
     },
     syntax_node::TokenKind,
 };
@@ -32,23 +32,23 @@ impl Doc<'_> {
             let (ty, detail) = match sym {
                 Symbol::Local(file_id, x) => {
                     let ty = x.type_(&self.db.doc(file_id));
-                    let detail = ty.to_string_with_name(&name, 0);
+                    let detail = ty.to_string_with_name(&name);
                     (ty, detail)
                 }
                 Symbol::Global(gdb_id, name) => {
                     let gdb = &self.db[gdb_id];
-                    let ty = gdb.get(&name).clone();
-                    let detail =
-                        format!("{}\n\nFrom: {}", ty.to_string_with_name(&name, 0), gdb.name);
+                    let ty = gdb.get(&name).unwrap_or(Ty::Any);
+                    let detail = format!("{}\n\nFrom: {}", ty.to_string_with_name(&name), gdb.name);
                     (ty, detail)
                 }
             };
             items.push(CompletionItem {
-                kind: Some(match &ty {
-                    Type::Function(_) => CompletionItemKind::FUNCTION,
-                    Type::Class(c) if c.name == classes::RECORD => CompletionItemKind::STRUCT,
-                    Type::Class(c) if c.is_form() => CompletionItemKind::CONSTANT,
-                    _ => CompletionItemKind::VARIABLE,
+                kind: Some(if ty.as_func().is_some() {
+                    CompletionItemKind::FUNCTION
+                } else if ty.is_form() {
+                    CompletionItemKind::CONSTANT
+                } else {
+                    CompletionItemKind::VARIABLE
                 }),
                 detail: Some(detail),
                 label: name,

@@ -1,9 +1,11 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, fmt};
 
 use itertools::{EitherOrBoth, Itertools};
 
 use super::{FileId, NameId, VarDeclType};
-use crate::game_data::{Form, GlobalsDatabaseId};
+use crate::game_data::{FormSet, FormType, GlobalsDatabaseId};
+
+const MAX_UNION_PARTS: usize = 4;
 
 #[derive(Debug, Clone)]
 pub struct SymbolTable {
@@ -26,340 +28,487 @@ pub enum Symbol {
     Global(GlobalsDatabaseId, String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Type {
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Ty {
     Any,
-    Never,
-    Class(ClassType),
-    Function(Box<FunctionSignature>),
-    Union(Vec<Type>),
+    Set(TySet),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct ClassType {
-    pub name: &'static str,
-    pub type_args: Vec<Type>,
-    pub variances: Vec<Variance>,
-    pub fields: Vec<(String, Type)>,
-    pub superclasses: Vec<&'static str>,
-}
+impl Ty {
+    pub fn never() -> Self {
+        Self::Set(TySet::default())
+    }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Variance {
-    Covariant,
-    Contravariant,
-    Invariant,
-}
+    fn prim(prims: u8) -> Self {
+        Self::Set(TySet { prims, ..Default::default() })
+    }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct FunctionSignature {
-    pub ret: Type,
-    pub params: Vec<Type>,
-}
-
-pub mod classes {
-    pub const VOID: &str = "void";
-    pub const BOOL: &str = "bool";
-    pub const NUMBER: &str = "number";
-    pub const STRING: &str = "string";
-    pub const REF: &str = "ref";
-    pub const MAP: &str = "map";
-    pub const RECORD: &str = "record";
-    pub const FORM: &str = "Form";
-}
-
-impl Type {
     pub fn void() -> Self {
-        Self::Class(ClassType::simple(classes::VOID))
+        Self::prim(Prim::Void as u8)
     }
 
     pub fn bool_() -> Self {
-        Self::Class(ClassType::with_superclass(classes::BOOL, classes::NUMBER))
+        Self::prim(Prim::Bool as u8)
     }
 
     pub fn number() -> Self {
-        Self::Class(ClassType::simple(classes::NUMBER))
+        Self::prim(Prim::Number as u8)
     }
 
     pub fn string() -> Self {
-        Self::Class(ClassType::simple(classes::STRING))
+        Self::prim(Prim::String as u8)
     }
 
     pub fn ref_() -> Self {
-        Self::Class(ClassType::simple(classes::REF))
+        Self::forms(FormSet::ALL)
     }
 
-    pub fn form(form: Form) -> Self {
-        let name = form.class_name();
-        if name == classes::FORM {
-            Self::Class(ClassType::simple(name))
-        } else {
-            Self::Class(ClassType::with_superclass(name, classes::FORM))
+    pub fn forms(forms: FormSet) -> Self {
+        Self::Set(TySet { forms, ..Default::default() })
+    }
+
+    pub fn form(form: FormType) -> Self {
+        Self::forms(FormSet::from_arr(&[form]))
+    }
+
+    pub fn map(key: Ty, elem: Ty) -> Self {
+        Self::Set(TySet { array: Some(Box::new(ArrayTy { key, elem })), ..Default::default() })
+    }
+
+    pub fn array(elem: Ty) -> Self {
+        Self::map(Self::number(), elem)
+    }
+
+    pub fn func(sig: FunctionSignature) -> Self {
+        Self::Set(TySet {
+            forms: FormSet::from_arr(&[FormType::SCPT]),
+            func: Some(Box::new(sig)),
+            ..Default::default()
+        })
+    }
+
+    pub fn is_any(&self) -> bool {
+        matches!(self, Self::Any)
+    }
+
+    pub fn is_never(&self) -> bool {
+        matches!(self, Self::Set(x) if x.is_empty())
+    }
+
+    pub fn as_array(&self) -> Option<&ArrayTy> {
+        match self {
+            Self::Set(x) => x.array.as_deref(),
+            Self::Any => None,
         }
     }
 
-    pub fn map(key: Type, val: Type) -> Self {
-        Self::Class(ClassType {
-            name: classes::MAP,
-            type_args: vec![key, val],
-            variances: vec![Variance::Invariant, Variance::Covariant],
-            fields: vec![],
-            superclasses: vec![],
-        })
-    }
-
-    pub fn record(fields: Vec<(String, Type)>) -> Self {
-        Self::Class(ClassType {
-            name: classes::RECORD,
-            type_args: vec![],
-            variances: vec![],
-            fields,
-            superclasses: vec![],
-        })
-    }
-
-    pub fn as_map(&self) -> Option<(&Type, &Type)> {
+    pub fn as_func(&self) -> Option<&FunctionSignature> {
         match self {
-            Self::Class(c) if c.name == classes::MAP && c.type_args.len() == 2 => {
-                Some((&c.type_args[0], &c.type_args[1]))
-            }
+            Self::Set(x) => x.func.as_deref(),
+            Self::Any => None,
+        }
+    }
+
+    /// The signature of a type that is a function and nothing else.
+    fn as_only_func(&self) -> Option<&FunctionSignature> {
+        match self {
+            Self::Set(x) if x.is_only_func() => x.func.as_deref(),
             _ => None,
         }
     }
 
-    pub fn as_class(&self) -> Option<&ClassType> {
+    pub fn form_set(&self) -> FormSet {
         match self {
-            Self::Class(c) => Some(c),
-            _ => None,
+            Self::Set(x) => x.forms,
+            Self::Any => FormSet::ALL,
         }
-    }
-
-    pub fn is_class(&self, name: &str) -> bool {
-        matches!(self, Self::Class(c) if c.name == name)
-    }
-}
-
-impl ClassType {
-    pub fn simple(name: &'static str) -> Self {
-        Self { name, type_args: vec![], variances: vec![], fields: vec![], superclasses: vec![] }
-    }
-
-    pub fn with_superclass(name: &'static str, superclass: &'static str) -> Self {
-        Self {
-            name,
-            type_args: vec![],
-            variances: vec![],
-            fields: vec![],
-            superclasses: vec![superclass],
-        }
-    }
-
-    pub fn field(&self, key: &str) -> Option<&Type> {
-        self.fields.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
 
     pub fn is_form(&self) -> bool {
-        self.name == classes::FORM || self.superclasses.contains(&classes::FORM)
+        matches!(self, Self::Set(x) if !x.forms.is_empty() && x.prims == 0 && x.array.is_none())
     }
 
-    fn variance_at(&self, index: usize) -> Variance {
-        self.variances.get(index).copied().unwrap_or(Variance::Invariant)
-    }
-}
-
-impl From<VarDeclType> for Type {
-    fn from(value: VarDeclType) -> Self {
-        match value {
-            VarDeclType::Int | VarDeclType::Double | VarDeclType::Float => Type::number(),
-            VarDeclType::Ref => Type::ref_(),
-            VarDeclType::String => Type::string(),
-            VarDeclType::Array => Type::map(Type::Any, Type::Any),
-            VarDeclType::Unknown => Type::Any,
-        }
-    }
-}
-
-impl Type {
-    pub fn is_subtype(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Never, _) => true,
-            (Self::Any, _) | (_, Self::Any) => true,
-            (Self::Class(a), Self::Class(b)) => a.is_subclass_of(b),
-            (Self::Function(a), Self::Function(b)) => {
-                a.ret.is_subtype(&b.ret)
-                    && a.params.iter().zip(b.params.iter()).all(|(a, b)| b.is_subtype(a))
-            }
-            (Self::Union(a), b) => a.iter().all(|x| x.is_subtype(b)),
-            (a, Self::Union(b)) => b.iter().any(|b| a.is_subtype(b)),
-            (a, b) => a == b,
-        }
-    }
-}
-
-impl ClassType {
-    pub fn is_subclass_of(&self, other: &ClassType) -> bool {
-        if self.name == other.name {
-            if self.name == classes::RECORD {
-                return self
-                    .fields
-                    .iter()
-                    .all(|(k, v)| other.field(k).is_some_and(|ov| v.is_subtype(ov)));
-            }
-            return self.type_args.iter().zip(other.type_args.iter()).enumerate().all(
-                |(i, (a, b))| match self.variance_at(i) {
-                    Variance::Covariant => a.is_subtype(b),
-                    Variance::Contravariant => b.is_subtype(a),
-                    Variance::Invariant => a.is_subtype(b) && b.is_subtype(a),
-                },
-            );
-        }
-        if self.superclasses.contains(&other.name) {
-            return true;
-        }
-        matches!((self.name, other.name), ("ref", "number") | ("number", "ref"))
-    }
-}
-
-impl Type {
     pub fn union(&self, other: &Self) -> Self {
         match (self, other) {
-            (Self::Never, x) | (x, Self::Never) => x.clone(),
-            (_, Self::Any) | (Self::Any, _) => Self::Any,
-            (Self::Class(a), Self::Class(b)) if a.name == b.name => Self::Class(a.union_class(b)),
-            (Self::Class(a), Self::Class(b)) => {
-                if a.is_subclass_of(b) {
-                    other.clone()
-                } else if b.is_subclass_of(a) {
-                    self.clone()
-                } else {
-                    Self::Union(vec![self.clone(), other.clone()])
-                }
+            (Self::Any, _) | (_, Self::Any) => Self::Any,
+            (Self::Set(a), Self::Set(b)) => Self::Set(a.union(b)),
+        }
+    }
+
+    pub fn intersect(&self, other: &Self) -> Self {
+        match (self, other) {
+            (Self::Any, x) | (x, Self::Any) => x.clone(),
+            (Self::Set(a), Self::Set(b)) => Self::Set(a.intersect(b)),
+        }
+    }
+
+    pub fn diff(&self, other: &Self) -> Self {
+        match (self, other) {
+            (_, Self::Any) => Self::never(),
+            (Self::Any, _) => Self::Any,
+            (Self::Set(a), Self::Set(b)) => Self::Set(a.diff(b)),
+        }
+    }
+
+    pub fn overlaps(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Any, x) | (x, Self::Any) => !x.is_never(),
+            (Self::Set(a), Self::Set(b)) => a.overlaps(b),
+        }
+    }
+
+    pub fn is_subset(&self, other: &Self) -> bool {
+        self.diff(other).is_never()
+    }
+
+    pub fn to_string_with_name(&self, name: &str) -> String {
+        match self.as_only_func() {
+            Some(sig) => format!("fn {name}{}", sig.params_ret_string()),
+            None => format!("{self} {name}"),
+        }
+    }
+}
+
+impl From<VarDeclType> for Ty {
+    fn from(value: VarDeclType) -> Self {
+        match value {
+            VarDeclType::Int | VarDeclType::Double | VarDeclType::Float => Ty::number(),
+            VarDeclType::Ref => Ty::ref_(),
+            VarDeclType::String => Ty::string(),
+            VarDeclType::Array => Ty::map(Ty::Any, Ty::Any),
+            VarDeclType::Unknown => Ty::Any,
+        }
+    }
+}
+
+impl fmt::Display for Ty {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let set = match self {
+            Self::Any => return f.write_str("any"),
+            Self::Set(x) if x.is_empty() => return f.write_str("never"),
+            Self::Set(x) => x,
+        };
+
+        let mut parts = vec![];
+
+        for (flag, name) in
+            [(Prim::Bool, "bool"), (Prim::Number, "number"), (Prim::String, "string")]
+        {
+            if set.prims & (flag as u8) != 0 {
+                parts.push(name.to_string());
             }
-            (Self::Function(a), Self::Function(b)) => Self::Function(Box::new(FunctionSignature {
-                ret: a.ret.union(&b.ret),
-                params: a
-                    .params
-                    .iter()
-                    .zip_longest(b.params.iter())
-                    .map(|x| match x {
-                        EitherOrBoth::Both(a, b) => a.union(b),
-                        EitherOrBoth::Left(x) | EitherOrBoth::Right(x) => x.union(&Self::void()),
-                    })
-                    .collect(),
+        }
+
+        // In a union the signature is in parentheses, so that its return type
+        // ends where it does.
+        match &set.func {
+            Some(sig) if set.is_only_func() => parts.push(sig.to_string()),
+            Some(sig) => parts.push(format!("({sig})")),
+            None => (),
+        }
+
+        let forms = if set.func.is_some() {
+            set.forms - FormSet::from_arr(&[FormType::SCPT])
+        } else {
+            set.forms
+        };
+
+        let mut names = forms.names();
+        let others = parts.len() + usize::from(set.array.is_some());
+        if others + names.len() > MAX_UNION_PARTS && !names.is_empty() {
+            names = vec![forms.ancestor().to_string()];
+        }
+
+        parts.extend(names);
+        if let Some(array) = &set.array {
+            parts.push(array.to_string());
+        }
+
+        let string = parts.join(" | ");
+
+        match (set.prims & (Prim::Void as u8) != 0, parts.len()) {
+            (false, _) => f.write_str(&string),
+            (true, 0) => f.write_str("void"),
+            (true, 1) => write!(f, "{string}?"),
+            (true, _) => write!(f, "{string} | void"),
+        }
+    }
+}
+
+#[derive(strum::VariantArray)]
+#[repr(u8)]
+pub enum Prim {
+    Void = 1 << 0,
+    Bool = 1 << 1,
+    Number = 1 << 2,
+    String = 1 << 3,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TySet {
+    prims: u8,
+    forms: FormSet,
+    array: Option<Box<ArrayTy>>,
+    func: Option<Box<FunctionSignature>>,
+}
+
+impl TySet {
+    fn is_empty(&self) -> bool {
+        self.prims == 0 && self.forms.is_empty() && self.array.is_none()
+    }
+
+    fn has_any_script(&self) -> bool {
+        self.func.is_none() && self.forms.contains(FormType::SCPT)
+    }
+
+    /// Whether the set is a function and nothing else.
+    fn is_only_func(&self) -> bool {
+        let forms = FormSet::from_arr(&[FormType::SCPT]);
+        self.func.is_some()
+            && *self == Self { forms, func: self.func.clone(), ..Default::default() }
+    }
+
+    fn union(&self, other: &Self) -> Self {
+        let array = match (&self.array, &other.array) {
+            (Some(a), Some(b)) => {
+                Some(Box::new(ArrayTy { key: a.key.union(&b.key), elem: a.elem.union(&b.elem) }))
+            }
+            (x, None) | (None, x) => x.clone(),
+        };
+
+        let func = match (&self.func, &other.func) {
+            _ if self.has_any_script() || other.has_any_script() => None,
+            (Some(a), Some(b)) => Some(Box::new(a.union(b))),
+            (x, None) | (None, x) => x.clone(),
+        };
+
+        Self { prims: self.prims | other.prims, forms: self.forms | other.forms, array, func }
+    }
+
+    fn intersect(&self, other: &Self) -> Self {
+        let forms = self.forms & other.forms;
+        let array = match (&self.array, &other.array) {
+            (Some(a), Some(b)) => Some(Box::new(ArrayTy {
+                key: a.key.intersect(&b.key),
+                elem: a.elem.intersect(&b.elem),
             })),
-            (a @ Self::Union(_), Self::Union(b)) => b.iter().fold(a.clone(), |acc, x| acc.union(x)),
-            (Self::Union(a), b) | (b, Self::Union(a)) => {
-                let mut arr = a.clone();
-                if !arr.iter().any(|x| b.is_subtype(x)) {
-                    arr.push(b.clone());
-                }
-                Self::Union(arr)
-            }
-            (a, b) if a == b => a.clone(),
-            (a, b) => Self::Union(vec![a.clone(), b.clone()]),
+            _ => None,
+        };
+
+        let func = match (&self.func, &other.func) {
+            _ if !forms.contains(FormType::SCPT) => None,
+            (Some(a), Some(b)) => Some(Box::new(a.intersect(b))),
+            (x, None) | (None, x) => x.clone(),
+        };
+
+        Self { prims: self.prims & other.prims, forms, array, func }
+    }
+
+    fn diff(&self, other: &Self) -> Self {
+        let mut removed = other.forms;
+
+        if let Some(other_func) = &other.func
+            && self.func.as_ref().is_none_or(|x| x != other_func)
+        {
+            removed -= FormSet::from_arr(&[FormType::SCPT]);
+        }
+
+        let forms = self.forms - removed;
+        let array = match (&self.array, &other.array) {
+            (Some(a), Some(b)) if a.key.is_subset(&b.key) && a.elem.is_subset(&b.elem) => None,
+            (x, _) => x.clone(),
+        };
+
+        Self {
+            prims: self.prims & !other.prims,
+            forms,
+            array,
+            func: self.func.clone().filter(|_| forms.contains(FormType::SCPT)),
+        }
+    }
+
+    fn overlaps(&self, other: &Self) -> bool {
+        self.prims & other.prims != 0
+            || !(self.forms & other.forms).is_empty()
+            || (self.array.is_some() && other.array.is_some())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ArrayTy {
+    pub key: Ty,
+    pub elem: Ty,
+}
+
+impl fmt::Display for ArrayTy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.key.is_any() && self.elem.is_any() {
+            f.write_str("array")
+        } else if self.key.is_any() || self.key == Ty::number() {
+            write!(f, "array<{}>", self.elem)
+        } else {
+            write!(f, "map<{}, {}>", self.key, self.elem)
         }
     }
 }
 
-impl ClassType {
-    pub fn union_class(&self, other: &ClassType) -> ClassType {
-        let type_args =
-            self.type_args.iter().zip(other.type_args.iter()).map(|(a, b)| a.union(b)).collect();
-        let mut fields = self.fields.clone();
-        for (k, v) in &other.fields {
-            if let Some(field) = fields.iter_mut().find(|(fk, _)| fk == k) {
-                field.1 = field.1.union(v);
-            } else {
-                fields.push((k.clone(), v.clone()));
-            }
-        }
-        ClassType {
-            name: self.name,
-            type_args,
-            variances: self.variances.clone(),
-            fields,
-            superclasses: self.superclasses.clone(),
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FunctionSignature {
+    pub ret: Ty,
+    pub params: Vec<Ty>,
+}
+
+impl FunctionSignature {
+    fn merge(&self, other: &Self, ret: Ty, f: impl Fn(&Ty, &Ty) -> Ty) -> Self {
+        let params = self
+            .params
+            .iter()
+            .zip_longest(other.params.iter())
+            .map(|x| match x {
+                EitherOrBoth::Both(a, b) => f(a, b),
+                EitherOrBoth::Left(x) | EitherOrBoth::Right(x) => x.clone(),
+            })
+            .collect();
+
+        Self { ret, params }
+    }
+
+    fn union(&self, other: &Self) -> Self {
+        self.merge(other, self.ret.union(&other.ret), Ty::union)
+    }
+
+    fn intersect(&self, other: &Self) -> Self {
+        self.merge(other, self.ret.intersect(&other.ret), Ty::intersect)
+    }
+
+    fn params_ret_string(&self) -> String {
+        let params = self.params.iter().map(Ty::to_string).join(", ");
+        if self.ret == Ty::void() {
+            format!("({params})")
+        } else {
+            format!("({params}) -> {}", self.ret)
         }
     }
 }
 
-impl Type {
-    pub fn to_string(&self, indent: usize) -> String {
-        match self {
-            Self::Any => "any".into(),
-            Self::Never => "never".into(),
-            Self::Class(c) => c.display(indent),
-            Self::Function(x) => {
-                if x.ret == Self::void() {
-                    format!("fn({})", x.params.iter().map(|x| x.to_string(indent)).join(", "))
-                } else {
-                    format!(
-                        "fn({}) -> {}",
-                        x.params.iter().map(|x| x.to_string(indent)).join(", "),
-                        x.ret.to_string(indent)
-                    )
-                }
-            }
-            Self::Union(x) => {
-                if x.len() == 2
-                    && x.contains(&Type::void())
-                    && let Some(other) = x.iter().find(|x| *x != &Type::void())
-                {
-                    format!("{}?", other.to_string(indent))
-                } else {
-                    x.iter().map(|x| x.to_string(indent)).join(" | ")
-                }
-            }
-        }
-    }
-
-    pub fn to_string_with_name(&self, name: &str, indent: usize) -> String {
-        match self {
-            Self::Function(x) => {
-                if x.ret == Self::void() {
-                    format!(
-                        "fn {name}({})",
-                        x.params.iter().map(|x| x.to_string(indent)).join(", ")
-                    )
-                } else {
-                    format!(
-                        "fn {name}({}) -> {}",
-                        x.params.iter().map(|x| x.to_string(indent)).join(", "),
-                        x.ret.to_string(indent)
-                    )
-                }
-            }
-            x => format!("{} {name}", x.to_string(indent)),
-        }
+impl fmt::Display for FunctionSignature {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "fn{}", self.params_ret_string())
     }
 }
 
-impl ClassType {
-    pub fn display(&self, indent: usize) -> String {
-        match self.name {
-            classes::MAP => {
-                let key =
-                    self.type_args.first().map(|t| t.to_string(indent)).unwrap_or("any".into());
-                let val =
-                    self.type_args.get(1).map(|t| t.to_string(indent)).unwrap_or("any".into());
-                if key == "number" { format!("array<{val}>") } else { format!("map<{key}, {val}>") }
-            }
-            classes::RECORD => {
-                if self.fields.is_empty() {
-                    "{}".into()
-                } else {
-                    let indent_str = format!("\n{}", "    ".repeat(indent + 1));
-                    format!(
-                        "{{{indent_str}{}\n{}}}",
-                        self.fields
-                            .iter()
-                            .map(|(k, v)| format!("{k}: {}", v.to_string(indent + 1)))
-                            .join(&indent_str),
-                        "    ".repeat(indent),
-                    )
-                }
-            }
-            name => name.to_string(),
-        }
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::game_data::form_sets;
+
+    fn actor() -> Ty {
+        Ty::forms(form_sets::ACTOR)
+    }
+
+    #[test]
+    fn ref_is_the_set_of_all_forms() {
+        assert!(actor().is_subset(&Ty::ref_()));
+        assert!(Ty::form(FormType::WEAP).is_subset(&Ty::ref_()));
+        assert!(!Ty::ref_().is_subset(&actor()));
+    }
+
+    #[test]
+    fn lambdas_are_forms() {
+        let lambda = Ty::func(FunctionSignature { ret: Ty::number(), params: vec![] });
+        assert!(lambda.is_subset(&Ty::ref_()));
+        assert!(lambda.overlaps(&Ty::ref_()));
+        assert_eq!(lambda.union(&Ty::ref_()), Ty::ref_());
+        assert_eq!(lambda.intersect(&Ty::ref_()), lambda);
+    }
+
+    #[test]
+    fn actor_covers_characters_and_creatures() {
+        assert!(Ty::form(FormType::ACHR).is_subset(&actor()));
+        assert!(Ty::form(FormType::ACRE).is_subset(&actor()));
+        assert!(!actor().overlaps(&Ty::forms(form_sets::ACTOR_BASE)));
+    }
+
+    #[test]
+    fn set_algebra() {
+        let ty = Ty::number().union(&Ty::string());
+        assert_eq!(ty.intersect(&Ty::string()), Ty::string());
+        assert_eq!(ty.diff(&Ty::string()), Ty::number());
+        assert!(ty.overlaps(&Ty::number()));
+        assert!(!ty.overlaps(&Ty::ref_()));
+        assert!(Ty::number().intersect(&Ty::string()).is_never());
+    }
+
+    #[test]
+    fn subtracting_forms_in_place_only_removes_them() {
+        let mut forms = FormSet::from_arr(&[FormType::WEAP]);
+        forms -= FormSet::from_arr(&[FormType::ARMO]);
+        assert_eq!(forms, FormSet::from_arr(&[FormType::WEAP]));
+
+        let mut forms = form_sets::ACTOR;
+        forms -= FormSet::from_arr(&[FormType::ACHR, FormType::WEAP]);
+        assert_eq!(forms, FormSet::from_arr(&[FormType::ACRE]));
+    }
+
+    #[test]
+    fn any_is_not_never() {
+        assert!(Ty::Any.overlaps(&Ty::number()));
+        assert!(!Ty::Any.overlaps(&Ty::never()));
+        assert_eq!(Ty::Any.union(&Ty::number()), Ty::Any);
+        assert_eq!(Ty::Any.intersect(&Ty::number()), Ty::number());
+        assert_eq!(Ty::Any.diff(&Ty::number()), Ty::Any);
+        assert!(Ty::number().diff(&Ty::Any).is_never());
+    }
+
+    #[test]
+    fn large_unions_only_collapse_their_forms() {
+        let not_actor = Ty::ref_().diff(&actor());
+        assert_eq!(Ty::number().union(&not_actor).to_string(), "number | ref");
+        let ty = [FormType::WEAP, FormType::ARMO, FormType::AMMO, FormType::MISC]
+            .iter()
+            .fold(Ty::number().union(&Ty::string()), |acc, x| acc.union(&Ty::form(*x)));
+        assert_eq!(ty.to_string(), "number | string | InventoryItem");
+    }
+
+    #[test]
+    fn numbers_and_bools_are_disjoint_from_refs() {
+        assert!(!Ty::number().overlaps(&Ty::ref_()));
+        assert!(!Ty::bool_().overlaps(&Ty::number()));
+    }
+
+    #[test]
+    fn arrays_share_the_empty_array() {
+        assert!(Ty::array(Ty::string()).overlaps(&Ty::array(Ty::number())));
+        assert!(!Ty::array(Ty::string()).overlaps(&Ty::string()));
+    }
+
+    #[test]
+    fn display() {
+        assert_eq!(Ty::ref_().to_string(), "ref");
+        assert_eq!(actor().to_string(), "Actor");
+        assert_eq!(Ty::array(Ty::string()).to_string(), "array<string>");
+        assert_eq!(Ty::map(Ty::string(), Ty::number()).to_string(), "map<string, number>");
+        assert_eq!(Ty::number().union(&Ty::void()).to_string(), "number?");
+        assert_eq!(Ty::ref_().diff(&actor()).to_string(), "ref");
+    }
+
+    #[test]
+    fn functions_in_unions_keep_the_other_members() {
+        let lambda = Ty::func(FunctionSignature { ret: Ty::number(), params: vec![] });
+        assert_eq!(lambda.to_string_with_name("f"), "fn f() -> number");
+
+        let ty = lambda.union(&Ty::string());
+        assert_eq!(ty.to_string(), "string | (fn() -> number)");
+        assert_eq!(ty.to_string_with_name("f"), "string | (fn() -> number) f");
+        assert_eq!(lambda.union(&Ty::void()).to_string(), "(fn() -> number)?");
+        assert_eq!(lambda.union(&Ty::form(FormType::WEAP)).to_string(), "(fn() -> number) | WEAP");
+    }
+
+    #[test]
+    fn large_form_unions_collapse_to_their_ancestor() {
+        let ty = [FormType::WEAP, FormType::ARMO, FormType::AMMO, FormType::MISC, FormType::KEYM]
+            .iter()
+            .fold(Ty::never(), |acc, x| acc.union(&Ty::form(*x)));
+        assert_eq!(ty.to_string(), "InventoryItem");
     }
 }

@@ -9,7 +9,7 @@ use tower_lsp::lsp_types::{TextDocumentItem, Url};
 mod script;
 
 pub use script::*;
-use ty::{Symbol, Type};
+use ty::{Symbol, Ty};
 
 use crate::{
     doc::{Doc, DocMeta},
@@ -49,7 +49,7 @@ impl Database {
                 let db = self.add_globals_db($name);
                 for f in forms {
                     let edid = f.edid.clone();
-                    self[db].add_global(edid.clone(), Type::form(f.into()));
+                    self[db].add_global(edid.clone(), Ty::form(f.type_));
                     self.globals.insert(edid.clone(), Symbol::Global(db, edid));
                 }
             };
@@ -287,8 +287,8 @@ pub struct FileData {
     pub text: Box<str>,
     pub hir: Script,
     pub script_db: ScriptDatabase,
-    pub types: HashMap<ExprId, Type>,
-    pub name_types: HashMap<NameId, Type>,
+    pub types: HashMap<ExprId, Ty>,
+    pub name_types: HashMap<NameId, Ty>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

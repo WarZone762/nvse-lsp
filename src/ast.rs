@@ -40,7 +40,7 @@ impl AsSyntax for &Token {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone)]
 pub struct AstChildren<'a, N> {
     inner: std::slice::Iter<'a, NodeOrToken>,
     _phantom: PhantomData<N>,

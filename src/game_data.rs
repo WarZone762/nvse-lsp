@@ -1,18 +1,22 @@
-use std::{collections::HashMap, fmt::Display};
+use std::{
+    collections::HashMap,
+    ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, Sub, SubAssign},
+};
 
 use la_arena::Idx;
 use serde::{Deserialize, Serialize};
+use strum::VariantArray;
 
 use crate::{
     db::FileId,
-    hir::ty::{FunctionSignature, Type},
+    hir::ty::{FunctionSignature, Ty},
 };
 
 #[derive(Debug)]
 pub struct GlobalsDatabase {
     pub name: String,
-    pub base: HashMap<String, Type>,
-    pub file_inferred: HashMap<String, HashMap<FileId, Type>>,
+    pub base: HashMap<String, Ty>,
+    pub file_inferred: HashMap<String, HashMap<FileId, Ty>>,
 }
 
 impl GlobalsDatabase {
@@ -20,23 +24,28 @@ impl GlobalsDatabase {
         Self { name, base: HashMap::new(), file_inferred: HashMap::new() }
     }
 
-    pub fn add_global(&mut self, name: String, ty: Type) {
+    pub fn add_global(&mut self, name: String, ty: Ty) {
         self.base.insert(name.clone(), ty.clone());
     }
 
-    pub fn set_file_globals(&mut self, file_id: FileId, contributions: HashMap<String, Type>) {
+    pub fn set_file_globals(&mut self, file_id: FileId, contributions: HashMap<String, Ty>) {
         for (k, v) in contributions {
             self.file_inferred.entry(k).or_default().insert(file_id, v);
         }
     }
 
-    pub fn get(&self, name: &str) -> Type {
-        let base = self.base.get(name).unwrap_or(&Type::Never);
-        if let Some(file_layer) = self.file_inferred.get(name) {
-            base.union(&file_layer.iter().map(|x| x.1).fold(Type::Never, |acc, x| acc.union(x)))
-                .clone()
-        } else {
-            base.clone()
+    pub fn get(&self, name: &str) -> Option<Ty> {
+        let inferred = self
+            .file_inferred
+            .get(name)
+            .into_iter()
+            .flatten()
+            .map(|x| x.1.clone())
+            .reduce(|acc, x| acc.union(&x));
+
+        match (self.base.get(name), inferred) {
+            (Some(a), Some(b)) => Some(a.union(&b)),
+            (a, b) => a.cloned().or(b),
         }
     }
 
@@ -49,48 +58,6 @@ impl GlobalsDatabase {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct GlobalsDatabaseId(pub Idx<GlobalsDatabase>);
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Form {
-    Quest { script: Option<String> },
-    Any,
-    Other(FormType),
-}
-
-impl Form {
-    pub fn class_name(&self) -> &'static str {
-        match self {
-            Form::Quest { .. } => "Quest",
-            Form::Any => "Form",
-            Form::Other(ft) => ft.class_name(),
-        }
-    }
-}
-
-impl Display for Form {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Form::Quest { script, .. } => {
-                if let Some(script) = script {
-                    write!(f, "Quest({script})")
-                } else {
-                    write!(f, "Quest")
-                }
-            }
-            Form::Any => write!(f, "Any Form"),
-            Form::Other(x) => write!(f, "{x:?}"),
-        }
-    }
-}
-
-impl From<FormData> for Form {
-    fn from(value: FormData) -> Self {
-        match value.type_ {
-            FormType::QUST => Self::Quest { script: value.script },
-            _ => Self::Other(value.type_),
-        }
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -105,12 +72,12 @@ pub struct FnData {
     pub desc: Option<String>,
 }
 
-impl From<FnData> for Type {
+impl From<FnData> for Ty {
     fn from(value: FnData) -> Self {
-        Type::Function(Box::new(FunctionSignature {
-            ret: Type::from(value.ret_type),
-            params: value.params.into_iter().map(Type::from).collect(),
-        }))
+        Ty::func(FunctionSignature {
+            ret: Ty::from(value.ret_type),
+            params: value.params.into_iter().map(Ty::from).collect(),
+        })
     }
 }
 
@@ -121,10 +88,10 @@ pub struct FnParamData {
     optional: bool,
 }
 
-impl From<FnParamData> for Type {
+impl From<FnParamData> for Ty {
     fn from(value: FnParamData) -> Self {
-        let ty = Type::from(value.r#type);
-        if value.optional { Type::Union(vec![ty, Type::void()]) } else { ty }
+        let ty = Ty::from(value.r#type);
+        if value.optional { ty.union(&Ty::void()) } else { ty }
     }
 }
 
@@ -217,31 +184,33 @@ pub enum TypeName {
     WorldSpace,
 }
 
-impl From<TypeName> for Type {
+impl From<TypeName> for Ty {
     fn from(value: TypeName) -> Self {
+        use self::FormType as FT;
+
         match value {
-            TypeName::Ambiguous | TypeName::AnyType => Type::Any,
-            TypeName::Array => Type::map(Type::Any, Type::Any),
-            TypeName::ArrayIndex
-            | TypeName::Double
+            TypeName::Ambiguous | TypeName::AnyType => Ty::Any,
+            TypeName::Array => Ty::map(Ty::Any, Ty::Any),
+            TypeName::ArrayIndex | TypeName::StringOrNumber => Ty::number().union(&Ty::string()),
+            TypeName::Double
             | TypeName::Float
             | TypeName::Integer
             | TypeName::Number
-            | TypeName::QuestStage => Type::number(),
-            TypeName::Bool | TypeName::OneOrZero => Type::bool_(),
-            TypeName::MapMarker
-            | TypeName::Object
-            | TypeName::ObjectID
-            | TypeName::ObjectRef
-            | TypeName::Owner => Type::ref_(),
-            TypeName::String | TypeName::StringVar => Type::string(),
-            TypeName::StringOrNumber => Type::Union(vec![Type::string(), Type::number()]),
+            | TypeName::QuestStage => Ty::number(),
+            TypeName::Bool | TypeName::OneOrZero => Ty::bool_(),
+            TypeName::MapMarker | TypeName::ObjectRef => Ty::forms(form_sets::REFERENCE),
+            TypeName::Object => Ty::forms(form_sets::BASE_OBJECT),
+            TypeName::ObjectID => {
+                Ty::forms(form_sets::BASE_OBJECT | FormSet::from_arr(&[FT::FLST]))
+            }
+            TypeName::Owner => Ty::forms(FormSet::from_arr(&[FT::FACT, FT::NPC_])),
+            TypeName::String | TypeName::StringVar => Ty::string(),
             TypeName::ScriptVar
             | TypeName::Unk2E
             | TypeName::Unknown
             | TypeName::Variable
-            | TypeName::VariableName => Type::Any,
-            TypeName::Slice | TypeName::Pair => Type::Any,
+            | TypeName::VariableName => Ty::Any,
+            TypeName::Slice | TypeName::Pair => Ty::Any,
             TypeName::ActorValue
             | TypeName::Alignment
             | TypeName::AnimationGroup
@@ -250,72 +219,53 @@ impl From<TypeName> for Type {
             | TypeName::CriticalStage
             | TypeName::EquipType
             | TypeName::FormType
+            | TypeName::MagicEffect
             | TypeName::MiscStat
-            | TypeName::Sex => Type::Any,
+            | TypeName::Sex => Ty::Any,
 
-            TypeName::AIPackage => Type::form(Form::Other(self::FormType::PACK)),
-            TypeName::Actor => Type::form(Form::Other(self::FormType::ACHR)),
-            TypeName::ActorBase => Type::form(Form::Other(self::FormType::ACHR)),
-            TypeName::AnyForm => Type::form(Form::Any),
-            TypeName::CaravanDeck => Type::form(Form::Other(self::FormType::CDCK)),
-            TypeName::Casino => Type::form(Form::Other(self::FormType::CSNO)),
-            TypeName::Cell => Type::form(Form::Other(self::FormType::CELL)),
-            TypeName::Challenge => Type::form(Form::Other(self::FormType::CHAL)),
-            TypeName::Class => Type::form(Form::Other(self::FormType::CLAS)),
-            TypeName::CombatStyle => Type::form(Form::Other(self::FormType::CSTY)),
-            TypeName::Container => Type::form(Form::Other(self::FormType::CONT)),
-            TypeName::EffectShader => Type::form(Form::Other(self::FormType::EFSH)),
-            TypeName::EncounterZone => Type::form(Form::Other(self::FormType::ECZN)),
-            TypeName::Faction => Type::form(Form::Other(self::FormType::FACT)),
-            TypeName::Form => Type::form(Form::Any),
-            TypeName::FormList => Type::form(Form::Other(self::FormType::FLST)),
-            TypeName::Furniture => Type::form(Form::Other(self::FormType::FURN)),
-            TypeName::Global => Type::form(Form::Other(self::FormType::GLOB)),
-            TypeName::IdleForm => Type::form(Form::Other(self::FormType::IDLE)),
-            TypeName::ImageSpace => Type::form(Form::Other(self::FormType::IMGS)),
-            TypeName::ImageSpaceModifier => Type::form(Form::Other(self::FormType::IMAD)),
-            TypeName::InvObjectOrFormList => Type::Union(vec![
-                Type::form(Form::Other(self::FormType::ALCH)),
-                Type::form(Form::Other(self::FormType::AMMO)),
-                Type::form(Form::Other(self::FormType::ARMO)),
-                Type::form(Form::Other(self::FormType::BOOK)),
-                Type::form(Form::Other(self::FormType::CCRD)),
-                Type::form(Form::Other(self::FormType::CHIP)),
-                Type::form(Form::Other(self::FormType::CMNY)),
-                Type::form(Form::Other(self::FormType::FLST)),
-                Type::form(Form::Other(self::FormType::IMOD)),
-                Type::form(Form::Other(self::FormType::KEYM)),
-                Type::form(Form::Other(self::FormType::MISC)),
-                Type::form(Form::Other(self::FormType::WEAP)),
-            ]),
-            TypeName::LeveledChar => Type::form(Form::Other(self::FormType::LVLN)),
-            TypeName::LeveledCreature => Type::form(Form::Other(self::FormType::LVLC)),
-            TypeName::LeveledItem => Type::form(Form::Other(self::FormType::LVLI)),
-            TypeName::LeveledOrBaseChar => Type::Union(vec![
-                Type::form(Form::Other(self::FormType::ACHR)),
-                Type::form(Form::Other(self::FormType::LVLN)),
-            ]),
-            TypeName::LeveledOrBaseCreature => Type::Union(vec![
-                Type::form(Form::Other(self::FormType::ACRE)),
-                Type::form(Form::Other(self::FormType::LVLC)),
-            ]),
-            TypeName::MagicEffect => Type::form(Form::Other(self::FormType::MGEF)),
-            TypeName::MagicItem => Type::form(Form::Other(self::FormType::ENCH)),
-            TypeName::Message => Type::form(Form::Other(self::FormType::MESG)),
-            TypeName::NPC => Type::form(Form::Other(self::FormType::NPC_)),
-            TypeName::NonFormList => Type::form(Form::Any),
-            TypeName::Note => Type::form(Form::Other(self::FormType::NOTE)),
-            TypeName::Perk => Type::form(Form::Other(self::FormType::PERK)),
-            TypeName::Quest => Type::form(Form::Quest { script: None }),
-            TypeName::Race => Type::form(Form::Other(self::FormType::RACE)),
-            TypeName::Region => Type::form(Form::Other(self::FormType::REGN)),
-            TypeName::Reputation => Type::form(Form::Other(self::FormType::REPU)),
-            TypeName::Sound => Type::form(Form::Other(self::FormType::SOUN)),
-            TypeName::SoundFile => Type::form(Form::Other(self::FormType::MUSC)),
-            TypeName::SpellItem => Type::form(Form::Other(self::FormType::SPEL)),
-            TypeName::Topic => Type::form(Form::Other(self::FormType::DIAL)),
-            TypeName::WeatherID => Type::form(Form::Other(self::FormType::WTHR)),
-            TypeName::WorldSpace => Type::form(Form::Other(self::FormType::WRLD)),
+            TypeName::AIPackage => Ty::form(FT::PACK),
+            TypeName::Actor => Ty::forms(form_sets::ACTOR),
+            TypeName::ActorBase => Ty::forms(form_sets::ACTOR_BASE),
+            TypeName::AnyForm | TypeName::Form | TypeName::NonFormList => Ty::ref_(),
+            TypeName::CaravanDeck => Ty::form(FT::CDCK),
+            TypeName::Casino => Ty::form(FT::CSNO),
+            TypeName::Cell => Ty::form(FT::CELL),
+            TypeName::Challenge => Ty::form(FT::CHAL),
+            TypeName::Class => Ty::form(FT::CLAS),
+            TypeName::CombatStyle => Ty::form(FT::CSTY),
+            TypeName::Container => Ty::forms(form_sets::REFERENCE | FormSet::from_arr(&[FT::CONT])),
+            TypeName::EffectShader => Ty::form(FT::EFSH),
+            TypeName::EncounterZone => Ty::form(FT::ECZN),
+            TypeName::Faction => Ty::form(FT::FACT),
+            TypeName::FormList => Ty::form(FT::FLST),
+            TypeName::Furniture => Ty::forms(FormSet::from_arr(&[FT::FURN, FT::FLST])),
+            TypeName::Global => Ty::form(FT::GLOB),
+            TypeName::IdleForm => Ty::form(FT::IDLE),
+            TypeName::ImageSpace => Ty::form(FT::IMGS),
+            TypeName::ImageSpaceModifier => Ty::form(FT::IMAD),
+            TypeName::InvObjectOrFormList => {
+                Ty::forms(form_sets::INVENTORY_ITEM | FormSet::from_arr(&[FT::FLST]))
+            }
+            TypeName::LeveledChar => Ty::form(FT::LVLN),
+            TypeName::LeveledCreature => Ty::form(FT::LVLC),
+            TypeName::LeveledItem => Ty::form(FT::LVLI),
+            TypeName::LeveledOrBaseChar => Ty::forms(FormSet::from_arr(&[FT::NPC_, FT::LVLN])),
+            TypeName::LeveledOrBaseCreature => Ty::forms(FormSet::from_arr(&[FT::CREA, FT::LVLC])),
+            TypeName::MagicItem => Ty::forms(form_sets::MAGIC_ITEM),
+            TypeName::Message => Ty::form(FT::MESG),
+            TypeName::NPC => Ty::form(FT::NPC_),
+            TypeName::Note => Ty::form(FT::NOTE),
+            TypeName::Perk => Ty::form(FT::PERK),
+            TypeName::Quest => Ty::form(FT::QUST),
+            TypeName::Race => Ty::form(FT::RACE),
+            TypeName::Region => Ty::form(FT::REGN),
+            TypeName::Reputation => Ty::form(FT::REPU),
+            TypeName::Sound => Ty::form(FT::SOUN),
+            TypeName::SoundFile => Ty::form(FT::MUSC),
+            TypeName::SpellItem => Ty::forms(FormSet::from_arr(&[FT::SPEL, FT::BOOK])),
+            TypeName::Topic => Ty::form(FT::DIAL),
+            TypeName::WeatherID => Ty::form(FT::WTHR),
+            TypeName::WorldSpace => Ty::form(FT::WRLD),
         }
     }
 }
@@ -328,28 +278,306 @@ pub struct FormData {
     pub script: Option<String>,
 }
 
-macro_rules! form_type_enum {
-    ($($variant:ident),* $(,)?) => {
-        #[allow(clippy::upper_case_acronyms, dead_code)]
-        #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-        pub enum FormType { $($variant),* }
+#[allow(clippy::upper_case_acronyms, dead_code)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+    strum::VariantArray,
+    strum::IntoStaticStr,
+)]
+pub enum FormType {
+    ACHR,
+    ACRE,
+    ACTI,
+    ADDN,
+    ALCH,
+    ALOC,
+    AMEF,
+    AMMO,
+    ANIO,
+    ARMA,
+    ARMO,
+    ASPC,
+    AVIF,
+    BOOK,
+    BPTD,
+    CAMS,
+    CCRD,
+    CDCK,
+    CELL,
+    CHAL,
+    CHIP,
+    CLAS,
+    CLMT,
+    CMNY,
+    CONT,
+    CPTH,
+    CREA,
+    CSNO,
+    CSTY,
+    DEBR,
+    DEHY,
+    DIAL,
+    DOBJ,
+    DOOR,
+    ECZN,
+    EFSH,
+    ENCH,
+    EXPL,
+    EYES,
+    FACT,
+    FLST,
+    FURN,
+    GLOB,
+    GMST,
+    GRAS,
+    HAIR,
+    HDPT,
+    HUNG,
+    IDLE,
+    IDLM,
+    IMAD,
+    IMGS,
+    IMOD,
+    INFO,
+    INGR,
+    IPCT,
+    IPDS,
+    KEYM,
+    LGTM,
+    LIGH,
+    LSCR,
+    LSCT,
+    LTEX,
+    LVLC,
+    LVLI,
+    LVLN,
+    MESG,
+    MGEF,
+    MICN,
+    MISC,
+    MSET,
+    MSTT,
+    MUSC,
+    NAVM,
+    NOTE,
+    NPC_,
+    PACK,
+    PBEA,
+    PCBE,
+    PERK,
+    PFLA,
+    PGRE,
+    PLYR,
+    PMIS,
+    PROJ,
+    PWAT,
+    QUST,
+    RACE,
+    RADS,
+    RCCT,
+    RCPE,
+    REFR,
+    REGN,
+    REPU,
+    RGDL,
+    SCOL,
+    SCPT,
+    SLPD,
+    SOUN,
+    SPEL,
+    STAT,
+    TACT,
+    TERM,
+    TREE,
+    TXST,
+    VTYP,
+    WATR,
+    WEAP,
+    WRLD,
+    WTHR,
+}
 
-        impl FormType {
-            pub fn class_name(&self) -> &'static str {
-                match self {
-                    $(FormType::$variant => stringify!($variant),)*
-                }
-            }
-        }
+impl FormType {
+    pub fn class_name(&self) -> &'static str {
+        self.into()
     }
 }
 
-form_type_enum!(
-    ACHR, ACRE, ACTI, ADDN, ALCH, ALOC, AMEF, AMMO, ANIO, ARMA, ARMO, ASPC, AVIF, BOOK, BPTD, CAMS,
-    CCRD, CDCK, CELL, CHAL, CHIP, CLAS, CLMT, CMNY, CONT, CPTH, CREA, CSNO, CSTY, DEBR, DEHY, DIAL,
-    DOBJ, DOOR, ECZN, EFSH, ENCH, EXPL, EYES, FACT, FLST, FURN, GLOB, GMST, GRAS, HAIR, HDPT, HUNG,
-    IDLE, IDLM, IMAD, IMGS, IMOD, INGR, IPCT, IPDS, KEYM, LGTM, LIGH, LSCR, LSCT, LTEX, LVLC, LVLI,
-    LVLN, MESG, MGEF, MICN, MISC, MSET, MSTT, MUSC, NAVM, NOTE, NPC_, PACK, PERK, PGRE, PLYR, PROJ,
-    PWAT, QUST, RACE, RADS, RCCT, RCPE, REFR, REGN, REPU, RGDL, SCOL, SCPT, SLPD, SOUN, SPEL, STAT,
-    TACT, TERM, TREE, TXST, VTYP, WATR, WEAP, WRLD, WTHR,
-);
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FormSet(u128);
+
+impl FormSet {
+    pub const ALL: Self = Self(u128::MAX >> (u128::BITS as usize - FormType::VARIANTS.len()));
+
+    pub const fn from_arr(types: &[FormType]) -> Self {
+        let mut bits = 0;
+        let mut i = 0;
+
+        while i < types.len() {
+            bits |= 1 << types[i] as u32;
+            i += 1;
+        }
+
+        Self(bits)
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn contains(self, form: FormType) -> bool {
+        self.0 & (1 << form as u32) != 0
+    }
+
+    pub fn is_subset(self, other: Self) -> bool {
+        (self - other).is_empty()
+    }
+
+    /// Display names, using the fewest named classes that cover the set.
+    pub fn names(self) -> Vec<String> {
+        let mut names = vec![];
+        let mut rest = self;
+
+        for (name, set) in FORM_CLASSES {
+            if !rest.is_empty() && set.is_subset(rest) {
+                names.push(name.to_string());
+                rest -= *set;
+            }
+        }
+
+        names.extend(
+            FormType::VARIANTS
+                .iter()
+                .filter(|x| rest.contains(**x))
+                .map(|x| x.class_name().to_string()),
+        );
+
+        names
+    }
+
+    /// The smallest named class containing the whole set.
+    pub fn ancestor(self) -> &'static str {
+        FORM_CLASSES.iter().rev().find(|x| self.is_subset(x.1)).map_or("ref", |x| x.0)
+    }
+}
+
+const impl BitOr for FormSet {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self {
+        Self(self.0 | rhs.0)
+    }
+}
+
+const impl BitOrAssign for FormSet {
+    fn bitor_assign(&mut self, rhs: Self) {
+        self.0 |= rhs.0
+    }
+}
+
+const impl BitAnd for FormSet {
+    type Output = Self;
+
+    fn bitand(self, rhs: Self) -> Self {
+        Self(self.0 & rhs.0)
+    }
+}
+
+const impl BitAndAssign for FormSet {
+    fn bitand_assign(&mut self, rhs: Self) {
+        self.0 &= rhs.0
+    }
+}
+
+const impl Sub for FormSet {
+    type Output = Self;
+
+    fn sub(self, rhs: Self) -> Self {
+        Self(self.0 & !rhs.0)
+    }
+}
+
+const impl SubAssign for FormSet {
+    fn sub_assign(&mut self, rhs: Self) {
+        self.0 &= !rhs.0;
+    }
+}
+
+pub mod form_sets {
+    use super::{FormSet, FormType as FT};
+
+    pub const ACTOR: FormSet = FormSet::from_arr(&[FT::ACHR, FT::ACRE]);
+
+    pub const PROJECTILE_REF: FormSet =
+        FormSet::from_arr(&[FT::PGRE, FT::PMIS, FT::PBEA, FT::PFLA, FT::PCBE]);
+
+    pub const REFERENCE: FormSet = FormSet::from_arr(&[FT::REFR]) | ACTOR | PROJECTILE_REF;
+
+    pub const ACTOR_BASE: FormSet = FormSet::from_arr(&[FT::NPC_, FT::CREA]);
+
+    pub const LEVELED_ACTOR: FormSet = FormSet::from_arr(&[FT::LVLN, FT::LVLC]);
+
+    pub const MAGIC_ITEM: FormSet = FormSet::from_arr(&[FT::SPEL, FT::ENCH, FT::ALCH, FT::INGR]);
+
+    pub const INVENTORY_ITEM: FormSet = FormSet::from_arr(&[
+        FT::ALCH,
+        FT::AMMO,
+        FT::ARMA,
+        FT::ARMO,
+        FT::BOOK,
+        FT::CCRD,
+        FT::CHIP,
+        FT::CMNY,
+        FT::IMOD,
+        FT::INGR,
+        FT::KEYM,
+        FT::LIGH,
+        FT::LVLI,
+        FT::MISC,
+        FT::NOTE,
+        FT::WEAP,
+    ]);
+
+    pub const BASE_OBJECT: FormSet = INVENTORY_ITEM
+        | ACTOR_BASE
+        | LEVELED_ACTOR
+        | FormSet::from_arr(&[
+            FT::ACTI,
+            FT::ADDN,
+            FT::CONT,
+            FT::DOOR,
+            FT::EXPL,
+            FT::FURN,
+            FT::GRAS,
+            FT::IDLM,
+            FT::MSTT,
+            FT::PROJ,
+            FT::PWAT,
+            FT::SCOL,
+            FT::STAT,
+            FT::TACT,
+            FT::TERM,
+            FT::TREE,
+        ]);
+}
+
+const FORM_CLASSES: &[(&str, FormSet)] = &[
+    ("ref", FormSet::ALL),
+    ("BaseObject", form_sets::BASE_OBJECT),
+    ("InventoryItem", form_sets::INVENTORY_ITEM),
+    ("Reference", form_sets::REFERENCE),
+    ("ProjectileRef", form_sets::PROJECTILE_REF),
+    ("MagicItem", form_sets::MAGIC_ITEM),
+    ("Actor", form_sets::ACTOR),
+    ("ActorBase", form_sets::ACTOR_BASE),
+    ("LeveledActor", form_sets::LEVELED_ACTOR),
+];
