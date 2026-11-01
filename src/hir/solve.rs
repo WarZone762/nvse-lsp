@@ -1,0 +1,503 @@
+use std::collections::{HashMap, HashSet};
+
+use super::{
+    constraint::{Constraint, TvProj, TyVar},
+    ty::{FunctionSignature, Ty},
+};
+use crate::game_data::FormType;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedTy {
+    pub ty: Ty,
+    pub inferred: bool,
+    pub conflict: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct Solution {
+    ids: HashMap<TyVar, usize>,
+    nodes: Vec<SolvedTy>,
+}
+
+#[derive(Debug, Default)]
+struct SolvedTy {
+    bound: Option<Ty>,
+    conflict: bool,
+    children: Vec<(TvProj, usize)>,
+}
+
+pub fn solve<'a>(constraints: impl Iterator<Item = &'a Constraint>) -> Solution {
+    let mut graph = Graph::default();
+    for constraint in constraints {
+        graph.add(constraint);
+    }
+
+    graph.solve()
+}
+
+#[derive(Default)]
+struct Graph {
+    ids: HashMap<TyVar, usize>,
+    tvs: Vec<TyVar>,
+    children: Vec<Vec<(TvProj, usize)>>,
+    succs: Vec<Vec<usize>>,
+    preds: Vec<Vec<usize>>,
+    edges: HashSet<(usize, usize)>,
+    new_edges: Vec<(usize, usize)>,
+    new_children: Vec<(usize, TvProj)>,
+    lowers: Vec<(usize, Ty)>,
+    uppers: HashMap<(usize, Ty), u32>,
+}
+
+impl Graph {
+    fn add(&mut self, constraint: &Constraint) {
+        match constraint {
+            Constraint::Lower(ty, tv) => {
+                let id = self.intern(tv);
+                self.add_lower(id, ty);
+            }
+            Constraint::Sub(from, to) => {
+                let (from, to) = (self.intern(from), self.intern(to));
+                self.add_edge(from, to);
+            }
+            Constraint::Upper(tv, ty) => {
+                let id = self.intern(tv);
+                self.add_upper(id, ty);
+            }
+        }
+    }
+
+    fn intern(&mut self, tv: &TyVar) -> usize {
+        if let Some(id) = self.ids.get(tv) {
+            return *id;
+        }
+
+        let id = self.tvs.len();
+        self.ids.insert(tv.clone(), id);
+        self.tvs.push(tv.clone());
+        self.children.push(vec![]);
+        self.succs.push(vec![]);
+        self.preds.push(vec![]);
+
+        if let Some(proj) = tv.path.last() {
+            let parent = TyVar { root: tv.root.clone(), path: tv.path[..tv.path.len() - 1].into() };
+            let parent = self.intern(&parent);
+            self.children[parent].push((proj.clone(), id));
+            self.new_children.push((parent, proj.clone()));
+        }
+
+        id
+    }
+
+    fn child(&mut self, id: usize, proj: TvProj) -> Option<usize> {
+        let tv = self.tvs[id].project(proj)?;
+        Some(self.intern(&tv))
+    }
+
+    fn add_edge(&mut self, from: usize, to: usize) {
+        if from != to && self.edges.insert((from, to)) {
+            self.succs[from].push(to);
+            self.preds[to].push(from);
+            self.new_edges.push((from, to));
+        }
+    }
+
+    fn add_lower(&mut self, id: usize, ty: &Ty) {
+        self.lowers.push((id, ty.clone()));
+
+        if let Some(array) = ty.as_array()
+            && !array.elem.is_any()
+            && let Some(elem) = self.child(id, TvProj::Elem)
+        {
+            self.add_lower(elem, &array.elem);
+        }
+
+        if let Some(sig) = ty.as_func() {
+            self.add_sig(id, sig, Self::add_lower);
+        }
+    }
+
+    fn add_upper(&mut self, id: usize, ty: &Ty) {
+        *self.uppers.entry((id, ty.clone())).or_default() += 1;
+
+        if let Some(array) = ty.as_array()
+            && !array.elem.is_any()
+            && let Some(elem) = self.child(id, TvProj::Elem)
+        {
+            self.add_upper(elem, &array.elem);
+        }
+    }
+
+    fn add_sig(&mut self, id: usize, sig: &FunctionSignature, add: fn(&mut Self, usize, &Ty)) {
+        if !sig.ret.is_any()
+            && let Some(ret) = self.child(id, TvProj::Ret)
+        {
+            add(self, ret, &sig.ret);
+        }
+
+        for (i, param) in sig.params.iter().enumerate() {
+            if !param.is_any()
+                && let Ok(i) = u8::try_from(i)
+                && let Some(param_tv) = self.child(id, TvProj::Param(i))
+            {
+                add(self, param_tv, param);
+            }
+        }
+    }
+
+    fn link(&mut self, from: usize, to: usize, proj: TvProj) {
+        let (Some(a), Some(b)) = (self.child(from, proj.clone()), self.child(to, proj.clone()))
+        else {
+            return;
+        };
+
+        match proj {
+            TvProj::Elem | TvProj::Field(_) => {
+                self.add_edge(a, b);
+                self.add_edge(b, a);
+            }
+            TvProj::Ret => self.add_edge(a, b),
+            TvProj::Param(_) => self.add_edge(b, a),
+        }
+    }
+
+    fn link_all(&mut self) {
+        loop {
+            if let Some((from, to)) = self.new_edges.pop() {
+                let projs = self.children[from]
+                    .iter()
+                    .chain(&self.children[to])
+                    .map(|x| x.0.clone())
+                    .collect::<Vec<_>>();
+                for proj in projs {
+                    self.link(from, to, proj);
+                }
+            } else if let Some((parent, proj)) = self.new_children.pop() {
+                for to in self.succs[parent].clone() {
+                    self.link(parent, to, proj.clone());
+                }
+                for from in self.preds[parent].clone() {
+                    self.link(from, parent, proj.clone());
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn solve(mut self) -> Solution {
+        self.link_all();
+
+        let mut lower = vec![HashSet::<Ty>::new(); self.tvs.len()];
+        let mut work = std::mem::take(&mut self.lowers);
+
+        while let Some((id, ty)) = work.pop() {
+            if lower[id].contains(&ty) {
+                continue;
+            }
+            lower[id].insert(ty.clone());
+            work.extend(self.succs[id].iter().map(|x| (*x, ty.clone())));
+        }
+
+        let mut upper = vec![HashMap::<Ty, u32>::new(); self.tvs.len()];
+
+        for ((id, ty), count) in std::mem::take(&mut self.uppers) {
+            let mut seen = HashSet::from([id]);
+            let mut work = vec![id];
+            while let Some(id) = work.pop() {
+                *upper[id].entry(ty.clone()).or_default() += count;
+                work.extend(self.preds[id].iter().copied().filter(|x| seen.insert(*x)));
+            }
+        }
+
+        let nodes = self
+            .children
+            .into_iter()
+            .zip(lower.iter().zip(&upper))
+            .map(|(children, (lower, upper))| {
+                let (bound, conflict) = bound(lower, upper);
+                SolvedTy { bound, conflict, children }
+            })
+            .collect();
+
+        Solution { ids: self.ids, nodes }
+    }
+}
+
+fn bound(lower: &HashSet<Ty>, upper: &HashMap<Ty, u32>) -> (Option<Ty>, bool) {
+    let mut lowers = lower.iter().collect::<Vec<_>>();
+    lowers.sort();
+    let lower = lowers.into_iter().cloned().reduce(|acc, x| acc.union(&x));
+
+    let mut uppers = upper.iter().collect::<Vec<_>>();
+    uppers.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+    let upper = uppers.into_iter().fold(Ty::Any, |acc, (ty, _)| {
+        let next = acc.intersect(ty);
+        if next.is_never() { acc } else { next }
+    });
+
+    match lower {
+        Some(lower) => {
+            let both = lower.intersect(&upper);
+            if both.is_never() { (Some(lower), true) } else { (Some(both), false) }
+        }
+        None if upper.is_any() => (None, false),
+        None => (Some(upper), false),
+    }
+}
+
+impl Solution {
+    pub fn resolve(&self, flow_ty: &Ty, tv: Option<&TyVar>) -> ResolvedTy {
+        match tv.and_then(|x| self.ids.get(x)) {
+            Some(id) => self.resolve_node(flow_ty, *id),
+            None => ResolvedTy { ty: flow_ty.clone(), inferred: false, conflict: false },
+        }
+    }
+
+    fn resolve_node(&self, flow_ty: &Ty, id: usize) -> ResolvedTy {
+        let node = &self.nodes[id];
+        let (mut ty, conflict) = match &node.bound {
+            Some(bound) => {
+                let both = flow_ty.intersect(bound);
+                if both.is_never() { (flow_ty.clone(), true) } else { (both, node.conflict) }
+            }
+            None => (flow_ty.clone(), false),
+        };
+
+        if let Some(child) = node.child(&TvProj::Elem) {
+            let elem_flow_ty = ty.as_array().map(|x| x.elem.clone()).unwrap_or(Ty::Any);
+            let elem = self.resolve_node(&elem_flow_ty, child).ty;
+
+            if !elem.is_any() {
+                let key = ty.as_array().map(|x| x.key.clone()).unwrap_or(Ty::Any);
+                if ty.as_array().is_some() {
+                    ty = ty.diff(&Ty::map(Ty::Any, Ty::Any)).union(&Ty::map(key, elem));
+                } else if ty.is_any() {
+                    ty = Ty::map(key, elem);
+                }
+            }
+        }
+
+        // Every type variable connected to a function has type variables for
+        // a signature, so they only count where something proves a function:
+        // one that flows in, or a call. A script form alone doesn't.
+        if ty.as_func().is_some() {
+            let sig = self.resolve_sig(&ty, node);
+            ty = ty.diff(&Ty::form(FormType::SCPT)).union(&Ty::func(sig));
+        }
+
+        ResolvedTy { inferred: ty != *flow_ty, conflict, ty }
+    }
+
+    fn resolve_sig(&self, ty: &Ty, node: &SolvedTy) -> FunctionSignature {
+        let declared = ty.as_func();
+        let mut params = declared.map(|x| x.params.clone()).unwrap_or_default();
+        // A signature says `any` of a return that nothing is known about.
+        let mut ret = declared.map(|x| x.ret.clone()).filter(|x| !x.is_any());
+
+        for (proj, child) in &node.children {
+            match proj {
+                TvProj::Ret => {
+                    let flow_ty = ret.clone().unwrap_or(Ty::Any);
+                    ret = Some(self.resolve_node(&flow_ty, *child).ty);
+                }
+                TvProj::Param(i) => {
+                    let i = *i as usize;
+                    if params.len() <= i {
+                        params.resize(i + 1, Ty::Any);
+                    }
+                    params[i] = self.resolve_node(&params[i], *child).ty;
+                }
+                _ => (),
+            }
+        }
+
+        FunctionSignature { ret: ret.unwrap_or(Ty::void()), params }
+    }
+
+    pub fn fields(&self, tv: Option<&TyVar>) -> Vec<(String, ResolvedTy)> {
+        let Some(node) = tv.and_then(|x| self.ids.get(x)).map(|x| &self.nodes[*x]) else {
+            return vec![];
+        };
+        let mut fields = node
+            .children
+            .iter()
+            .filter_map(|(proj, child)| match proj {
+                TvProj::Field(name) => {
+                    Some((name.to_string(), self.resolve_node(&Ty::Any, *child)))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        fields.sort_by(|a, b| a.0.cmp(&b.0));
+        fields
+    }
+}
+
+impl SolvedTy {
+    fn child(&self, proj: &TvProj) -> Option<usize> {
+        self.children.iter().find(|x| x.0 == *proj).map(|x| x.1)
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::{
+        game_data::form_sets,
+        hir::constraint::{MAX_TV_DEPTH, TvRoot},
+    };
+
+    fn tv(name: &str) -> TyVar {
+        TyVar::new(TvRoot::Global(name.into()))
+    }
+
+    fn resolve(constraints: &[Constraint], tv: &TyVar) -> ResolvedTy {
+        solve(constraints.iter()).resolve(&Ty::Any, Some(tv))
+    }
+
+    fn lower_bound(ty: Ty, to: &TyVar) -> Constraint {
+        Constraint::Lower(ty, to.clone())
+    }
+
+    fn subtype(from: &TyVar, to: &TyVar) -> Constraint {
+        Constraint::Sub(from.clone(), to.clone())
+    }
+
+    fn upper_bound(on: &TyVar, ty: Ty) -> Constraint {
+        Constraint::Upper(on.clone(), ty)
+    }
+
+    #[test]
+    fn lower_bounds_travel_forward_and_upper_bounds_backward() {
+        let (a, b, c) = (tv("a"), tv("b"), tv("c"));
+        let constraints = [
+            lower_bound(Ty::number(), &a),
+            subtype(&a, &b),
+            subtype(&b, &c),
+            upper_bound(&c, Ty::number().union(&Ty::string())),
+            lower_bound(Ty::string(), &c),
+        ];
+        assert_eq!(resolve(&constraints, &c).ty, Ty::number().union(&Ty::string()));
+        // The string lower bound on `c` stays out of `a`.
+        assert_eq!(resolve(&constraints, &a).ty, Ty::number());
+
+        let constraints = [subtype(&a, &b), upper_bound(&b, Ty::string())];
+        assert_eq!(resolve(&constraints, &a).ty, Ty::string());
+    }
+
+    #[test]
+    fn upper_bound_prefers_frequent_bounds_and_skips_emptying_ones() {
+        let a = tv("a");
+        let constraints = [
+            upper_bound(&a, Ty::string()),
+            upper_bound(&a, Ty::number()),
+            upper_bound(&a, Ty::number()),
+        ];
+        assert_eq!(resolve(&constraints, &a).ty, Ty::number());
+    }
+
+    #[test]
+    fn upper_bound_tie_break_does_not_depend_on_constraint_order() {
+        let a = tv("a");
+        let mut constraints = vec![upper_bound(&a, Ty::string()), upper_bound(&a, Ty::number())];
+        let first = resolve(&constraints, &a);
+        constraints.reverse();
+        assert_eq!(resolve(&constraints, &a), first);
+    }
+
+    #[test]
+    fn conflicts_keep_the_lower_bound() {
+        let a = tv("a");
+        let constraints = [lower_bound(Ty::number(), &a), upper_bound(&a, Ty::string())];
+        let resolved = resolve(&constraints, &a);
+        assert_eq!(resolved.ty, Ty::number());
+        assert!(resolved.conflict);
+    }
+
+    #[test]
+    fn inference_never_contradicts_the_flow_type() {
+        let a = tv("a");
+        let constraints = [lower_bound(Ty::number(), &a)];
+        let solution = solve(constraints.iter());
+        let resolved = solution.resolve(&Ty::string(), Some(&a));
+        assert_eq!(resolved.ty, Ty::string());
+        assert!(resolved.conflict);
+    }
+
+    #[test]
+    fn aliased_arrays_share_elements_both_ways() {
+        let (a, b) = (tv("a"), tv("b"));
+        let constraints = [
+            subtype(&a, &b),
+            lower_bound(Ty::string(), &b.elem().unwrap()),
+            lower_bound(Ty::number(), &a.elem().unwrap()),
+        ];
+        let expected = Ty::array(Ty::number().union(&Ty::string()));
+        let elem = |ty: ResolvedTy| ty.ty.as_array().unwrap().elem.clone();
+        assert_eq!(elem(resolve(&constraints, &a)), expected.as_array().unwrap().elem);
+        assert_eq!(elem(resolve(&constraints, &b)), expected.as_array().unwrap().elem);
+    }
+
+    #[test]
+    fn self_containing_arrays_terminate() {
+        let a = tv("a");
+        let constraints =
+            [subtype(&a, &a.elem().unwrap()), lower_bound(Ty::number(), &a.elem().unwrap())];
+        solve(constraints.iter());
+        assert!(a.elem().unwrap().path.len() <= MAX_TV_DEPTH);
+    }
+
+    #[test]
+    fn function_values_connect_calls_to_bodies() {
+        let (f, g) = (tv("f"), tv("g"));
+        let function = Ty::func(FunctionSignature { ret: Ty::Any, params: vec![] });
+        let constraints = [
+            lower_bound(function, &f),
+            subtype(&f, &g),
+            lower_bound(Ty::number(), &f.ret().unwrap()),
+            lower_bound(Ty::string(), &g.param(0).unwrap()),
+        ];
+        let sig = resolve(&constraints, &f).ty;
+        let sig = sig.as_func().unwrap();
+        assert_eq!(sig.ret, Ty::number());
+        assert_eq!(sig.params, [Ty::string()]);
+    }
+
+    #[test]
+    fn signatures_need_a_function_to_belong_to() {
+        let (f, g) = (tv("f"), tv("g"));
+        let constraints = [subtype(&f, &g), lower_bound(Ty::number(), &g.ret().unwrap())];
+        let solution = solve(constraints.iter());
+        // `f` got a type variable for what it returns from `g`.
+        assert_eq!(solution.resolve(&Ty::ref_(), Some(&f)).ty, Ty::ref_());
+        assert_eq!(solution.resolve(&Ty::Any, Some(&f)).ty, Ty::Any);
+
+        // Nor does being a script form make it a function.
+        let script = Ty::form(FormType::SCPT);
+        assert_eq!(solution.resolve(&script, Some(&f)).ty, script);
+
+        let function = Ty::func(FunctionSignature { ret: Ty::Any, params: vec![] });
+        let called = [upper_bound(&g, function)];
+        let solution = solve(constraints.iter().chain(&called));
+        assert!(solution.resolve(&Ty::Any, Some(&f)).ty.as_func().is_some());
+        assert!(solution.resolve(&script, Some(&f)).ty.as_func().is_some());
+    }
+
+    #[test]
+    fn array_lower_bounds_fill_their_elements() {
+        let (a, b) = (tv("a"), tv("b"));
+        let constraints = [subtype(&a, &b), lower_bound(Ty::array(Ty::string()), &a)];
+        assert_eq!(resolve(&constraints, &b).ty, Ty::array(Ty::string()));
+    }
+
+    #[test]
+    fn inference_narrows_a_declared_form() {
+        let a = tv("a");
+        let constraints =
+            [upper_bound(&a, Ty::ref_()), lower_bound(Ty::forms(form_sets::ACTOR), &a)];
+        let resolved = solve(constraints.iter()).resolve(&Ty::ref_(), Some(&a));
+        assert_eq!(resolved.ty, Ty::forms(form_sets::ACTOR));
+        assert!(resolved.inferred);
+    }
+}

@@ -1,20 +1,32 @@
 use tower_lsp::lsp_types::*;
 
-use crate::{ast::AstNode, db::Lookup, doc::Doc, hir::ty::Symbol};
+use crate::{
+    ast::AstNode,
+    db::Lookup,
+    doc::Doc,
+    hir::{
+        Expr, HirNode,
+        constraint::{ExprTy, TvRoot, TyVar},
+        solve::ResolvedTy,
+    },
+};
 
 impl Doc<'_> {
     pub fn hover(&self, pos: Position) -> Option<Hover> {
         let token = self.hir.node.syntax().token_at_offset(self.offset_at(pos))?;
-        let node = self.syntax_to_hir(token.parent()?)?;
+        let (name, expr_ty) = self.hover_target(self.syntax_to_hir(token.parent()?)?)?;
 
-        let string = match self.resolve(node)? {
-            Symbol::Local(file_id, x) => {
-                x.type_(self).to_string_with_name(&x.lookup(&self.db[file_id].script_db).name)
-            }
-            Symbol::Global(gdb_id, name) => {
-                self.db[gdb_id].get(&name)?.to_string_with_name(token.text(&self.text))
-            }
-        };
+        let resolved = self.db.solution.resolve(&expr_ty.ty, expr_ty.tv.as_ref());
+        let mut string = resolved.ty.to_string_with_name(&name);
+
+        string.push_str(label(&resolved));
+        for (field, resolved) in self.db.solution.fields(expr_ty.tv.as_ref()) {
+            string.push_str(&format!(
+                "\n.{}{}",
+                resolved.ty.to_string_with_name(&field),
+                label(&resolved)
+            ));
+        }
 
         Some(Hover {
             contents: HoverContents::Scalar(MarkedString::String(string)),
@@ -23,5 +35,197 @@ impl Doc<'_> {
                 self.pos_at(token.offset + token.len),
             )),
         })
+    }
+
+    fn hover_target(&self, node: HirNode) -> Option<(String, ExprTy)> {
+        match node {
+            HirNode::Expr(x) => {
+                let Expr::NameRef(name) = x.lookup(&self.script_db) else { return None };
+                Some((name.name.clone(), self.types.get(&x)?.clone()))
+            }
+            HirNode::Name(x) => {
+                let name = x.lookup(&self.script_db).name.clone();
+
+                let tv = if self.hir.name == Some(x) {
+                    TyVar::global(&name)
+                } else {
+                    TyVar::new(TvRoot::Local(self.file_id, x))
+                };
+
+                Some((name, ExprTy { ty: x.type_(self), tv: Some(tv) }))
+            }
+            _ => None,
+        }
+    }
+}
+
+fn label(resolved: &ResolvedTy) -> &'static str {
+    match (resolved.inferred, resolved.conflict) {
+        (_, true) => " (inferred, conflicting uses)",
+        (true, false) => " (inferred)",
+        (false, false) => "",
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use tower_lsp::lsp_types::{HoverContents, MarkedString, Position, TextDocumentItem, Url};
+
+    use crate::db::{Database, FileId};
+
+    const MARKER: char = '§';
+
+    fn add_doc(db: &mut Database, name: usize, text: &str) -> FileId {
+        db.add_doc(TextDocumentItem {
+            uri: Url::parse(&format!("file://f{name}")).unwrap(),
+            language_id: "NVSEScript".into(),
+            version: 0,
+            text: text.into(),
+        })
+    }
+
+    fn hover_files(files: &[&str]) -> String {
+        let mut db = Database::new();
+        hover_db(&mut db, files)
+    }
+
+    pub fn hover_db(db: &mut Database, files: &[&str]) -> String {
+        let main = add_doc(db, 0, &files[0].replace(MARKER, ""));
+        for (i, file) in files.iter().enumerate().skip(1) {
+            add_doc(db, i, file);
+        }
+        for _ in db.analyze_workspace() {}
+
+        let before = &files[0][..files[0].find(MARKER).expect("no marker")];
+        let line = before.matches('\n').count() as u32;
+        let character = before.rsplit('\n').next().unwrap().chars().count() as u32;
+        let hover = db.doc(main).hover(Position { line, character }).expect("no hover");
+        match hover.contents {
+            HoverContents::Scalar(MarkedString::String(x)) => x,
+            x => panic!("unexpected hover {x:?}"),
+        }
+    }
+
+    fn hover(text: &str) -> String {
+        hover_files(&[text])
+    }
+
+    #[test]
+    fn undeclared_global() {
+        assert_eq!(hover("name a; fn () { §foo = 1; foo = 2; }"), "number foo (inferred)");
+    }
+
+    #[test]
+    fn declared_variable_narrows_by_use() {
+        assert_eq!(hover("name a; fn () { §x = 1; int y = x; }"), "number x (inferred)");
+    }
+
+    #[test]
+    fn unknown_function_signature() {
+        assert_eq!(
+            hover("name a; fn () { int x = §Foo(\"s\", 1); }"),
+            "fn Foo(string, number) -> number (inferred)"
+        );
+    }
+
+    #[test]
+    fn array_elements() {
+        assert_eq!(
+            hover("name a; fn () { §b = Foo(); b[0] = \"\"; }"),
+            "array<string> b (inferred)"
+        );
+    }
+
+    #[test]
+    fn aliased_array_elements() {
+        assert_eq!(
+            hover("name a; fn () { array b; array §c = b; b[0] = \"\"; }"),
+            "array<string> c (inferred)"
+        );
+    }
+
+    #[test]
+    fn lambda_params_and_returns() {
+        assert_eq!(
+            hover("name a; fn () { ref §f = fn (ref x) -> 1; }"),
+            "fn f(ref) -> number (inferred)"
+        );
+    }
+
+    #[test]
+    fn functions_need_proof() {
+        // `a` only goes where a lambda also goes.
+        assert_eq!(hover("name s; fn () { ref §a; ref b; b = a; b = fn () -> 1; }"), "ref a");
+        assert_eq!(
+            hover("name s; fn () { ref a; ref §b; b = a; b = fn () -> 1; }"),
+            "fn b() -> number (inferred)"
+        );
+        assert_eq!(hover("name s; fn () { §a; b = a; b(1); }"), "fn a(number) (inferred)");
+    }
+
+    #[test]
+    fn scripts_without_a_function_are_not_functions() {
+        let user = "name b; fn () { ref s = §a; }";
+        assert_eq!(hover_files(&[user, "name a; GameMode { }"]), "SCPT a");
+    }
+
+    #[test]
+    fn functions_are_one_of_the_values_a_variable_holds() {
+        assert_eq!(
+            hover("name s; fn () { §foo = fn () -> 1; foo = \"s\"; }"),
+            "string | (fn() -> number) foo (inferred)"
+        );
+    }
+
+    #[test]
+    fn conflicting_inference() {
+        assert_eq!(
+            hover("name a; fn () { §b = 1; string s = b; }"),
+            "number b (inferred, conflicting uses)"
+        );
+    }
+
+    #[test]
+    fn fields() {
+        assert_eq!(
+            hover("name a; fn () { §q.count = 1; }"),
+            "ref q (inferred)\n.number count (inferred)"
+        );
+    }
+
+    #[test]
+    fn inference_crosses_files_in_any_order() {
+        let main = "name a; fn () { §foo; }";
+        let writer = "name b; fn () { foo = 1; }";
+        let reader = "name c; fn () { string s = foo; }";
+        assert_eq!(hover_files(&[main, writer, reader]), hover_files(&[main, reader, writer]));
+        assert_eq!(hover_files(&[main, writer]), "number foo (inferred)");
+    }
+
+    #[test]
+    fn user_functions_across_files() {
+        assert_eq!(
+            hover_files(&["name a; fn () { §b(1); }", "name b; fn (int x) { return x; }"]),
+            "fn b(number) -> number (inferred)"
+        );
+    }
+
+    #[test]
+    fn editing_a_file_replaces_its_inference() {
+        let mut db = Database::new();
+        let main = "name a; fn () { §foo; }";
+        assert_eq!(
+            hover_db(&mut db, &[main, "name b; fn () { foo = 1; }"]),
+            "number foo (inferred)"
+        );
+        assert_eq!(
+            hover_db(&mut db, &[main, "name b; fn () { foo = \"\"; }"]),
+            "string foo (inferred)"
+        );
+    }
+
+    #[test]
+    fn same_named_unknowns_share_bounds_case_insensitively() {
+        assert_eq!(hover("name a; fn () { §Foo; foo = 1; }"), "number Foo (inferred)");
     }
 }

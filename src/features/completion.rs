@@ -8,6 +8,7 @@ use crate::{
     doc::Doc,
     hir::{
         HirNode,
+        constraint::TyVar,
         ty::{Symbol, Ty},
     },
     syntax_node::TokenKind,
@@ -37,7 +38,9 @@ impl Doc<'_> {
                 }
                 Symbol::Global(gdb_id, name) => {
                     let gdb = &self.db[gdb_id];
-                    let ty = gdb.get(&name).unwrap_or(Ty::Any);
+                    let ty = gdb.get(&name).unwrap_or_else(|| {
+                        self.db.solution.resolve(&Ty::Any, Some(&TyVar::global(&name))).ty
+                    });
                     let detail = format!("{}\n\nFrom: {}", ty.to_string_with_name(&name), gdb.name);
                     (ty, detail)
                 }

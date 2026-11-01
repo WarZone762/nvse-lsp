@@ -10,6 +10,7 @@ pub mod constraint;
 pub mod infer;
 pub mod lower;
 pub mod printer;
+pub mod solve;
 pub mod ty;
 
 use db::*;

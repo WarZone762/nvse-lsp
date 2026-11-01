@@ -11,6 +11,7 @@ mod script;
 
 use constraint::{Constraint, ExprTy};
 pub use script::*;
+use solve::Solution;
 use ty::{Symbol, Ty};
 
 use crate::{
@@ -27,6 +28,7 @@ pub struct Database {
     pub globals_dbs: Arena<GlobalsDatabase>,
     pub globals_db_name_map: HashMap<String, GlobalsDatabaseId>,
     unknown_uses: HashMap<String, usize>,
+    pub solution: Solution,
 }
 
 impl Database {
@@ -37,6 +39,7 @@ impl Database {
             globals_dbs: Arena::new(),
             globals_db_name_map: HashMap::new(),
             unknown_uses: HashMap::new(),
+            solution: Solution::default(),
         };
 
         this.add_globals_db("Scriptrunner");
@@ -188,14 +191,24 @@ impl Database {
     pub fn analyze_workspace(&mut self) -> impl Iterator<Item = (usize, FileId)> + '_ {
         gen {
             let file_count = self.files.len();
+            let mut changed = false;
 
             for i in 0..file_count {
                 let file_id = FileId(i);
                 if self[file_id].meta.modified {
                     self.analyze_file(file_id);
+                    changed = true;
                 }
 
                 yield (file_count, file_id);
+            }
+
+            if changed {
+                self.solution = solve::solve(self.files.iter().flat_map(|x| &x.constraints));
+
+                for file in &mut self.files {
+                    file.meta.modified = false;
+                }
             }
         }
     }
@@ -203,7 +216,6 @@ impl Database {
     fn analyze_file(&mut self, file_id: FileId) {
         let result = infer::infer(&self.doc(file_id));
         result.apply(self, file_id);
-        self[file_id].meta.modified = false;
     }
 
     pub fn set_file_unknowns(&mut self, file_id: FileId, unknowns: HashSet<String>) {
@@ -285,4 +297,32 @@ pub trait Lookup {
     type DB;
     type Output;
     fn lookup<'a>(&self, db: &'a Self::DB) -> &'a Self::Output;
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::hir::constraint::TyVar;
+
+    fn add_doc(db: &mut Database, name: &str, text: &str) -> FileId {
+        db.add_doc(TextDocumentItem {
+            uri: Url::parse(&format!("file://{name}")).unwrap(),
+            language_id: "NVSEScript".into(),
+            version: 0,
+            text: text.into(),
+        })
+    }
+
+    #[test]
+    fn an_analysis_dropped_early_is_finished_by_the_next() {
+        let mut db = Database::new();
+        add_doc(&mut db, "a", "name a; fn () { foo = 1; }");
+
+        // Stops after the file, before the constraints are solved.
+        db.analyze_workspace().next();
+        for _ in db.analyze_workspace() {}
+
+        let foo = TyVar::global("foo");
+        assert_eq!(db.solution.resolve(&Ty::Any, Some(&foo)).ty, Ty::number());
+    }
 }

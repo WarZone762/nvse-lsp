@@ -547,6 +547,9 @@ impl<'a> InferCtx<'a> {
             _ => (NameBinding::Unknown, self.expr(node.lhs)),
         };
 
+        // A call is what proves that a value is a function.
+        self.upper_bound(&callee, any_function());
+
         let sig = callee.ty.as_func().cloned();
         let params = sig.as_ref().map(|x| x.params.as_slice()).unwrap_or_default();
         let declared = matches!(binding, NameBinding::Declared(_));
