@@ -632,7 +632,9 @@ impl BinOpKind {
 #[derive(Debug, Clone)]
 pub struct TernaryExpr {
     pub cond: ExprId,
-    pub true_expr: ExprId,
+    /// `None` for `cond ?: other`, which evaluates to the condition when it's
+    /// true.
+    pub true_expr: Option<ExprId>,
     pub false_expr: ExprId,
     pub node: ast::TernaryExpr,
 }
@@ -640,7 +642,7 @@ pub struct TernaryExpr {
 hir_children! {
     TernaryExpr,
     child!(cond)
-    child!(true_expr)
+    child_opt!(true_expr)
     child!(false_expr)
 }
 

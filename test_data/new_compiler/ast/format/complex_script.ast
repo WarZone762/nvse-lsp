@@ -817,31 +817,31 @@ SCRIPT@0..2130
                     WHITESPACE@1621..1622 " "
                     EQ@1622..1623 "="
                     WHITESPACE@1623..1624 " "
-                    BIN_EXPR@1624..1654
-                        NAME_REF@1624..1630
-                            IDENT@1624..1630 "gCount"
-                        WHITESPACE@1630..1631 " "
-                        GT@1631..1632 ">"
-                        WHITESPACE@1632..1633 " "
-                        TERNARY_EXPR@1633..1654
+                    TERNARY_EXPR@1624..1654
+                        BIN_EXPR@1624..1634
+                            NAME_REF@1624..1630
+                                IDENT@1624..1630 "gCount"
+                            WHITESPACE@1630..1631 " "
+                            GT@1631..1632 ">"
+                            WHITESPACE@1632..1633 " "
                             LITERAL@1633..1634
                                 NUMBER@1633..1634 "0"
-                            WHITESPACE@1634..1635 " "
-                            QUESTION_MARK@1635..1636 "?"
-                            WHITESPACE@1636..1637 " "
-                            STR_EXPR@1637..1645
-                                QUOTE_DOUBLE@1637..1638 "\""
-                                STR_SHARD_LITERAL@1638..1644
-                                    STR_SHARD@1638..1644 "active"
-                                QUOTE_DOUBLE@1644..1645 "\""
-                            WHITESPACE@1645..1646 " "
-                            COLON@1646..1647 ":"
-                            WHITESPACE@1647..1648 " "
-                            STR_EXPR@1648..1654
-                                QUOTE_DOUBLE@1648..1649 "\""
-                                STR_SHARD_LITERAL@1649..1653
-                                    STR_SHARD@1649..1653 "idle"
-                                QUOTE_DOUBLE@1653..1654 "\""
+                        WHITESPACE@1634..1635 " "
+                        QUESTION_MARK@1635..1636 "?"
+                        WHITESPACE@1636..1637 " "
+                        STR_EXPR@1637..1645
+                            QUOTE_DOUBLE@1637..1638 "\""
+                            STR_SHARD_LITERAL@1638..1644
+                                STR_SHARD@1638..1644 "active"
+                            QUOTE_DOUBLE@1644..1645 "\""
+                        WHITESPACE@1645..1646 " "
+                        COLON@1646..1647 ":"
+                        WHITESPACE@1647..1648 " "
+                        STR_EXPR@1648..1654
+                            QUOTE_DOUBLE@1648..1649 "\""
+                            STR_SHARD_LITERAL@1649..1653
+                                STR_SHARD@1649..1653 "idle"
+                            QUOTE_DOUBLE@1653..1654 "\""
                 SEMICOLON@1654..1655 ";"
             WHITESPACE@1655..1661 "\n\n    "
             COMMENT@1661..1684 "// String interpolation"

@@ -901,11 +901,16 @@ impl<'a> InferCtx<'a> {
     }
 
     fn expr_ternary(&mut self, node: &TernaryExpr, id: ExprId) -> ExprTy {
-        let guards = self.cond(node.cond);
+        let cond = self.expr(node.cond);
+        let guards = self.guards(node.cond);
         let pre = self.env.clone();
         self.env = self.narrowed(pre.clone(), &guards.on_true);
 
-        let true_ty = self.expr(node.true_expr);
+        // `cond ?: other` evaluates to the condition when it's true.
+        let true_ty = match node.true_expr {
+            Some(true_expr) => self.expr(true_expr),
+            None => cond,
+        };
         let after_true = mem::take(&mut self.env);
         self.env = self.narrowed(pre.clone(), &guards.on_false);
 
@@ -1600,6 +1605,14 @@ mod test {
             "name a; ref v; GameMode { if (c) { v = fn () -> 1; } else { return; } probe(v); }",
         );
         assert_eq!(probes[0].0, lambda());
+    }
+
+    #[test]
+    fn ternaries_without_a_true_branch_evaluate_to_their_condition() {
+        let probes =
+            probes(&body("ref f = fn () -> 1; string s; probe(f ?: s); probe(f ? s : s);"));
+        assert_eq!(probes[0].0, lambda().union(&Ty::string()));
+        assert_eq!(probes[1].0, Ty::string());
     }
 
     #[test]

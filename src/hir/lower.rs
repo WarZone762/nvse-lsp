@@ -210,7 +210,7 @@ impl<'a> LowerCtx<'a> {
     fn expr_ternary(&mut self, node: ast::TernaryExpr) -> TernaryExpr {
         TernaryExpr {
             cond: self.expr(node.cond()),
-            true_expr: self.expr(node.true_expr()),
+            true_expr: node.true_expr().map(|x| self.expr(Some(x))),
             false_expr: self.expr(node.false_expr()),
             node,
         }

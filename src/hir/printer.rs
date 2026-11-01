@@ -340,9 +340,14 @@ impl Print for BinOpKind {
 impl Print for TernaryExpr {
     fn print(&self, p: &mut Printer<'_>) {
         self.cond.print(p);
-        p.push(" ? ");
-        self.true_expr.print(p);
-        p.push(" : ");
+        match self.true_expr {
+            Some(true_expr) => {
+                p.push(" ? ");
+                true_expr.print(p);
+                p.push(" : ");
+            }
+            None => p.push(" ?: "),
+        }
         self.false_expr.print(p);
     }
 }

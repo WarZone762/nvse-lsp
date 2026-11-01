@@ -319,18 +319,18 @@ SCRIPT@0..673
                     WHITESPACE@637..638 " "
                     EQ@638..639 "="
                     WHITESPACE@639..640 " "
-                    UNARY_EXPR@640..647
-                        MINUS@640..641 "-"
-                        BIN_EXPR@641..647
+                    BIN_EXPR@640..647
+                        UNARY_EXPR@640..642
+                            MINUS@640..641 "-"
                             NAME_REF@641..642
                                 IDENT@641..642 "a"
-                            WHITESPACE@642..643 " "
-                            PLUS@643..644 "+"
-                            WHITESPACE@644..645 " "
-                            UNARY_EXPR@645..647
-                                MINUS@645..646 "-"
-                                NAME_REF@646..647
-                                    IDENT@646..647 "b"
+                        WHITESPACE@642..643 " "
+                        PLUS@643..644 "+"
+                        WHITESPACE@644..645 " "
+                        UNARY_EXPR@645..647
+                            MINUS@645..646 "-"
+                            NAME_REF@646..647
+                                IDENT@646..647 "b"
                 SEMICOLON@647..648 ";"
             WHITESPACE@648..653 "\n    "
             VAR_DECL_STMT@653..670
@@ -342,18 +342,18 @@ SCRIPT@0..673
                     WHITESPACE@658..659 " "
                     EQ@659..660 "="
                     WHITESPACE@660..661 " "
-                    UNARY_EXPR@661..669
-                        EXCLAMATION@661..662 "!"
-                        BIN_EXPR@662..669
+                    BIN_EXPR@661..669
+                        UNARY_EXPR@661..663
+                            EXCLAMATION@661..662 "!"
                             NAME_REF@662..663
                                 IDENT@662..663 "a"
-                            WHITESPACE@663..664 " "
-                            AMPERSAND_2@664..666 "&&"
-                            WHITESPACE@666..667 " "
-                            UNARY_EXPR@667..669
-                                EXCLAMATION@667..668 "!"
-                                NAME_REF@668..669
-                                    IDENT@668..669 "b"
+                        WHITESPACE@663..664 " "
+                        AMPERSAND_2@664..666 "&&"
+                        WHITESPACE@666..667 " "
+                        UNARY_EXPR@667..669
+                            EXCLAMATION@667..668 "!"
+                            NAME_REF@668..669
+                                IDENT@668..669 "b"
                 SEMICOLON@669..670 ";"
             WHITESPACE@670..671 "\n"
             RBRACK@671..672 "}"

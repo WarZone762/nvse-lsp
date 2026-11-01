@@ -354,13 +354,24 @@ impl<'a> Formatter<'a> {
     }
 
     fn expr_ternary(&mut self, expr: &ast::TernaryExpr) -> String {
+        // `cond ?: other` has no true branch, only what's commented there.
+        let true_branch = match expr.true_expr() {
+            Some(true_expr) => format!(
+                "{} {}{} ",
+                self.comments_between(&expr.question_mark(), &true_expr),
+                self.expr(&true_expr),
+                self.comments_between(&true_expr, &expr.colon()),
+            ),
+            None => {
+                let comments = self.comments_between(&expr.question_mark(), &expr.colon());
+                if comments.is_empty() { comments } else { comments + " " }
+            }
+        };
+
         format!(
-            "{}{} ?{} {}{} :{} {}",
+            "{}{} ?{true_branch}:{} {}",
             self.comments_between(&expr.cond(), &expr.question_mark()),
             self.expr(&expr.cond()),
-            self.comments_between(&expr.question_mark(), &expr.true_expr()),
-            self.expr(&expr.true_expr()),
-            self.comments_between(&expr.true_expr(), &expr.colon()),
             self.comments_between(&expr.colon(), &expr.false_expr()),
             self.expr(&expr.false_expr()),
         )
@@ -741,5 +752,45 @@ where
 
     fn into_opt(self) -> Option<Self::AsSyntax> {
         self.as_deref()
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use tower_lsp::lsp_types::{FormattingOptions, TextDocumentItem, Url};
+
+    use crate::db::Database;
+
+    fn format(text: &str) -> String {
+        let mut db = Database::new();
+        let file_id = db.add_doc(TextDocumentItem {
+            uri: Url::parse("file://test").unwrap(),
+            language_id: "NVSEScript".into(),
+            version: 0,
+            text: text.into(),
+        });
+
+        let opts = FormattingOptions { tab_size: 4, insert_spaces: true, ..Default::default() };
+        db.doc(file_id).format(opts).remove(0).new_text
+    }
+
+    fn stmt(text: &str) -> String {
+        let formatted = format(&format!("name a;\n\nfn () {{\n    {text}\n}}\n"));
+        formatted.lines().nth(3).expect("no statement").trim().to_string()
+    }
+
+    #[test]
+    fn ternaries() {
+        assert_eq!(stmt("x = a?b:c;"), "x = a ? b : c;");
+        assert_eq!(
+            stmt("x = a ? /* 1 */ b /* 2 */ : /* 3 */ c;"),
+            "x = a ? /* 1 */ b /* 2 */ : /* 3 */ c;"
+        );
+    }
+
+    #[test]
+    fn ternaries_without_a_true_branch() {
+        assert_eq!(stmt("x = a  ?  :  b;"), "x = a ?: b;");
+        assert_eq!(stmt("x = a ? /* 1 */ : /* 2 */ b;"), "x = a ? /* 1 */ : /* 2 */ b;");
     }
 }

@@ -240,7 +240,11 @@ impl FromIterator<TokenKind> for Input {
 mod test {
     use std::{fs, path::Path};
 
-    use crate::tree_builder::generate_ast;
+    use crate::{
+        ast::AstNode,
+        syntax_node::{Node, NodeKind, NodeOrToken, TokenKind},
+        tree_builder::{generate_ast, parse_str},
+    };
 
     test_each_file::test_each_path! { in "./test_data/new_compiler/cases" => test_new }
 
@@ -297,5 +301,111 @@ mod test {
             }
         }
         buf
+    }
+
+    fn find(node: &Node, kind: NodeKind) -> Option<&Node> {
+        if node.kind == kind {
+            return Some(node);
+        }
+        node.children.iter().filter_map(|x| x.node()).find_map(|x| find(x, kind))
+    }
+
+    fn group(node: &Node, text: &str, buf: &mut String) {
+        let is_operator =
+            matches!(node.kind, NodeKind::BIN_EXPR | NodeKind::TERNARY_EXPR | NodeKind::UNARY_EXPR);
+        if is_operator {
+            buf.push('(');
+        }
+        for child in &node.children {
+            match child {
+                NodeOrToken::Node(x) => group(x, text, buf),
+                NodeOrToken::Token(x) if x.kind == TokenKind::WHITESPACE => (),
+                NodeOrToken::Token(x) if matches!(x.kind, TokenKind::IN_KW | TokenKind::NOT_KW) => {
+                    buf.push_str(&format!(" {} ", x.text(text)));
+                }
+                NodeOrToken::Token(x) => buf.push_str(x.text(text)),
+            }
+        }
+        if is_operator {
+            buf.push(')');
+        }
+    }
+
+    fn parse_expr(expr: &str) -> (String, usize) {
+        let text = format!("name a; fn () {{ {expr}; }}");
+        let (script, diagnostics) = parse_str(&text);
+
+        let mut buf = String::new();
+        if let Some(stmt) = find(script.syntax(), NodeKind::EXPR_STMT) {
+            group(stmt, &text, &mut buf);
+        }
+        (buf.trim_end_matches(';').replace("  ", " "), diagnostics.len())
+    }
+
+    /// The expression with each operator and its operands in parentheses.
+    fn grouped(expr: &str) -> String {
+        let (grouped, errors) = parse_expr(expr);
+        assert_eq!(errors, 0, "{expr}");
+        grouped
+    }
+
+    fn errors(expr: &str) -> usize {
+        parse_expr(expr).1
+    }
+
+    #[test]
+    fn ternaries_group_like_nvse() {
+        assert_eq!(grouped("a ? b : c ? d : e"), "((a?b:c)?d:e)");
+        assert_eq!(grouped("a || b ? c || d : e || f"), "((a||b)?(c||d):(e||f))");
+        assert_eq!(grouped("x = a ? b : c"), "(x=(a?b:c))");
+        assert_eq!(grouped("a ? (b ? c : d) : e"), "(a?((b?c:d)):e)");
+        assert!(errors("a ? b ? c : d : e") > 0);
+    }
+
+    #[test]
+    fn assignments_group_to_the_right() {
+        assert_eq!(grouped("a = b = c"), "(a=(b=c))");
+        assert_eq!(grouped("a += b = c ? d : e"), "(a+=(b=(c?d:e)))");
+        assert_eq!(grouped("a - b - c"), "((a-b)-c)");
+    }
+
+    #[test]
+    fn pairs_bind_tighter_than_other_operators() {
+        assert_eq!(grouped("a :: b + c"), "((a::b)+c)");
+        assert_eq!(grouped("a * b :: c"), "(a*(b::c))");
+        assert_eq!(grouped("a || b :: c"), "(a||(b::c))");
+        assert_eq!(grouped("-a :: b"), "((-a)::b)");
+        assert_eq!(grouped("a :: b :: c"), "((a::b)::c)");
+        assert_eq!(
+            grouped("x = {\"k\" :: -1, \"l\" :: a.b(c)[0]}"),
+            "(x={\"k\"::(-1),\"l\"::a.b(c)[0]})"
+        );
+    }
+
+    #[test]
+    fn in_binds_between_bitwise_or_and_comparison() {
+        assert_eq!(grouped("a == b in c"), "(a==(b in c))");
+        assert_eq!(grouped("a | b in c"), "((a|b) in c)");
+        assert_eq!(grouped("!a not in b"), "((!a) not in b)");
+        // A list ends the operand, and anything else runs on.
+        assert_eq!(grouped("a in [1, 2] == b"), "((a in [1,2])==b)");
+        assert_eq!(grouped("a in b == c ? d : e"), "(a in ((b==c)?d:e))");
+    }
+
+    #[test]
+    fn in_only_takes_looser_operators_after_it() {
+        assert_eq!(grouped("a in [1] == b || c"), "(((a in [1])==b)||c)");
+        assert_eq!(grouped("a in [1] ? b : c"), "((a in [1])?b:c)");
+        assert!(errors("a in [1] + 2") > 0);
+        assert!(errors("a in [1] in [2]") > 0);
+        assert!(errors("a == b in [1] + 2") > 0);
+        assert!(errors("a ? b : c in [1] | d") > 0);
+    }
+
+    #[test]
+    fn ternaries_can_leave_out_their_true_branch() {
+        assert_eq!(grouped("a ?: b"), "(a?:b)");
+        assert_eq!(grouped("a ?: b ?: c"), "((a?:b)?:c)");
+        assert_eq!(grouped("x = a || b ?: c || d"), "(x=((a||b)?:(c||d)))");
     }
 }

@@ -372,9 +372,29 @@ node! {
     NodeKind::TERNARY_EXPR,
     child!(cond, Expr);
     token!(question_mark, TokenKind::QUESTION_MARK);
-    child!(true_expr, Expr, 1);
     token!(colon, TokenKind::COLON);
-    child!(false_expr, Expr, 2);
+}
+
+impl TernaryExpr {
+    /// The expression between `?` and `:`, which `cond ?: other` leaves out.
+    pub fn true_expr(&self) -> Option<Expr> {
+        self.branch(TokenKind::QUESTION_MARK)
+    }
+
+    pub fn false_expr(&self) -> Option<Expr> {
+        self.branch(TokenKind::COLON)
+    }
+
+    /// The expression after a token, up to the next `:`.
+    fn branch(&self, after: TokenKind) -> Option<Expr> {
+        self.syntax_node
+            .children
+            .iter()
+            .skip_while(|x| x.token().is_none_or(|x| x.kind != after))
+            .skip(1)
+            .take_while(|x| x.token().is_none_or(|x| x.kind != TokenKind::COLON))
+            .find_map(|x| Expr::cast(x.node()?.clone()))
+    }
 }
 
 node! {

@@ -6,13 +6,41 @@ pub fn expr(p: &mut Parser) -> Option<CompletedMarker> {
 
 pub fn expr_bp(p: &mut Parser, min_bp: u8) -> Option<CompletedMarker> {
     let mut lhs = expr_lhs(p)?;
+    // How tight the next operator can bind. The right side of an operator
+    // takes everything tighter than it, apart from `in`, which ends where its
+    // operand does.
+    let mut max_bp = u8::MAX;
 
     loop {
+        if p.at(TokenKind::QUESTION_MARK) {
+            let bp = bin_op_bp(TokenKind::QUESTION_MARK);
+
+            if bp < min_bp || bp > max_bp {
+                break;
+            }
+            let m = lhs.precede(p);
+            p.next_any();
+            // Neither branch takes another ternary without parentheses, and
+            // `cond ?: other` leaves the true one out.
+            if !p.at(TokenKind::COLON) {
+                expr_bp(p, bp + 1);
+            }
+            p.expect(TokenKind::COLON);
+            expr_bp(p, bp + 1);
+            lhs = m.complete(p, NodeKind::TERNARY_EXPR);
+            max_bp = bp;
+
+            continue;
+        }
+
         let bp = bin_op_bp(p.cur()) * 2;
-        if bp < min_bp {
+        if bp < min_bp || bp > max_bp {
             break;
         }
         let m = lhs.precede(p);
+        let is_in = matches!(p.cur(), TokenKind::IN_KW | TokenKind::NOT_KW);
+        // Assignments group to the right, and every other operator to the left.
+        let rhs_bp = if bin_op_bp(p.cur()) == bin_op_bp(TokenKind::EQ) { bp } else { bp + 1 };
 
         if let TokenKind::NOT_KW = p.cur() {
             let next = p.nth(1);
@@ -25,9 +53,20 @@ pub fn expr_bp(p: &mut Parser, min_bp: u8) -> Option<CompletedMarker> {
         } else {
             p.next_any();
         }
-        expr_bp(p, bp + 1);
+
+        // `in` ends at a bracketed list, and otherwise takes the rest of the
+        // expression, whatever binds looser than it.
+        if !is_in {
+            expr_bp(p, rhs_bp);
+        } else if p.at(TokenKind::LSQ_BRACK) {
+            lit_arr(p);
+        } else {
+            expr(p);
+        }
 
         lhs = m.complete(p, NodeKind::BIN_EXPR);
+        // An `in` expression isn't an operand of another `in`.
+        max_bp = if is_in { bp - 1 } else { bp };
     }
 
     Some(lhs)
@@ -37,7 +76,7 @@ pub fn expr_lhs(p: &mut Parser) -> Option<CompletedMarker> {
     Some(if p.cur().is_unary_op() {
         let m = p.start();
         p.next_any();
-        expr(p);
+        expr_lhs(p);
         m.complete(p, NodeKind::UNARY_EXPR)
     } else {
         let lhs = expr_primary(p)?;
@@ -60,14 +99,6 @@ pub fn expr_postfix(p: &mut Parser, mut lhs: CompletedMarker) -> CompletedMarker
                 let m = lhs.precede(p);
                 p.next_any();
                 m.complete(p, NodeKind::POSTFIX_EXPR)
-            }
-            TokenKind::QUESTION_MARK => {
-                let m = lhs.precede(p);
-                p.next_any();
-                expr_bp(p, bin_op_bp(TokenKind::COLON) * 2 + 1);
-                p.expect(TokenKind::COLON);
-                expr_bp(p, bin_op_bp(TokenKind::COLON) * 2 + 1);
-                m.complete(p, NodeKind::TERNARY_EXPR)
             }
             TokenKind::DOT => {
                 let m = lhs.precede(p);
@@ -194,26 +225,28 @@ pub fn lit_map(p: &mut Parser) -> CompletedMarker {
 pub fn kv_pair(p: &mut Parser) {
     let m = p.start();
 
-    expr_primary(p);
+    // The operands of `::`, which binds tighter than every other operator.
+    expr_lhs(p);
     p.expect(TokenKind::COLON_2);
-    expr_primary(p);
+    expr_lhs(p);
 
     m.complete(p, NodeKind::KV_PAIR);
 }
 
 pub fn bin_op_bp(token: TokenKind) -> u8 {
     match token {
-        TokenKind::ASTERISK | TokenKind::SLASH | TokenKind::PERCENT | TokenKind::CIRCUMFLEX => 13,
-        TokenKind::PLUS | TokenKind::MINUS => 12,
-        TokenKind::LT_2 | TokenKind::GT_2 => 11,
-        TokenKind::AMPERSAND => 10,
-        TokenKind::VBAR => 9,
-        TokenKind::LT | TokenKind::LT_EQ | TokenKind::GT | TokenKind::GT_EQ => 8,
-        TokenKind::EQ_2 | TokenKind::EXCLAMATION_EQ => 7,
-        TokenKind::AMPERSAND_2 => 6,
-        TokenKind::VBAR_2 => 5,
-        TokenKind::COLON_2 => 4,
-        TokenKind::IN_KW | TokenKind::NOT_KW => 3,
+        TokenKind::COLON_2 => 16,
+        TokenKind::ASTERISK | TokenKind::SLASH | TokenKind::PERCENT | TokenKind::CIRCUMFLEX => 15,
+        TokenKind::PLUS | TokenKind::MINUS => 14,
+        TokenKind::LT_2 | TokenKind::GT_2 => 13,
+        TokenKind::AMPERSAND => 12,
+        TokenKind::VBAR => 11,
+        TokenKind::IN_KW | TokenKind::NOT_KW => 10,
+        TokenKind::LT | TokenKind::LT_EQ | TokenKind::GT | TokenKind::GT_EQ => 9,
+        TokenKind::EQ_2 | TokenKind::EXCLAMATION_EQ => 8,
+        TokenKind::AMPERSAND_2 => 7,
+        TokenKind::VBAR_2 => 6,
+        TokenKind::QUESTION_MARK => 5,
         TokenKind::COLON => 2,
         TokenKind::EQ
         | TokenKind::PLUS_EQ

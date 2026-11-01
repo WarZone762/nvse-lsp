@@ -227,16 +227,16 @@ SCRIPT@0..513
                         IF_KW@316..318 "if"
                         WHITESPACE@318..319 " "
                         LPAREN@319..320 "("
-                        UNARY_EXPR@320..329
-                            ASTERISK@320..321 "*"
-                            BIN_EXPR@321..329
+                        BIN_EXPR@320..329
+                            UNARY_EXPR@320..324
+                                ASTERISK@320..321 "*"
                                 NAME_REF@321..324
                                     IDENT@321..324 "cur"
-                                WHITESPACE@324..325 " "
-                                EQ_2@325..327 "=="
-                                WHITESPACE@327..328 " "
-                                LITERAL@328..329
-                                    NUMBER@328..329 "0"
+                            WHITESPACE@324..325 " "
+                            EQ_2@325..327 "=="
+                            WHITESPACE@327..328 " "
+                            LITERAL@328..329
+                                NUMBER@328..329 "0"
                         RPAREN@329..330 ")"
                         WHITESPACE@330..331 " "
                         BLOCK_STMT@331..404
@@ -252,25 +252,25 @@ SCRIPT@0..513
                                             EXCLAMATION@352..353 "!"
                                             PAREN_EXPR@353..370
                                                 LPAREN@353..354 "("
-                                                UNARY_EXPR@354..369
-                                                    ASTERISK@354..355 "*"
-                                                    BIN_EXPR@355..369
+                                                BIN_EXPR@354..369
+                                                    UNARY_EXPR@354..358
+                                                        ASTERISK@354..355 "*"
                                                         NAME_REF@355..358
                                                             IDENT@355..358 "cur"
-                                                        WHITESPACE@358..359 " "
-                                                        IN_KW@359..361 "in"
-                                                        WHITESPACE@361..362 " "
-                                                        LIT_ARR@362..369
-                                                            LSQ_BRACK@362..363 "["
-                                                            LITERAL@363..364
-                                                                NUMBER@363..364 "1"
-                                                            COMMA@364..365 ","
-                                                            LITERAL@365..366
-                                                                NUMBER@365..366 "2"
-                                                            COMMA@366..367 ","
-                                                            LITERAL@367..368
-                                                                NUMBER@367..368 "3"
-                                                            RSQ_BRACK@368..369 "]"
+                                                    WHITESPACE@358..359 " "
+                                                    IN_KW@359..361 "in"
+                                                    WHITESPACE@361..362 " "
+                                                    LIT_ARR@362..369
+                                                        LSQ_BRACK@362..363 "["
+                                                        LITERAL@363..364
+                                                            NUMBER@363..364 "1"
+                                                        COMMA@364..365 ","
+                                                        LITERAL@365..366
+                                                            NUMBER@365..366 "2"
+                                                        COMMA@366..367 ","
+                                                        LITERAL@367..368
+                                                            NUMBER@367..368 "3"
+                                                        RSQ_BRACK@368..369 "]"
                                                 RPAREN@369..370 ")"
                                         RPAREN@370..371 ")"
                                 SEMICOLON@371..372 ";"
@@ -287,25 +287,25 @@ SCRIPT@0..513
                                 IDENT@414..420 "assert"
                             ARG_LIST@420..437
                                 LPAREN@420..421 "("
-                                UNARY_EXPR@421..436
-                                    ASTERISK@421..422 "*"
-                                    BIN_EXPR@422..436
+                                BIN_EXPR@421..436
+                                    UNARY_EXPR@421..425
+                                        ASTERISK@421..422 "*"
                                         NAME_REF@422..425
                                             IDENT@422..425 "cur"
-                                        WHITESPACE@425..426 " "
-                                        IN_KW@426..428 "in"
-                                        WHITESPACE@428..429 " "
-                                        LIT_ARR@429..436
-                                            LSQ_BRACK@429..430 "["
-                                            LITERAL@430..431
-                                                NUMBER@430..431 "1"
-                                            COMMA@431..432 ","
-                                            LITERAL@432..433
-                                                NUMBER@432..433 "2"
-                                            COMMA@433..434 ","
-                                            LITERAL@434..435
-                                                NUMBER@434..435 "3"
-                                            RSQ_BRACK@435..436 "]"
+                                    WHITESPACE@425..426 " "
+                                    IN_KW@426..428 "in"
+                                    WHITESPACE@428..429 " "
+                                    LIT_ARR@429..436
+                                        LSQ_BRACK@429..430 "["
+                                        LITERAL@430..431
+                                            NUMBER@430..431 "1"
+                                        COMMA@431..432 ","
+                                        LITERAL@432..433
+                                            NUMBER@432..433 "2"
+                                        COMMA@433..434 ","
+                                        LITERAL@434..435
+                                            NUMBER@434..435 "3"
+                                        RSQ_BRACK@435..436 "]"
                                 RPAREN@436..437 ")"
                         SEMICOLON@437..438 ";"
                     WHITESPACE@438..443 "\n    "
