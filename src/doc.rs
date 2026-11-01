@@ -6,7 +6,7 @@ use crate::{
     ast::{self, AstNode},
     db::{
         BlockId, Database, ExprId, FileData, FileId, ItemId, Lookup, NameId, StmtId, StrShardId,
-        VarDeclId,
+        VarDeclId, fold_name,
     },
     hir::{self, Expr, HirNode, ty::Symbol},
     syntax_node::Node,
@@ -66,7 +66,7 @@ impl Doc<'_> {
                 HirNode::Script(x) => self.db[x].hir.sym_table.map.get(&name_ref.name),
                 _ => None,
             })
-            .or_else(|| self.db.globals.get(&name_ref.name))
+            .or_else(|| self.db.globals.get(&fold_name(&name_ref.name)))
     }
 
     pub fn references(&self, sym: Symbol) -> impl Iterator<Item = HirNode> {

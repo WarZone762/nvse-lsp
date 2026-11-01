@@ -4,7 +4,7 @@ use tower_lsp::lsp_types::{
 
 use crate::{
     ast::AstNode,
-    db::Lookup,
+    db::{Lookup, fold_name},
     doc::Doc,
     hir::{
         HirNode,
@@ -91,14 +91,51 @@ impl Doc<'_> {
             }
         }
 
-        symbols.extend(
-            self.db
-                .globals
-                .iter()
-                .filter(|x| x.0.starts_with(starts_with.unwrap_or("")))
-                .map(|(k, v)| (k.clone(), v.clone())),
-        );
+        let prefix = fold_name(starts_with.unwrap_or(""));
+        // The keys are folded, so the labels come from the symbols.
+        symbols.extend(self.db.globals.iter().filter(|x| x.0.starts_with(&prefix)).map(
+            |(k, v)| match v {
+                Symbol::Global(_, name) => (name.clone(), v.clone()),
+                Symbol::Local(file_id, _) => {
+                    let file = &self.db[*file_id];
+                    let name = file.hir.name.map(|x| x.lookup(&file.script_db).name.clone());
+                    (name.unwrap_or_else(|| k.clone()), v.clone())
+                }
+            },
+        ));
 
         symbols
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use tower_lsp::lsp_types::{CompletionResponse, Position, TextDocumentItem, Url};
+
+    use crate::db::{Database, FileId};
+
+    fn add_doc(db: &mut Database, name: &str, text: &str) -> FileId {
+        db.add_doc(TextDocumentItem {
+            uri: Url::parse(&format!("file://{name}")).unwrap(),
+            language_id: "NVSEScript".into(),
+            version: 0,
+            text: text.into(),
+        })
+    }
+
+    #[test]
+    fn global_names_complete_as_they_are_spelled() {
+        let mut db = Database::new();
+        let text = "name a; fn () { MyGlobal = 1; My; }";
+        let file_id = add_doc(&mut db, "a", text);
+        add_doc(&mut db, "b", "name MyScript; fn () {}");
+        for _ in db.analyze_workspace() {}
+
+        let character = text.find("My;").unwrap() as u32 + 2;
+        let completion = db.doc(file_id).completion(Position { line: 0, character });
+        let Some(CompletionResponse::List(list)) = completion else { panic!("no completion") };
+        let labels = list.items.iter().map(|x| x.label.as_str()).collect::<Vec<_>>();
+        assert!(labels.contains(&"MyGlobal"), "{labels:?}");
+        assert!(labels.contains(&"MyScript"), "{labels:?}");
     }
 }

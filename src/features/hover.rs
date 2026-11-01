@@ -224,6 +224,64 @@ mod test {
         );
     }
 
+    fn hover_fns(text: &str) -> String {
+        let mut db = Database::new();
+        db.load_functions();
+        hover_db(&mut db, &[text])
+    }
+
+    #[test]
+    fn generics_carry_bounds_through_declarations() {
+        assert_eq!(
+            hover_fns("name a; fn () { array §b = ar_Construct(\"array\"); ar_Append(b, \"\"); }"),
+            "array<string> b (inferred)"
+        );
+    }
+
+    #[test]
+    fn generic_returns_read_their_argument() {
+        assert_eq!(
+            hover_fns("name a; fn () { array b; b[0] = \"\"; §c = ar_Copy(b); }"),
+            "array<string> c (inferred)"
+        );
+    }
+
+    #[test]
+    fn lambda_iterators_read_the_array() {
+        assert_eq!(
+            hover_fns(
+                "name a; fn () { array b; b[0] = \"\"; ar_ForEach(b, fn (array iter) { §x = \
+                 *iter; }); }"
+            ),
+            "string x (inferred)"
+        );
+    }
+
+    #[test]
+    fn declared_functions_get_no_type_variable() {
+        assert_eq!(hover_fns("name a; fn () { x = 1; §IsActor(x); }"), "fn IsActor() -> bool");
+    }
+
+    #[test]
+    fn call_connects_arguments_to_the_callee() {
+        assert_eq!(
+            hover_fns("name a; fn () { ref §f = fn (int x) -> \"\"; call(f, 2); }"),
+            "fn f(number) -> string (inferred)"
+        );
+        assert_eq!(hover_fns("name a; fn () { §g; call(g, 2); }"), "fn g(number) (inferred)");
+    }
+
+    #[test]
+    fn function_parameters_prove_a_function() {
+        let hover = hover_fns("name a; fn () { array b; §g; ar_ForEach(b, g); }");
+        assert!(hover.starts_with("fn g("), "{hover}");
+    }
+
+    #[test]
+    fn method_receivers_are_bounded() {
+        assert_eq!(hover_fns("name a; fn () { §x.GetDead(); }"), "Actor x (inferred)");
+    }
+
     #[test]
     fn same_named_unknowns_share_bounds_case_insensitively() {
         assert_eq!(hover("name a; fn () { §Foo; foo = 1; }"), "number Foo (inferred)");

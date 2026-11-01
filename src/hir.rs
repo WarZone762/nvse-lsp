@@ -7,6 +7,7 @@ use crate::{
 };
 
 pub mod constraint;
+pub mod decl;
 pub mod infer;
 pub mod lower;
 pub mod printer;

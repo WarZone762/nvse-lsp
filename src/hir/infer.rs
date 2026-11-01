@@ -3,11 +3,12 @@ use std::{
     mem,
 };
 
-use db::{Database, FileId};
+use db::{Database, FileId, fold_name};
 use itertools::Itertools;
 
 use super::{
     constraint::{Constraint, ExprTy, TvRoot, TyVar},
+    decl::{self, FnDecl, FnDeclRef, FormTypeGuard, Guard, GuardTarget, Overload, TyPat},
     *,
 };
 use crate::{
@@ -87,8 +88,20 @@ enum NameBinding {
     Local(NameId),
     Script(FileId, NameId),
     Declared(Ty),
+    /// A declared function, which never gets a type variable.
+    Fn(FnDeclRef),
     Unknown,
 }
+
+/// The type variables of a generic function at one call.
+struct Generics {
+    id: ExprId,
+    types: HashMap<u8, Ty>,
+}
+
+/// Index of the temporary type variable for a generic return type, which comes
+/// after the ones for the generic's type variables.
+const GENERIC_RET: u8 = u8::MAX;
 
 impl<'a> InferCtx<'a> {
     fn new(doc: &'a Doc<'a>) -> Self {
@@ -488,6 +501,14 @@ impl<'a> InferCtx<'a> {
                 on_true: vec![],
                 on_false: [self.guards(x.lhs).on_false, self.guards(x.rhs).on_false].concat(),
             },
+            Expr::Call(x) => self.call_guards(x),
+            Expr::Bin(x) if matches!(x.op, BinOpKind::Eq2 | BinOpKind::ExclamationEq) => {
+                let guards = self
+                    .type_code_guards(x.lhs, x.rhs)
+                    .or_else(|| self.type_code_guards(x.rhs, x.lhs))
+                    .unwrap_or_default();
+                if x.op == BinOpKind::Eq2 { guards } else { guards.invert() }
+            }
             Expr::NameRef(x) => match self.local_name(x) {
                 Some(name) => {
                     Guards { on_true: vec![Narrow::Subtract(name, Ty::void())], on_false: vec![] }
@@ -498,6 +519,74 @@ impl<'a> InferCtx<'a> {
         }
     }
 
+    /// The function a call runs and the variable a guard would narrow.
+    fn guard_call(&self, node: &CallExpr) -> Option<(FnDeclRef, GuardTarget, Option<NameId>)> {
+        let (name, receiver) = match node.lhs.lookup(self.script_db) {
+            Expr::Field(x) => match x.field.lookup(self.script_db) {
+                Expr::NameRef(name) => (name, Some(x.lhs)),
+                _ => return None,
+            },
+            Expr::NameRef(name) => (name, None),
+            _ => return None,
+        };
+        let decl = self.declared_fn(name)?;
+        let (target, expr) = match receiver {
+            Some(x) => (GuardTarget::Receiver, Some(x)),
+            None => (GuardTarget::Arg, node.args.first().copied()),
+        };
+        let name = expr.and_then(|x| self.expr_local(x));
+        Some((decl, target, name))
+    }
+
+    fn expr_local(&self, node: ExprId) -> Option<NameId> {
+        match node.lookup(self.script_db) {
+            Expr::NameRef(x) => self.local_name(x),
+            Expr::Paren(x) => self.expr_local(x.expr),
+            _ => None,
+        }
+    }
+
+    fn call_guards(&self, node: &CallExpr) -> Guards {
+        let Some((decl, target, Some(name))) = self.guard_call(node) else {
+            return Guards::default();
+        };
+        let (is, set) = match decl.guard {
+            Some(Guard::Is { target: x, set }) if x == target => (true, set),
+            Some(Guard::IsNot { target: x, set }) if x == target => (false, set),
+            _ => return Guards::default(),
+        };
+        let guards = Guards {
+            on_true: vec![Narrow::Intersect(name, Ty::forms(set))],
+            on_false: vec![Narrow::Subtract(name, Ty::forms(set))],
+        };
+        if is { guards } else { guards.invert() }
+    }
+
+    /// Guards from comparing a call to `GetType` with a type code.
+    fn type_code_guards(&self, call: ExprId, code: ExprId) -> Option<Guards> {
+        let Expr::Call(call) = call.lookup(self.script_db) else { return None };
+        let Expr::Literal(Literal::Number(code)) = code.lookup(self.script_db) else {
+            return None;
+        };
+        let (decl, target, name) = self.guard_call(call)?;
+        if decl.guard != Some(Guard::FormType) {
+            return None;
+        }
+        let name = name?;
+        let guard = FormTypeGuard::new(code.value as u32, target)?;
+        Some(Guards {
+            on_true: vec![Narrow::Intersect(name, Ty::forms(guard.matches))],
+            on_false: vec![Narrow::Subtract(name, Ty::forms(guard.excludes))],
+        })
+    }
+
+    fn declared_fn(&self, name_ref: &NameRef) -> Option<FnDeclRef> {
+        match self.doc.db.globals.get(&fold_name(&name_ref.name))? {
+            Symbol::Global(gdb_id, name) => self.doc.db[*gdb_id].fns.get(name).cloned(),
+            Symbol::Local(..) => None,
+        }
+    }
+
     fn local_name(&self, name_ref: &NameRef) -> Option<NameId> {
         match self.doc.resolve_name_ref(name_ref) {
             Some(Symbol::Local(file_id, name))
@@ -505,14 +594,6 @@ impl<'a> InferCtx<'a> {
             {
                 Some(*name)
             }
-            _ => None,
-        }
-    }
-
-    fn expr_local(&self, node: ExprId) -> Option<NameId> {
-        match node.lookup(self.script_db) {
-            Expr::NameRef(x) => self.local_name(x),
-            Expr::Paren(x) => self.expr_local(x.expr),
             _ => None,
         }
     }
@@ -632,7 +713,7 @@ impl<'a> InferCtx<'a> {
             Expr::Field(x) => self.expr_field(x),
             Expr::Subscript(x) => self.expr_subscript(x),
             Expr::Call(x) => {
-                let expr_ty = self.expr_call(x);
+                let expr_ty = self.expr_call(x, node);
                 self.forget_shared();
                 expr_ty
             }
@@ -852,9 +933,14 @@ impl<'a> InferCtx<'a> {
         expr_ty
     }
 
+    /// The type variable a field hangs off. A narrowed variable still uses
+    /// its own, as a guard says nothing about its fields.
     fn field_base(&mut self, lhs: ExprId, expr_ty: &ExprTy) -> Option<TyVar> {
         match lhs.lookup(self.script_db) {
-            Expr::NameRef(x) if expr_ty.tv.is_none() => Some(TyVar::global(&x.name)),
+            Expr::NameRef(x) if expr_ty.tv.is_none() => Some(match self.local_name(x) {
+                Some(name) => TyVar::new(TvRoot::Local(self.file_id, name)),
+                None => TyVar::global(&x.name),
+            }),
             _ => expr_ty.tv.clone(),
         }
     }
@@ -878,8 +964,8 @@ impl<'a> InferCtx<'a> {
         element_of(&lhs)
     }
 
-    fn expr_call(&mut self, node: &CallExpr) -> ExprTy {
-        let (binding, callee) = match node.lhs.lookup(self.script_db) {
+    fn expr_call(&mut self, node: &CallExpr, id: ExprId) -> ExprTy {
+        let (binding, callee, receiver) = match node.lhs.lookup(self.script_db) {
             Expr::Field(x) => {
                 let receiver = self.expr(x.lhs);
                 self.upper_bound(&receiver, Ty::ref_());
@@ -897,35 +983,146 @@ impl<'a> InferCtx<'a> {
                 self.inferred.insert(x.field, callee.clone());
                 self.inferred.insert(node.lhs, callee.clone());
 
-                (binding, callee)
+                (binding, callee, Some(receiver))
             }
             Expr::NameRef(name) => {
                 let binding = self.binding(name);
                 let callee = self.binding_ty(&binding, name);
                 self.inferred.insert(node.lhs, callee.clone());
 
-                (binding, callee)
+                (binding, callee, None)
             }
-            _ => (NameBinding::Unknown, self.expr(node.lhs)),
+            _ => (NameBinding::Unknown, self.expr(node.lhs), None),
         };
 
-        // A call is what proves that a value is a function.
-        self.upper_bound(&callee, any_function());
+        let args = node.args.iter().map(|x| self.expr(*x)).collect_vec();
+        match binding {
+            NameBinding::Fn(decl) => self.declared_call(&decl, receiver.as_ref(), &args, id),
+            _ => {
+                // A call is what proves that a value is a function.
+                self.upper_bound(&callee, any_function());
+                for (i, arg) in args.iter().enumerate() {
+                    self.sink(arg, callee.tv.as_ref().and_then(|x| x.param(i)));
+                }
 
-        let sig = callee.ty.as_func().cloned();
-        let params = sig.as_ref().map(|x| x.params.as_slice()).unwrap_or_default();
-        let declared = matches!(binding, NameBinding::Declared(_));
-
-        for (i, arg) in node.args.iter().enumerate() {
-            let arg = self.expr(*arg);
-            if let Some(param) = callee.tv.as_ref().and_then(|x| x.param(i)) {
-                self.sink(&arg, param);
-            } else if declared && let Some(param) = params.get(i) {
-                self.upper_bound(&arg, param.diff(&Ty::void()));
+                ExprTy {
+                    ty: callee.ty.as_func().map(|x| x.ret.clone()).unwrap_or(Ty::Any),
+                    tv: callee.tv.and_then(|x| x.ret()),
+                }
             }
         }
+    }
 
-        ExprTy { ty: sig.map(|x| x.ret).unwrap_or(Ty::Any), tv: callee.tv.and_then(|x| x.ret()) }
+    fn declared_call(
+        &mut self,
+        decl: &FnDecl,
+        receiver: Option<&ExprTy>,
+        args: &[ExprTy],
+        id: ExprId,
+    ) -> ExprTy {
+        if let (Some(receiver), Some(ty)) = (receiver, &decl.receiver) {
+            self.upper_bound(receiver, ty.clone());
+        }
+
+        let fitting = fitting_overloads(decl, args);
+        // Inference can't say which of several overloads a call meant.
+        let expr_ty = match fitting.as_slice() {
+            [overload] => self.instantiate(overload, args, id),
+            overloads => overloads
+                .iter()
+                .map(|x| x.ret.erased())
+                .reduce(|acc, x| acc.union(&x))
+                .map(ExprTy::from)
+                .unwrap_or(ExprTy::any()),
+        };
+
+        let Some(callee) = decl.callee else { return expr_ty };
+        let Some(function) = args.get(callee.index) else { return expr_ty };
+        // Calling through a command proves a function the same way.
+        self.upper_bound(function, any_function());
+        for (i, arg) in args.iter().skip(callee.first_arg).enumerate() {
+            self.sink(arg, function.tv.as_ref().and_then(|x| x.param(i)));
+        }
+        if !callee.returns {
+            return expr_ty;
+        }
+        ExprTy {
+            ty: function.ty.as_func().map(|x| x.ret.clone()).unwrap_or(Ty::Any),
+            tv: function.tv.as_ref().and_then(|x| x.ret()),
+        }
+    }
+
+    /// Turns a declaration's types into constraints for one call.
+    fn instantiate(&mut self, overload: &Overload, args: &[ExprTy], id: ExprId) -> ExprTy {
+        let mut generics = Generics { id, types: HashMap::new() };
+        for (i, arg) in args.iter().enumerate() {
+            if let Some(param) = param_at(overload, i) {
+                self.bind_arg(&param.ty, arg, &mut generics);
+            }
+        }
+        self.instantiate_ret(&overload.ret, &generics)
+    }
+
+    /// Matches a value going into a declared type.
+    fn bind_arg(&mut self, pat: &TyPat, arg: &ExprTy, generics: &mut Generics) {
+        match pat {
+            TyPat::Ty(ty) => self.upper_bound(arg, ty.diff(&Ty::void())),
+            TyPat::Var(var) => {
+                let ty = generics.types.entry(*var).or_insert(Ty::never());
+                *ty = ty.union(&arg.ty);
+                self.sink(arg, Some(self.temp(generics.id, *var)));
+            }
+            TyPat::Map(key, elem) => {
+                self.upper_bound(arg, pat.erased());
+                if let Some(array) = arg.ty.as_array() {
+                    self.bind_arg(key, &ExprTy::from(array.key.clone()), generics);
+                }
+                self.bind_arg(elem, &element_of(arg), generics);
+                // The function can write the array it's given.
+                self.bind_tv(elem, arg.tv.as_ref().and_then(|x| x.elem()), generics);
+            }
+            TyPat::Fn(params, ret) => {
+                self.upper_bound(arg, any_function());
+                let tv = arg.tv.as_ref();
+                for (i, param) in params.iter().enumerate() {
+                    self.bind_tv(param, tv.and_then(|x| x.param(i)), generics);
+                }
+                let ret_ty = ExprTy { ty: Ty::Any, tv: tv.and_then(|x| x.ret()) };
+                self.bind_arg(ret, &ret_ty, generics);
+            }
+        }
+    }
+
+    /// Matches a declared type going into a type variable.
+    fn bind_tv(&mut self, pat: &TyPat, tv: Option<TyVar>, generics: &mut Generics) {
+        let Some(tv) = tv else { return };
+        match pat {
+            TyPat::Ty(ty) => self.lower_bound(ty.clone(), tv),
+            TyPat::Var(var) => self.subtype(self.temp(generics.id, *var), tv),
+            TyPat::Map(_, elem) => {
+                self.lower_bound(pat.erased().without_elements(), tv.clone());
+                self.bind_tv(elem, tv.elem(), generics);
+            }
+            TyPat::Fn(..) => (),
+        }
+    }
+
+    fn instantiate_ret(&mut self, pat: &TyPat, generics: &Generics) -> ExprTy {
+        match pat {
+            TyPat::Ty(ty) => ExprTy::from(ty.clone()),
+            TyPat::Var(var) => ExprTy {
+                ty: generics.types.get(var).cloned().unwrap_or(Ty::Any),
+                tv: Some(self.temp(generics.id, *var)),
+            },
+            TyPat::Map(key, elem) => {
+                let tv = self.temp(generics.id, GENERIC_RET);
+                let key = self.instantiate_ret(key, generics).ty;
+                let elem_ty = self.instantiate_ret(elem, generics);
+                self.sink(&elem_ty, tv.elem());
+                ExprTy { ty: Ty::map(key, elem_ty.ty), tv: Some(tv) }
+            }
+            TyPat::Fn(..) => ExprTy::from(pat.erased()),
+        }
     }
 
     fn expr_lambda(&mut self, node: &LambdaExpr, id: ExprId) -> ExprTy {
@@ -990,7 +1187,10 @@ impl<'a> InferCtx<'a> {
     }
 
     fn global_binding(&mut self, name_ref: &NameRef) -> NameBinding {
-        match self.doc.db.globals.get(&name_ref.name) {
+        if let Some(decl) = self.declared_fn(name_ref) {
+            return NameBinding::Fn(decl);
+        }
+        match self.doc.db.globals.get(&fold_name(&name_ref.name)) {
             Some(Symbol::Local(file_id, name)) => NameBinding::Script(*file_id, *name),
             Some(Symbol::Global(gdb_id, name)) => match self.doc.db[*gdb_id].get(name) {
                 Some(ty) => NameBinding::Declared(ty),
@@ -1023,6 +1223,7 @@ impl<'a> InferCtx<'a> {
                 tv: Some(TyVar::global(&name_ref.name)),
             },
             NameBinding::Declared(ty) => ExprTy::from(ty.clone()),
+            NameBinding::Fn(decl) => ExprTy::from(decl.ty()),
             NameBinding::Unknown => ExprTy { ty: Ty::Any, tv: Some(TyVar::global(&name_ref.name)) },
         }
     }
@@ -1101,6 +1302,36 @@ impl Doc<'_> {
                 _ => None,
             })
             .unwrap_or(Ty::form(FormType::SCPT))
+    }
+}
+
+/// The parameter an argument goes to.
+fn param_at(overload: &Overload, index: usize) -> Option<&decl::Param> {
+    overload.params.get(index).or(overload.params.last().filter(|x| x.variadic))
+}
+
+/// Overloads by arity and overlapping flow types, falling back to the closest.
+fn fitting_overloads<'a>(decl: &'a FnDecl, args: &[ExprTy]) -> Vec<&'a Overload> {
+    let arity = |x: &&Overload| {
+        let required = x.params.iter().filter(|x| !x.optional).count();
+        let variadic = x.params.last().is_some_and(|x| x.variadic);
+        required <= args.len() && (variadic || args.len() <= x.params.len())
+    };
+    let overlap = |x: &&Overload| {
+        args.iter().enumerate().all(|(i, arg)| {
+            let Some(param) = param_at(x, i) else { return true };
+            arg.ty.overlaps(&param.ty.erased())
+        })
+    };
+
+    let by_arity = decl.overloads.iter().filter(arity).collect::<Vec<_>>();
+    let by_overlap = by_arity.iter().copied().filter(overlap).collect::<Vec<_>>();
+    if !by_overlap.is_empty() {
+        by_overlap
+    } else if !by_arity.is_empty() {
+        by_arity
+    } else {
+        decl.overloads.iter().take(1).collect()
     }
 }
 
@@ -1284,8 +1515,11 @@ mod test {
     /// The flow types passed to `probe` calls, in source order, and whether
     /// each value still has a type variable.
     fn probes(text: &str) -> Vec<(Ty, bool)> {
-        let mut db = Database::new();
-        let file_id = add_doc(&mut db, "test", text);
+        probes_db(&mut Database::new(), text)
+    }
+
+    fn probes_db(db: &mut Database, text: &str) -> Vec<(Ty, bool)> {
+        let file_id = add_doc(db, "test", text);
         for _ in db.analyze_workspace() {}
         let file = &db[file_id];
         file.script_db
@@ -1409,6 +1643,142 @@ mod test {
         ));
         assert_eq!(probes[0].0, Ty::ref_());
         assert_eq!(probes[1].0, lambda());
+    }
+
+    fn fn_probes(text: &str) -> Vec<(Ty, bool)> {
+        let mut db = Database::new();
+        db.load_functions();
+        probes_db(&mut db, text)
+    }
+
+    #[test]
+    fn guards_intersect_and_subtract() {
+        let probes =
+            fn_probes(&body("ref x; if (x.IsActor()) { probe(x); } else { probe(x); } probe(x);"));
+        assert_eq!(probes[0].0, Ty::forms(form_sets::ACTOR));
+        assert_eq!(probes[1].0, Ty::ref_().diff(&Ty::forms(form_sets::ACTOR)));
+        assert_eq!(probes[2].0, Ty::ref_());
+    }
+
+    #[test]
+    fn narrowed_values_contribute_their_flow_type_only() {
+        let probes = fn_probes(&body("ref x; if (x.IsActor()) { probe(x); } probe(x);"));
+        assert!(!probes[0].1);
+        assert!(probes[1].1);
+    }
+
+    #[test]
+    fn fields_of_a_narrowed_variable_stay_its_own() {
+        let mut db = Database::new();
+        db.load_functions();
+        let text = body("ref q; if (IsReference(q)) { q.count = 1; }");
+        let file_id = add_doc(&mut db, "test", &text);
+        for _ in db.analyze_workspace() {}
+
+        let count = [TvProj::Field("count".into())];
+        let fields = db[file_id].constraints.iter().filter_map(|x| match x {
+            Constraint::Lower(_, tv) if tv.path == count => Some(&tv.root),
+            _ => None,
+        });
+        assert!(matches!(fields.collect_vec().as_slice(), [TvRoot::Local(..)]));
+    }
+
+    #[test]
+    fn guards_combine() {
+        let probes = fn_probes(&body(
+            "ref x; if (!x.IsActor()) { return; } probe(x); ref y; if (IsReference(y) && \
+             y.IsActor()) { probe(y); } ref z; z.IsActor() && probe(z);",
+        ));
+        assert_eq!(probes[0].0, Ty::forms(form_sets::ACTOR));
+        assert_eq!(probes[1].0, Ty::forms(form_sets::ACTOR));
+        assert_eq!(probes[2].0, Ty::forms(form_sets::ACTOR));
+    }
+
+    #[test]
+    fn get_type_narrows_to_the_base_and_its_references() {
+        let probes = fn_probes(&body(
+            "ref x; if (GetType(x) == 40) { probe(x); } else { probe(x); } if (x.GetType() == 42) \
+             { probe(x); }",
+        ));
+        let weapon = Ty::form(FormType::WEAP).union(&Ty::form(FormType::REFR));
+        assert_eq!(probes[0].0, weapon);
+        assert_eq!(probes[1].0, Ty::ref_().diff(&Ty::form(FormType::WEAP)));
+        assert_eq!(probes[2].0, Ty::form(FormType::ACHR));
+    }
+
+    #[test]
+    fn get_type_inequality_inverts() {
+        let probes = fn_probes(&body("ref x; if (GetObjectType(x) != 40) { return; } probe(x);"));
+        assert_eq!(probes[0].0, Ty::form(FormType::WEAP).union(&Ty::form(FormType::REFR)));
+    }
+
+    #[test]
+    fn names_resolve_case_insensitively_and_by_alias() {
+        let probes = fn_probes(&body("ref x = call(fn () -> 1); probe(CALL(fn () -> 1));"));
+        assert_eq!(probes[0].0, Ty::number());
+        assert!(constraints(&body("gbo();")).len() > 0);
+        let mut db = Database::new();
+        db.load_functions();
+        let file_id = add_doc(&mut db, "test", &body("x = gbo(); y = getbaseobject();"));
+        for _ in db.analyze_workspace() {}
+        assert!(db[file_id].unknowns.iter().all(|x| x == "x" || x == "y"));
+    }
+
+    #[test]
+    fn call_returns_what_the_callee_returns() {
+        let probes = fn_probes(&body(
+            "ref f = fn (int n) -> \"\"; probe(Call(f, 5)); ref g; probe(Call(g));",
+        ));
+        assert_eq!(probes[0].0, Ty::string());
+        assert_eq!(probes[1].0, Ty::Any);
+    }
+
+    #[test]
+    fn default_returns_can_be_numbers_or_refs() {
+        let probes = fn_probes(&body("probe(GetActorValue(\"Strength\"));"));
+        assert_eq!(probes[0].0, Ty::number().union(&Ty::ref_()));
+    }
+
+    #[test]
+    fn overrides_replace_bundled_return_types() {
+        let probes = fn_probes(&body("probe(GetEquippedWeaponRef());"));
+        assert_eq!(probes[0].0, Ty::forms(form_sets::REFERENCE));
+    }
+
+    #[test]
+    fn overloads_pick_by_arity_and_overlap() {
+        let mut db = Database::new();
+        let gdb = db.add_globals_db("test");
+        db.add_test_fn(gdb, FnDecl {
+            name: "Foo".into(),
+            overloads: vec![
+                overload(vec![Ty::number()], Ty::number()),
+                overload(vec![Ty::string()], Ty::string()),
+                overload(vec![Ty::Any, Ty::Any], Ty::ref_()),
+            ],
+            source: decl::DeclSource::Override,
+            receiver: None,
+            callee: None,
+            guard: None,
+        });
+        let probes = probes_db(
+            &mut db,
+            &body("probe(Foo(1)); probe(Foo(\"\")); probe(Foo(1, 2)); probe(Foo(y));"),
+        );
+        assert_eq!(probes[0].0, Ty::number());
+        assert_eq!(probes[1].0, Ty::string());
+        assert_eq!(probes[2].0, Ty::ref_());
+        assert_eq!(probes[3].0, Ty::number().union(&Ty::string()));
+    }
+
+    fn overload(params: Vec<Ty>, ret: Ty) -> Overload {
+        Overload {
+            params: params
+                .into_iter()
+                .map(|x| decl::Param { ty: TyPat::Ty(x), optional: false, variadic: false })
+                .collect(),
+            ret: TyPat::Ty(ret),
+        }
     }
 
     #[test]

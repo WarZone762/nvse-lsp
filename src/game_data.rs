@@ -7,21 +7,30 @@ use la_arena::Idx;
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 
-use crate::hir::ty::{FunctionSignature, Ty};
+use crate::hir::{
+    decl::{DeclSource, FnDecl, FnDeclRef, Overload, Param, TyPat},
+    ty::Ty,
+};
 
 #[derive(Debug)]
 pub struct GlobalsDatabase {
     pub name: String,
     pub type_map: HashMap<String, Ty>,
+    pub fns: HashMap<String, FnDeclRef>,
 }
 
 impl GlobalsDatabase {
     pub fn new(name: String) -> Self {
-        Self { name, type_map: HashMap::new() }
+        Self { name, type_map: HashMap::new(), fns: HashMap::new() }
     }
 
     pub fn add_global(&mut self, name: String, ty: Ty) {
         self.type_map.insert(name, ty);
+    }
+
+    pub fn add_fn(&mut self, decl: FnDecl) {
+        self.type_map.insert(decl.name.clone(), decl.ty());
+        self.fns.insert(decl.name.clone(), decl.into());
     }
 
     pub fn get(&self, name: &str) -> Option<Ty> {
@@ -45,12 +54,34 @@ pub struct FnData {
     pub desc: Option<String>,
 }
 
-impl From<FnData> for Ty {
+impl From<FnData> for FnDecl {
     fn from(value: FnData) -> Self {
-        Ty::func(FunctionSignature {
-            ret: Ty::from(value.ret_type),
-            params: value.params.into_iter().map(Ty::from).collect(),
-        })
+        // The format string commands, and the old string commands that take
+        // string IDs, are the only ones that accept strings as numbers.
+        let strings_as_numbers = value.params.len() >= 20 || value.name.starts_with("sv_");
+        let params = value
+            .params
+            .into_iter()
+            .map(|x| {
+                let ty = Ty::from(x.r#type);
+                let ty = if strings_as_numbers && ty == Ty::number() {
+                    ty.union(&Ty::string())
+                } else {
+                    ty
+                };
+                Param { ty: TyPat::Ty(ty), optional: x.optional, variadic: false }
+            })
+            .collect();
+        let mut decl = FnDecl {
+            name: value.name,
+            overloads: vec![Overload { params, ret: TyPat::Ty(value.ret_type.return_ty()) }],
+            source: DeclSource::Bundled,
+            receiver: value.req_ref.then_some(Ty::forms(form_sets::REFERENCE)),
+            callee: None,
+            guard: None,
+        };
+        decl.apply_tables();
+        decl
     }
 }
 
@@ -59,13 +90,6 @@ pub struct FnParamData {
     r#type: TypeName,
     name: Option<String>,
     optional: bool,
-}
-
-impl From<FnParamData> for Ty {
-    fn from(value: FnParamData) -> Self {
-        let ty = Ty::from(value.r#type);
-        if value.optional { ty.union(&Ty::void()) } else { ty }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -155,6 +179,18 @@ pub enum TypeName {
     VariableName,
     WeatherID,
     WorldSpace,
+}
+
+impl TypeName {
+    /// The type a function with this return type evaluates to. `Float` is
+    /// NVSE's default return type, which functions also use to return a
+    /// form as its ID.
+    fn return_ty(self) -> Ty {
+        match self {
+            Self::Float => Ty::number().union(&Ty::ref_()),
+            x => x.into(),
+        }
+    }
 }
 
 impl From<TypeName> for Ty {

@@ -16,7 +16,7 @@ use ty::{Symbol, Ty};
 
 use crate::{
     doc::{Doc, DocMeta},
-    game_data::{FnData, FormData, GlobalsDatabase, GlobalsDatabaseId},
+    game_data::{FnData, FormData, FormType, GlobalsDatabase, GlobalsDatabaseId},
     hir::*,
     tree_builder::parse_str,
 };
@@ -56,8 +56,8 @@ impl Database {
                 let db = self.add_globals_db($name);
                 for f in forms {
                     let edid = f.edid.clone();
-                    self[db].add_global(edid.clone(), Ty::form(f.type_));
-                    self.globals.insert(edid.clone(), Symbol::Global(db, edid));
+                    self[db].add_global(edid.clone(), form_ty(f.type_));
+                    self.globals.insert(fold_name(&edid), Symbol::Global(db, edid));
                 }
             };
         }
@@ -82,6 +82,17 @@ impl Database {
         load!("TaleOfTwoWastelands.esm");
         load!("YUPTTW.esm");
 
+        // The player's reference is hardcoded rather than in any plugin.
+        let db = self.add_globals_db("Hardcoded forms");
+        for name in ["player", "PlayerREF"] {
+            self[db].add_global(name.into(), Ty::form(FormType::ACHR));
+            self.globals.insert(fold_name(name), Symbol::Global(db, name.into()));
+        }
+
+        self.load_functions();
+    }
+
+    pub fn load_functions(&mut self) {
         macro_rules! load_fns {
             ($name:literal) => {
                 let data = include_str!(concat!("../resources/functions/", $name, ".json"));
@@ -90,8 +101,11 @@ impl Database {
                 let db = self.add_globals_db($name);
                 for f in forms {
                     let name = f.name.clone();
-                    self[db].add_global(name.clone(), f.into());
-                    self.globals.insert(name.clone(), Symbol::Global(db, name));
+                    if let Some(alias) = &f.alias {
+                        self.globals.insert(fold_name(alias), Symbol::Global(db, name.clone()));
+                    }
+                    self[db].add_fn(f.into());
+                    self.globals.insert(fold_name(&name), Symbol::Global(db, name));
                 }
             };
         }
@@ -105,6 +119,27 @@ impl Database {
         load_fns!("NVSE");
         load_fns!("ShowOffNVSE Plugin");
         load_fns!("ttw_nvse");
+
+        let overrides = self.add_globals_db("Overrides");
+        for mut decl in decl::overrides() {
+            decl.apply_tables();
+            let bundled = self.globals.get(&fold_name(&decl.name)).and_then(|x| match x {
+                Symbol::Global(db, name) => self[*db].fns.get(name),
+                Symbol::Local(..) => None,
+            });
+            decl.receiver = decl.receiver.or(bundled.and_then(|x| x.receiver.clone()));
+
+            let name = decl.name.clone();
+            self[overrides].add_fn(decl);
+            self.globals.insert(fold_name(&name), Symbol::Global(overrides, name));
+        }
+    }
+
+    #[cfg(test)]
+    pub fn add_test_fn(&mut self, db: GlobalsDatabaseId, decl: decl::FnDecl) {
+        let name = decl.name.clone();
+        self[db].add_fn(decl);
+        self.globals.insert(fold_name(&name), Symbol::Global(db, name));
     }
 
     pub fn add_doc(&mut self, doc: TextDocumentItem) -> FileId {
@@ -184,7 +219,8 @@ impl Database {
 
     fn register_script_name(&mut self, file_id: FileId, hir: &Script, script_db: &ScriptDatabase) {
         if let Some(name) = &hir.name {
-            self.globals.insert(name.lookup(script_db).name.clone(), Symbol::Local(file_id, *name));
+            self.globals
+                .insert(fold_name(&name.lookup(script_db).name), Symbol::Local(file_id, *name));
         }
     }
 
@@ -221,11 +257,21 @@ impl Database {
     pub fn set_file_unknowns(&mut self, file_id: FileId, unknowns: HashSet<String>) {
         let gdb_id = self.globals_db("Scriptrunner").unwrap();
 
-        for name in &unknowns {
+        // Sorted, so that the spelling a name is first seen with doesn't
+        // depend on the order of a set.
+        let mut spellings = Vec::from_iter(unknowns);
+        spellings.sort();
+
+        let mut unknowns = HashSet::new();
+        for spelling in spellings {
+            let name = fold_name(&spelling);
+            if !unknowns.insert(name.clone()) {
+                continue;
+            }
+
             *self.unknown_uses.entry(name.clone()).or_default() += 1;
-            self.globals
-                .entry(name.clone())
-                .or_insert_with(|| Symbol::Global(gdb_id, name.clone()));
+            // The key is folded, so the symbol keeps a spelling to show.
+            self.globals.entry(name).or_insert_with(|| Symbol::Global(gdb_id, spelling));
         }
 
         for name in mem::replace(&mut self[file_id].unknowns, unknowns) {
@@ -293,6 +339,20 @@ pub struct FileData {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FileId(pub usize);
 
+/// The key of a global name. Commands, forms and scripts are case-insensitive,
+/// unlike variables.
+pub fn fold_name(name: &str) -> String {
+    name.to_ascii_lowercase()
+}
+
+fn form_ty(form: FormType) -> Ty {
+    match form {
+        // Global variables read as their value.
+        FormType::GLOB => Ty::form(form).union(&Ty::number()),
+        _ => Ty::form(form),
+    }
+}
+
 pub trait Lookup {
     type DB;
     type Output;
@@ -311,6 +371,16 @@ mod test {
             version: 0,
             text: text.into(),
         })
+    }
+
+    #[test]
+    fn unknown_names_keep_a_spelling() {
+        let mut db = Database::new();
+        add_doc(&mut db, "a", "name a; fn () { MyGlobal = 1; myglobal = 2; }");
+        for _ in db.analyze_workspace() {}
+
+        let symbol = db.globals.get("myglobal");
+        assert!(matches!(symbol, Some(Symbol::Global(_, name)) if name == "MyGlobal"));
     }
 
     #[test]
