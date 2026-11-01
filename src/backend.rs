@@ -107,10 +107,6 @@ impl Backend {
             .end(Some(format!("Finished loading workspace {} ms", start.elapsed().as_millis())))
             .await;
 
-        for (i, _) in db.files.iter().enumerate() {
-            self.publish_diagnostics(&db.doc(FileId(i))).await;
-        }
-
         let start = time::Instant::now();
         let progress = ProgressReporter::start(
             &self.client,
@@ -130,13 +126,19 @@ impl Backend {
         progress
             .end(Some(format!("Finished analyzing workspace {} ms", start.elapsed().as_millis())))
             .await;
+
+        for (i, _) in db.files.iter().enumerate() {
+            self.publish_diagnostics(&db.doc(FileId(i))).await;
+        }
     }
 
     pub async fn add_doc(&self, doc: TextDocumentItem) {
         let mut db = self.db.write().await;
         let file_id = db.add_doc(doc);
-        for _ in db.analyze_workspace() {}
-        self.publish_diagnostics(&db.doc(file_id)).await;
+        let analyzed = db.analyze_workspace().map(|x| x.1).collect::<Vec<_>>();
+        for file_id in analyzed {
+            self.publish_diagnostics(&db.doc(file_id)).await;
+        }
         #[cfg(debug_assertions)]
         self.client
             .send_notification::<AstNotification>(AstNotificationParams::new(&db.doc(file_id)))
@@ -154,9 +156,11 @@ impl Backend {
         for change in changes {
             db.update_doc_text(file_id, change.text)
         }
-        for _ in db.analyze_workspace() {}
+        let analyzed = db.analyze_workspace().map(|x| x.1).collect::<Vec<_>>();
+        for file_id in analyzed {
+            self.publish_diagnostics(&db.doc(file_id)).await;
+        }
         let doc = db.doc(file_id);
-        self.publish_diagnostics(&doc).await;
         #[cfg(debug_assertions)]
         self.client.send_notification::<AstNotification>(AstNotificationParams::new(&doc)).await;
         Ok(())

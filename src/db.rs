@@ -28,6 +28,8 @@ pub struct Database {
     pub globals_dbs: Arena<GlobalsDatabase>,
     pub globals_db_name_map: HashMap<String, GlobalsDatabaseId>,
     unknown_uses: HashMap<String, usize>,
+    /// The commands and forms that scripts of the same name hide.
+    shadowed: HashMap<String, Symbol>,
     pub solution: Solution,
 }
 
@@ -39,6 +41,7 @@ impl Database {
             globals_dbs: Arena::new(),
             globals_db_name_map: HashMap::new(),
             unknown_uses: HashMap::new(),
+            shadowed: HashMap::new(),
             solution: Solution::default(),
         };
 
@@ -53,10 +56,10 @@ impl Database {
                 let data = include_str!(concat!("../resources/forms/", $name, ".json"));
                 let forms = serde_json::from_str::<Vec<FormData>>(data).unwrap();
 
-                let db = self.add_globals_db($name);
+                let db = self.add_plugin_globals_db($name);
                 for f in forms {
                     let edid = f.edid.clone();
-                    self[db].add_global(edid.clone(), form_ty(f.type_));
+                    self[db].add_global(edid.clone(), Ty::form(f.type_));
                     self.globals.insert(fold_name(&edid), Symbol::Global(db, edid));
                 }
             };
@@ -159,7 +162,7 @@ impl Database {
         let file_id = FileId(self.files.len());
 
         let (hir, script_db) = lower::lower(&text, file_id, root);
-        self.register_script_name(file_id, &hir, &script_db);
+        let was_bound = self.register_script_name(file_id, &hir, &script_db);
 
         let file_data = FileData {
             meta,
@@ -170,9 +173,17 @@ impl Database {
             name_types: HashMap::new(),
             constraints: vec![],
             unknowns: HashSet::new(),
+            type_diagnostics: vec![],
         };
         self.files.push(file_data);
         self.index_syntax(file_id);
+
+        // The files that use the name were analyzed without the script.
+        if was_bound {
+            for file in &mut self.files {
+                file.meta.modified = true;
+            }
+        }
 
         file_id
     }
@@ -183,14 +194,27 @@ impl Database {
         db
     }
 
+    pub fn add_plugin_globals_db(&mut self, name: &str) -> GlobalsDatabaseId {
+        let db = self.add_globals_db(name);
+        self[db].from_plugin = true;
+        db
+    }
+
     pub fn globals_db(&self, name: &str) -> Option<GlobalsDatabaseId> {
         self.globals_db_name_map.get(name).copied()
     }
 
     pub fn update_doc_text(&mut self, file_id: FileId, new_text: String) {
         let (root, diagnostics) = parse_str(&new_text);
+        let old_script = self.doc(file_id).script_decl();
 
         let (hir, script_db) = lower::lower(&new_text, file_id, root);
+        let name = hir.name.map(|x| fold_name(&x.lookup(&script_db).name));
+        if let Some((old_name, _)) = &old_script
+            && name.as_ref() != Some(old_name)
+        {
+            self.unregister_script_name(file_id, old_name);
+        }
         self.register_script_name(file_id, &hir, &script_db);
 
         self[file_id].meta.diagnostics = diagnostics;
@@ -202,6 +226,13 @@ impl Database {
         self[file_id].name_types.clear();
 
         self.index_syntax(file_id);
+
+        // Other files check their calls against the script's declaration.
+        if self.doc(file_id).script_decl() != old_script {
+            for file in &mut self.files {
+                file.meta.modified = true;
+            }
+        }
     }
 
     fn index_syntax(&mut self, file_id: FileId) {
@@ -217,13 +248,53 @@ impl Database {
         self[file_id].script_db.syntax_to_hir_map = map;
     }
 
-    fn register_script_name(&mut self, file_id: FileId, hir: &Script, script_db: &ScriptDatabase) {
-        if let Some(name) = &hir.name {
-            self.globals
-                .insert(fold_name(&name.lookup(script_db).name), Symbol::Local(file_id, *name));
+    /// Binds a script's name, over anything else that has it. Returns whether
+    /// anything did, as a name that nothing has is a name that nothing uses.
+    fn register_script_name(
+        &mut self,
+        file_id: FileId,
+        hir: &Script,
+        script_db: &ScriptDatabase,
+    ) -> bool {
+        let Some(name) = hir.name else { return false };
+        let key = fold_name(&name.lookup(script_db).name);
+        let unknowns = self.globals_db("Scriptrunner").unwrap();
+
+        let hidden = self.globals.insert(key.clone(), Symbol::Local(file_id, name));
+        let was_bound = hidden.is_some();
+        match hidden {
+            // Another script is found again by its file, and an unknown name
+            // comes back with the files that use it.
+            None | Some(Symbol::Local(..)) => (),
+            Some(Symbol::Global(id, _)) if id == unknowns => (),
+            Some(symbol) => {
+                self.shadowed.insert(key, symbol);
+            }
         }
+
+        was_bound
     }
 
+    /// Unbinds a script's name, giving it back to whatever else has it.
+    fn unregister_script_name(&mut self, file_id: FileId, key: &str) {
+        // Another script of the same name took it over.
+        if !matches!(self.globals.get(key), Some(Symbol::Local(id, _)) if *id == file_id) {
+            return;
+        }
+
+        let other_script = self.files.iter().enumerate().find_map(|(i, file)| {
+            let name = file.hir.name.filter(|_| i != file_id.0)?;
+            let is_same = name.lookup(&file.script_db).name.eq_ignore_ascii_case(key);
+            is_same.then_some(Symbol::Local(FileId(i), name))
+        });
+        match other_script.or_else(|| self.shadowed.remove(key)) {
+            Some(symbol) => self.globals.insert(key.into(), symbol),
+            None => self.globals.remove(key),
+        };
+    }
+
+    /// Analyzes the modified files, yielding each one with the number of files
+    /// in the workspace. The constraints are solved after the last one.
     pub fn analyze_workspace(&mut self) -> impl Iterator<Item = (usize, FileId)> + '_ {
         gen {
             let file_count = self.files.len();
@@ -234,9 +305,8 @@ impl Database {
                 if self[file_id].meta.modified {
                     self.analyze_file(file_id);
                     changed = true;
+                    yield (file_count, file_id);
                 }
-
-                yield (file_count, file_id);
             }
 
             if changed {
@@ -334,6 +404,7 @@ pub struct FileData {
     pub name_types: HashMap<NameId, Ty>,
     pub constraints: Vec<Constraint>,
     pub unknowns: HashSet<String>,
+    pub type_diagnostics: Vec<infer::TypeDiagnostic>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -343,14 +414,6 @@ pub struct FileId(pub usize);
 /// unlike variables.
 pub fn fold_name(name: &str) -> String {
     name.to_ascii_lowercase()
-}
-
-fn form_ty(form: FormType) -> Ty {
-    match form {
-        // Global variables read as their value.
-        FormType::GLOB => Ty::form(form).union(&Ty::number()),
-        _ => Ty::form(form),
-    }
 }
 
 pub trait Lookup {
@@ -371,6 +434,58 @@ mod test {
             version: 0,
             text: text.into(),
         })
+    }
+
+    #[test]
+    fn a_script_gives_back_the_name_it_hid() {
+        let mut db = Database::new();
+        db.load_functions();
+        let is_command =
+            |db: &Database| matches!(db.globals.get("getself"), Some(Symbol::Global(..)));
+        assert!(is_command(&db));
+
+        // Typing `name GetSelfHelper` passes through `name GetSelf`.
+        let file = add_doc(&mut db, "a", "name GetSelf");
+        assert!(matches!(db.globals.get("getself"), Some(Symbol::Local(..))));
+
+        db.update_doc_text(file, "name GetSelfHelper;".into());
+        assert!(is_command(&db));
+        assert!(matches!(db.globals.get("getselfhelper"), Some(Symbol::Local(..))));
+    }
+
+    #[test]
+    fn scripts_of_the_same_name_take_over_from_each_other() {
+        let mut db = Database::new();
+        let a = add_doc(&mut db, "a", "name foo; fn () {}");
+        let b = add_doc(&mut db, "b", "name Foo; fn () {}");
+        let owner = |db: &Database| match db.globals.get("foo") {
+            Some(Symbol::Local(file_id, _)) => Some(*file_id),
+            _ => None,
+        };
+        assert_eq!(owner(&db), Some(b));
+
+        db.update_doc_text(b, "name bar; fn () {}".into());
+        assert_eq!(owner(&db), Some(a));
+
+        // A script that lost the name has nothing to give back.
+        let c = add_doc(&mut db, "c", "name foo; fn () {}");
+        db.update_doc_text(a, "name baz; fn () {}".into());
+        assert_eq!(owner(&db), Some(c));
+
+        db.update_doc_text(c, "name qux; fn () {}".into());
+        assert_eq!(owner(&db), None);
+    }
+
+    #[test]
+    fn a_new_script_is_checked_against_by_its_callers() {
+        let mut db = Database::new();
+        let a = add_doc(&mut db, "a", "name a; fn () { b(\"\"); }");
+        for _ in db.analyze_workspace() {}
+        assert_eq!(db[a].type_diagnostics, []);
+
+        add_doc(&mut db, "b", "name b; fn (int x) {}");
+        for _ in db.analyze_workspace() {}
+        assert_eq!(db[a].type_diagnostics.len(), 1);
     }
 
     #[test]

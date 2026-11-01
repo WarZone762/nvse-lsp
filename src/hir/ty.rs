@@ -28,6 +28,15 @@ pub enum Symbol {
     Global(GlobalsDatabaseId, String),
 }
 
+/// How a value is being used, which decides the conversions open to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// A parameter or operand.
+    Value,
+    /// Storage in a variable, which also takes numbers as form IDs.
+    Variable,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Ty {
     Any,
@@ -159,6 +168,20 @@ impl Ty {
 
     pub fn is_subset(&self, other: &Self) -> bool {
         self.diff(other).is_never()
+    }
+
+    pub fn reaches(&self, target: &Self, kind: Target) -> bool {
+        if self.is_any() || self.is_never() || target.is_any() || target.is_never() {
+            return true;
+        }
+        // Any value is valid as a condition, and bool params are conditions.
+        if *target == Self::bool_() || self.overlaps(target) {
+            return true;
+        }
+        let numeric = Self::number().union(&Self::bool_());
+        self.overlaps(&numeric)
+            && (target.overlaps(&numeric)
+                || (kind == Target::Variable && target.overlaps(&Self::ref_())))
     }
 
     pub fn without_elements(&self) -> Self {
@@ -492,6 +515,26 @@ mod test {
     fn arrays_share_the_empty_array() {
         assert!(Ty::array(Ty::string()).overlaps(&Ty::array(Ty::number())));
         assert!(!Ty::array(Ty::string()).overlaps(&Ty::string()));
+    }
+
+    #[test]
+    fn reaches_follows_the_conversion_rules() {
+        use Target::*;
+
+        let ref_ = Ty::ref_();
+        let number = Ty::number();
+        assert!(number.reaches(&ref_, Variable));
+        assert!(Ty::bool_().reaches(&ref_, Variable));
+        assert!(!number.reaches(&ref_, Value));
+        assert!(!ref_.reaches(&number, Value));
+        assert!(!ref_.reaches(&number, Variable));
+        assert!(Ty::bool_().reaches(&number, Value));
+        assert!(number.reaches(&Ty::bool_(), Value));
+        assert!(ref_.reaches(&Ty::bool_(), Value));
+        assert!(number.union(&ref_).reaches(&ref_, Value));
+        assert!(!Ty::string().reaches(&number, Value));
+        assert!(Ty::Any.reaches(&number, Value));
+        assert!(Ty::never().reaches(&number, Value));
     }
 
     #[test]

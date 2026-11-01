@@ -8,6 +8,7 @@ use crate::{
         Expr, HirNode,
         constraint::{ExprTy, TvRoot, TyVar},
         solve::ResolvedTy,
+        ty::Symbol,
     },
 };
 
@@ -41,7 +42,16 @@ impl Doc<'_> {
         match node {
             HirNode::Expr(x) => {
                 let Expr::NameRef(name) = x.lookup(&self.script_db) else { return None };
-                Some((name.name.clone(), self.types.get(&x)?.clone()))
+                let expr_ty = self.types.get(&x)?;
+                // A form from a plugin proves nothing, but still has a type to
+                // show.
+                let form = match self.resolve(node) {
+                    Some(Symbol::Global(gdb_id, name)) if expr_ty.ty.is_any() => {
+                        self.db[gdb_id].get(&name).map(|x| ExprTy::new(x, None))
+                    }
+                    _ => None,
+                };
+                Some((name.name.clone(), form.unwrap_or_else(|| expr_ty.clone())))
             }
             HirNode::Name(x) => {
                 let name = x.lookup(&self.script_db).name.clone();
@@ -52,7 +62,7 @@ impl Doc<'_> {
                     TyVar::new(TvRoot::Local(self.file_id, x))
                 };
 
-                Some((name, ExprTy { ty: x.type_(self), tv: Some(tv) }))
+                Some((name, ExprTy::new(x.type_(self), Some(tv))))
             }
             _ => None,
         }
@@ -71,7 +81,11 @@ fn label(resolved: &ResolvedTy) -> &'static str {
 mod test {
     use tower_lsp::lsp_types::{HoverContents, MarkedString, Position, TextDocumentItem, Url};
 
-    use crate::db::{Database, FileId};
+    use crate::{
+        db::{Database, FileId},
+        game_data::FormType,
+        hir::ty::{Symbol, Ty},
+    };
 
     const MARKER: char = '§';
 
@@ -280,6 +294,15 @@ mod test {
     #[test]
     fn method_receivers_are_bounded() {
         assert_eq!(hover_fns("name a; fn () { §x.GetDead(); }"), "Actor x (inferred)");
+    }
+
+    #[test]
+    fn plugin_forms_show_their_type() {
+        let mut db = Database::new();
+        let gdb = db.add_plugin_globals_db("test");
+        db[gdb].add_global("MyCell".into(), Ty::form(FormType::CELL));
+        db.globals.insert("mycell".into(), Symbol::Global(gdb, "MyCell".into()));
+        assert_eq!(hover_db(&mut db, &["name a; fn () { §mycell; }"]), "CELL mycell");
     }
 
     #[test]

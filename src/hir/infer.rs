@@ -9,11 +9,13 @@ use itertools::Itertools;
 use super::{
     constraint::{Constraint, ExprTy, TvRoot, TyVar},
     decl::{self, FnDecl, FnDeclRef, FormTypeGuard, Guard, GuardTarget, Overload, TyPat},
+    ty::Target,
     *,
 };
 use crate::{
     doc::Doc,
     game_data::{FormType, form_sets},
+    hir::decl::DeclSource,
 };
 
 pub fn infer(doc: &Doc<'_>) -> InferResult {
@@ -31,6 +33,7 @@ struct InferCtx<'a> {
     inferred: HashMap<ExprId, ExprTy>,
     constraints: Vec<Constraint>,
     unknowns: HashSet<String>,
+    diagnostics: Vec<TypeDiagnostic>,
     fn_bodies: Vec<FnBody>,
     env: Env,
     loops: Vec<Loop>,
@@ -53,6 +56,7 @@ struct Env {
 struct EnvEntry {
     ty: Ty,
     guarded: bool,
+    source: DeclSource,
 }
 
 #[derive(Debug, Default)]
@@ -86,8 +90,11 @@ struct FnBody {
 
 enum NameBinding {
     Local(NameId),
-    Script(FileId, NameId),
+    Script(FileId),
     Declared(Ty),
+    /// A form from a plugin. Without a load order nothing proves that the name
+    /// means this form, so all it can do is show on hover.
+    PluginForm,
     /// A declared function, which never gets a type variable.
     Fn(FnDeclRef),
     Unknown,
@@ -113,6 +120,7 @@ impl<'a> InferCtx<'a> {
             inferred: HashMap::new(),
             constraints: vec![],
             unknowns: HashSet::new(),
+            diagnostics: vec![],
             fn_bodies: vec![],
             env: Env::default(),
             loops: vec![],
@@ -404,7 +412,9 @@ impl<'a> InferCtx<'a> {
 
     fn stmt_for_range(&mut self, node: &ForRangeStmt) {
         let iterable = self.expr(node.iterable);
-        self.upper_bound(&iterable, Ty::ref_().union(&array_or_string()));
+        let target = Ty::ref_().union(&array_or_string());
+        self.upper_bound(&iterable, target.clone());
+        self.check_operand(node.iterable, &iterable, &target);
         let elem = element_of(&iterable);
 
         match &node.pat {
@@ -603,14 +613,16 @@ impl<'a> InferCtx<'a> {
     }
 
     fn entry(&self, env: &Env, name: NameId) -> EnvEntry {
-        env.vars
-            .get(&name)
-            .cloned()
-            .unwrap_or(EnvEntry { ty: self.declared_ty(name), guarded: false })
+        env.vars.get(&name).cloned().unwrap_or(EnvEntry {
+            ty: self.declared_ty(name),
+            guarded: false,
+            source: DeclSource::User,
+        })
     }
 
     fn set_entry(&self, env: &mut Env, name: NameId, entry: EnvEntry) {
-        if !entry.guarded && entry.ty == self.declared_ty(name) {
+        if !entry.guarded && entry.source == DeclSource::User && entry.ty == self.declared_ty(name)
+        {
             env.vars.remove(&name);
         } else {
             env.vars.insert(name, entry);
@@ -625,7 +637,8 @@ impl<'a> InferCtx<'a> {
             };
             // An impossible branch proves nothing worth reporting on.
             if !ty.is_never() && ty != self.entry(&env, name).ty {
-                self.set_entry(&mut env, name, EnvEntry { ty, guarded: true });
+                let source = self.entry(&env, name).source;
+                self.set_entry(&mut env, name, EnvEntry { ty, guarded: true, source });
             }
         }
         env
@@ -647,7 +660,8 @@ impl<'a> InferCtx<'a> {
             let entry = if ty == before.ty {
                 before
             } else {
-                EnvEntry { ty, guarded: x.guarded || y.guarded }
+                let source = x.source.least_trusted(y.source);
+                EnvEntry { ty, guarded: x.guarded || y.guarded, source }
             };
             self.set_entry(&mut env, *name, entry);
         }
@@ -656,13 +670,49 @@ impl<'a> InferCtx<'a> {
 
     /// Records what a variable holds after a value is stored in it. A value
     /// that had to convert leaves the variable with its storage type.
-    fn store(&mut self, name: NameId, ty: &Ty) {
+    fn store(&mut self, name: NameId, expr_ty: &ExprTy) {
         let declared = self.declared_ty(name);
-        let stored = ty.intersect(&declared);
-        let ty = if stored.is_never() { declared } else { stored };
+
+        let stored = expr_ty.ty.intersect(&declared);
+        let ty = if stored.is_never() { declared } else { stored }.without_elements();
+
         let mut env = mem::take(&mut self.env);
-        self.set_entry(&mut env, name, EnvEntry { ty: ty.without_elements(), guarded: false });
+        self.set_entry(&mut env, name, EnvEntry { ty, guarded: false, source: expr_ty.source });
         self.env = env;
+    }
+
+    fn report(&mut self, node: ExprId, msg: String, source: DeclSource) {
+        let Some(ast) = node.node(self.script_db).map(|x| x.syntax().clone()) else { return };
+        if self.quiet == 0 {
+            let (offset, len) = (ast.offset, ast.end() - ast.offset);
+            self.diagnostics.push(TypeDiagnostic { msg, offset, len, source });
+        }
+    }
+
+    fn check(
+        &mut self,
+        node: ExprId,
+        expr_ty: &ExprTy,
+        target: &Ty,
+        kind: Target,
+        source: DeclSource,
+    ) {
+        if !expr_ty.ty.reaches(target, kind) {
+            let msg = format!("Cannot convert from {} to {target}", expr_ty.ty);
+            self.report(node, msg, source.least_trusted(expr_ty.source));
+        }
+    }
+
+    fn check_operand(&mut self, node: ExprId, expr_ty: &ExprTy, target: &Ty) {
+        self.check(node, expr_ty, target, Target::Value, DeclSource::User);
+    }
+
+    fn check_operator(&mut self, node: ExprId, valid: bool, lhs: &ExprTy, rhs: &ExprTy) {
+        if !valid {
+            let (a, b) = (lhs.ty.to_string(), rhs.ty.to_string());
+            let msg = format!("Invalid operand types {a} and {b}");
+            self.report(node, msg, lhs.source.least_trusted(rhs.source));
+        }
     }
 
     fn pat(&mut self, node: &Pat, expr_ty: &ExprTy) {
@@ -689,13 +739,15 @@ impl<'a> InferCtx<'a> {
         let tv = TyVar::new(TvRoot::Local(self.file_id, var_decl.name));
 
         let decl_ty = self.declared_ty(var_decl.name);
-        self.upper_bound(&ExprTy { ty: Ty::Any, tv: Some(tv.clone()) }, decl_ty);
+        self.upper_bound(&ExprTy::new(Ty::Any, Some(tv.clone())), decl_ty);
 
         match var_decl.init {
             Some(init) => {
                 let expr_ty = self.expr(init);
+                let declared = self.declared_ty(var_decl.name);
+                self.check(init, &expr_ty, &declared, Target::Variable, DeclSource::User);
                 self.sink(&expr_ty, tv);
-                self.store(var_decl.name, &expr_ty.ty);
+                self.store(var_decl.name, &expr_ty);
             }
             None => {
                 self.env.vars.remove(&var_decl.name);
@@ -706,7 +758,7 @@ impl<'a> InferCtx<'a> {
     fn expr(&mut self, node: ExprId) -> ExprTy {
         let expr_ty = match node.lookup(self.script_db) {
             Expr::Missing => ExprTy::any(),
-            Expr::Bin(x) => self.expr_bin(x),
+            Expr::Bin(x) => self.expr_bin(x, node),
             Expr::Ternary(x) => self.expr_ternary(x, node),
             Expr::Unary(x) => self.expr_unary(x, node),
             Expr::Postfix(x) => self.expr_postfix(x),
@@ -740,12 +792,12 @@ impl<'a> InferCtx<'a> {
         expr_ty
     }
 
-    fn expr_bin(&mut self, node: &BinExpr) -> ExprTy {
+    fn expr_bin(&mut self, node: &BinExpr, id: ExprId) -> ExprTy {
         match node.op {
             BinOpKind::Eq => {
                 let rhs = self.expr(node.rhs);
                 let lhs = self.expr(node.lhs);
-                self.assign(node.lhs, &lhs, &rhs);
+                self.assign(node.lhs, node.rhs, &lhs, &rhs);
                 rhs
             }
             BinOpKind::PlusEq
@@ -758,8 +810,9 @@ impl<'a> InferCtx<'a> {
             | BinOpKind::AmpersandEq => {
                 let rhs = self.expr(node.rhs);
                 let lhs = self.expr(node.lhs);
-                let expr_ty = ExprTy::from(self.arithmetic(compound_op(node.op), &lhs, &rhs));
-                self.assign(node.lhs, &lhs, &expr_ty);
+                let expr_ty =
+                    ExprTy::from(self.arithmetic(compound_op(node.op), id, node, &lhs, &rhs));
+                self.assign(node.lhs, node.rhs, &lhs, &expr_ty);
 
                 expr_ty
             }
@@ -775,13 +828,14 @@ impl<'a> InferCtx<'a> {
             | BinOpKind::Gt2 => {
                 let lhs = self.expr(node.lhs);
                 let rhs = self.expr(node.rhs);
-                ExprTy::from(self.arithmetic(node.op, &lhs, &rhs))
+                ExprTy::from(self.arithmetic(node.op, id, node, &lhs, &rhs))
             }
             BinOpKind::Eq2 | BinOpKind::ExclamationEq => {
                 let lhs = self.expr(node.lhs);
                 let rhs = self.expr(node.rhs);
                 self.upper_bound(&lhs, equality_operand(&rhs.ty));
                 self.upper_bound(&rhs, equality_operand(&lhs.ty));
+                self.check_operator(id, equality_is_valid(&lhs.ty, &rhs.ty), &lhs, &rhs);
                 ExprTy::from(Ty::bool_())
             }
             BinOpKind::Lt | BinOpKind::LtEq | BinOpKind::Gt | BinOpKind::GtEq => {
@@ -789,6 +843,7 @@ impl<'a> InferCtx<'a> {
                 let rhs = self.expr(node.rhs);
                 self.upper_bound(&lhs, comparison_operand(&rhs.ty));
                 self.upper_bound(&rhs, comparison_operand(&lhs.ty));
+                self.check_operator(id, comparison_is_valid(&lhs.ty, &rhs.ty), &lhs, &rhs);
                 ExprTy::from(Ty::bool_())
             }
             BinOpKind::Vbar2 | BinOpKind::Ampersand2 => {
@@ -810,7 +865,14 @@ impl<'a> InferCtx<'a> {
         }
     }
 
-    fn arithmetic(&mut self, op: BinOpKind, lhs: &ExprTy, rhs: &ExprTy) -> Ty {
+    fn arithmetic(
+        &mut self,
+        op: BinOpKind,
+        id: ExprId,
+        node: &BinExpr,
+        lhs: &ExprTy,
+        rhs: &ExprTy,
+    ) -> Ty {
         let number = Ty::number();
         let number_or_string = number.union(&Ty::string());
 
@@ -819,11 +881,15 @@ impl<'a> InferCtx<'a> {
                 let ty = plus_operand(&lhs.ty).intersect(&plus_operand(&rhs.ty));
                 self.upper_bound(lhs, ty.clone());
                 self.upper_bound(rhs, ty.clone());
+                let valid = !ty.is_never() || lhs.ty.is_never() || rhs.ty.is_never();
+                self.check_operator(id, valid, lhs, rhs);
                 if ty.is_never() { number_or_string } else { ty }
             }
             BinOpKind::Asterisk => {
                 self.upper_bound(lhs, number_or_string.clone());
                 self.upper_bound(rhs, number.clone());
+                self.check_operand(node.lhs, lhs, &number_or_string);
+                self.check_operand(node.rhs, rhs, &number);
                 if lhs.ty.is_subset(&Ty::string()) {
                     Ty::string()
                 } else if lhs.ty.overlaps(&Ty::string()) {
@@ -835,18 +901,22 @@ impl<'a> InferCtx<'a> {
             _ => {
                 self.upper_bound(lhs, number.clone());
                 self.upper_bound(rhs, number.clone());
+                self.check_operand(node.lhs, lhs, &number);
+                self.check_operand(node.rhs, rhs, &number);
                 number
             }
         }
     }
 
-    fn assign(&mut self, target: ExprId, lhs: &ExprTy, rhs: &ExprTy) {
+    fn assign(&mut self, target: ExprId, value: ExprId, lhs: &ExprTy, rhs: &ExprTy) {
         // The variable might be narrowed, which doesn't change where it stores.
         if let Expr::NameRef(x) = target.lookup(self.script_db)
             && let Some(name) = self.local_name(x)
         {
+            let declared = self.declared_ty(name);
+            self.check(value, rhs, &declared, Target::Variable, DeclSource::User);
             self.sink(rhs, TyVar::new(TvRoot::Local(self.file_id, name)));
-            self.store(name, &rhs.ty);
+            self.store(name, rhs);
 
             return;
         }
@@ -869,7 +939,9 @@ impl<'a> InferCtx<'a> {
         match node.op {
             UnaryOpKind::Dollar => ExprTy::from(Ty::string()),
             UnaryOpKind::NumSign => {
-                self.upper_bound(&operand, Ty::number().union(&Ty::string()));
+                let target = Ty::number().union(&Ty::string());
+                self.upper_bound(&operand, target.clone());
+                self.check_operand(node.operand, &operand, &target);
                 ExprTy::from(Ty::number())
             }
             UnaryOpKind::Exclamation => ExprTy::from(Ty::bool_()),
@@ -879,16 +951,19 @@ impl<'a> InferCtx<'a> {
             | UnaryOpKind::Plus2
             | UnaryOpKind::Minus2 => {
                 self.upper_bound(&operand, Ty::number());
+                self.check_operand(node.operand, &operand, &Ty::number());
                 ExprTy::from(Ty::number())
             }
             UnaryOpKind::Asterisk => {
-                self.upper_bound(&operand, Ty::map(Ty::Any, Ty::Any));
+                let target = Ty::map(Ty::Any, Ty::Any);
+                self.upper_bound(&operand, target.clone());
+                self.check_operand(node.operand, &operand, &target);
                 element_of(&operand)
             }
             UnaryOpKind::Ampersand => {
                 let tv = self.temp(id, 0);
                 self.sink(&operand, tv.elem());
-                ExprTy { ty: Ty::array(Ty::Any), tv: Some(tv) }
+                ExprTy::new(Ty::array(Ty::Any), Some(tv))
             }
             UnaryOpKind::Unknown => ExprTy::any(),
         }
@@ -897,6 +972,7 @@ impl<'a> InferCtx<'a> {
     fn expr_postfix(&mut self, node: &PostfixExpr) -> ExprTy {
         let operand = self.expr(node.operand);
         self.upper_bound(&operand, Ty::number());
+        self.check_operand(node.operand, &operand, &Ty::number());
         ExprTy::from(Ty::number())
     }
 
@@ -921,18 +997,20 @@ impl<'a> InferCtx<'a> {
         self.sink(&true_ty, tv.clone());
         self.sink(&false_ty, tv.clone());
 
-        ExprTy { ty: true_ty.ty.union(&false_ty.ty), tv: Some(tv) }
+        ExprTy::new(true_ty.ty.union(&false_ty.ty), Some(tv))
+            .with_source(true_ty.source.least_trusted(false_ty.source))
     }
 
     fn expr_field(&mut self, node: &FieldExpr) -> ExprTy {
         let lhs = self.expr(node.lhs);
         self.upper_bound(&lhs, Ty::ref_());
+        self.check_operand(node.lhs, &lhs, &Ty::ref_());
         let Expr::NameRef(name) = node.field.lookup(self.script_db) else {
             return ExprTy::any();
         };
 
         let base = self.field_base(node.lhs, &lhs);
-        let expr_ty = ExprTy { ty: Ty::Any, tv: base.and_then(|x| x.field(&name.name)) };
+        let expr_ty = ExprTy::new(Ty::Any, base.and_then(|x| x.field(&name.name)));
         self.inferred.insert(node.field, expr_ty.clone());
 
         expr_ty
@@ -954,11 +1032,13 @@ impl<'a> InferCtx<'a> {
         let lhs = self.expr(node.lhs);
         let key = self.expr(node.subscript);
 
+        self.check_operand(node.lhs, &lhs, &array_or_string());
         if matches!(node.subscript.lookup(self.script_db), Expr::Bin(x) if x.op == BinOpKind::Colon)
         {
             self.upper_bound(&lhs, array_or_string());
-            return ExprTy::from(lhs.ty.intersect(&array_or_string()));
+            return ExprTy::from(lhs.ty.intersect(&array_or_string())).with_source(lhs.source);
         }
+        self.check_operand(node.subscript, &key, &Ty::number().union(&Ty::string()));
 
         if key.ty.is_subset(&Ty::string()) {
             self.upper_bound(&lhs, Ty::map(Ty::Any, Ty::Any));
@@ -983,8 +1063,14 @@ impl<'a> InferCtx<'a> {
                 };
 
                 let binding = self.global_binding(name);
-                let callee = self.binding_ty(&binding, name);
+                let target = match &binding {
+                    NameBinding::Fn(decl) => decl.receiver.clone().map(|x| (x, decl.source)),
+                    _ => None,
+                };
+                let (target, source) = target.unwrap_or((Ty::ref_(), DeclSource::User));
+                self.check(x.lhs, &receiver, &target, Target::Value, source);
 
+                let callee = self.binding_ty(&binding, name);
                 self.inferred.insert(x.field, callee.clone());
                 self.inferred.insert(node.lhs, callee.clone());
 
@@ -1002,18 +1088,20 @@ impl<'a> InferCtx<'a> {
 
         let args = node.args.iter().map(|x| self.expr(*x)).collect_vec();
         match binding {
-            NameBinding::Fn(decl) => self.declared_call(&decl, receiver.as_ref(), &args, id),
+            NameBinding::Fn(decl) => self.declared_call(&decl, receiver.as_ref(), node, &args, id),
             _ => {
                 // A call is what proves that a value is a function.
                 self.upper_bound(&callee, any_function());
+                if let Some(sig) = callee.ty.as_func() {
+                    self.check_function_args(sig, node, &args, 0);
+                }
                 for (i, arg) in args.iter().enumerate() {
                     self.sink(arg, callee.tv.as_ref().and_then(|x| x.param(i)));
                 }
-
-                ExprTy {
-                    ty: callee.ty.as_func().map(|x| x.ret.clone()).unwrap_or(Ty::Any),
-                    tv: callee.tv.and_then(|x| x.ret()),
-                }
+                ExprTy::new(
+                    callee.ty.as_func().map(|x| x.ret.clone()).unwrap_or(Ty::Any),
+                    callee.tv.and_then(|x| x.ret()),
+                )
             }
         }
     }
@@ -1022,6 +1110,7 @@ impl<'a> InferCtx<'a> {
         &mut self,
         decl: &FnDecl,
         receiver: Option<&ExprTy>,
+        node: &CallExpr,
         args: &[ExprTy],
         id: ExprId,
     ) -> ExprTy {
@@ -1032,38 +1121,124 @@ impl<'a> InferCtx<'a> {
         let fitting = fitting_overloads(decl, args);
         // Inference can't say which of several overloads a call meant.
         let expr_ty = match fitting.as_slice() {
-            [overload] => self.instantiate(overload, args, id),
+            [overload] => {
+                let params = self.match_args(overload, node, args);
+                self.check_args(decl, &params, node, args);
+                self.instantiate(overload, &params, args, id)
+            }
             overloads => overloads
                 .iter()
                 .map(|x| x.ret.erased())
                 .reduce(|acc, x| acc.union(&x))
                 .map(ExprTy::from)
                 .unwrap_or(ExprTy::any()),
-        };
+        }
+        .with_source(decl.source);
 
         let Some(callee) = decl.callee else { return expr_ty };
         let Some(function) = args.get(callee.index) else { return expr_ty };
         // Calling through a command proves a function the same way.
         self.upper_bound(function, any_function());
+        if let Some(sig) = function.ty.as_func() {
+            self.check_function_args(sig, node, args, callee.first_arg);
+        }
         for (i, arg) in args.iter().skip(callee.first_arg).enumerate() {
             self.sink(arg, function.tv.as_ref().and_then(|x| x.param(i)));
         }
         if !callee.returns {
             return expr_ty;
         }
-        ExprTy {
-            ty: function.ty.as_func().map(|x| x.ret.clone()).unwrap_or(Ty::Any),
-            tv: function.tv.as_ref().and_then(|x| x.ret()),
+        ExprTy::new(
+            function.ty.as_func().map(|x| x.ret.clone()).unwrap_or(Ty::Any),
+            function.tv.as_ref().and_then(|x| x.ret()),
+        )
+        .with_source(function.source)
+    }
+
+    /// The parameter each argument goes to, the way NVSE's compiler matches
+    /// them: an argument that doesn't fit an optional parameter moves on to the
+    /// next parameter. Arguments past the last parameter go nowhere, and
+    /// neither do string variables passed by ID, which fit a number without
+    /// being one.
+    fn match_args<'b>(
+        &self,
+        overload: &'b Overload,
+        node: &CallExpr,
+        args: &[ExprTy],
+    ) -> Vec<(usize, &'b decl::Param)> {
+        let mut index = 0;
+        let mut matched = vec![];
+        for (i, arg) in args.iter().enumerate() {
+            while let Some(param) = param_at(overload, index) {
+                // A variadic parameter takes every argument that's left.
+                if !param.variadic {
+                    index += 1;
+                }
+                let target = param.ty.erased().diff(&Ty::void());
+                if arg.ty.reaches(&target, Target::Value) {
+                    matched.push((i, param));
+                    break;
+                }
+                if self.is_string_id(node.args[i], &target) {
+                    break;
+                }
+                // The parameter has to take the argument, and so reports it.
+                if !param.optional || param.variadic {
+                    matched.push((i, param));
+                    break;
+                }
+            }
+        }
+        matched
+    }
+
+    /// Reports the arguments that don't fit the parameter they go to.
+    fn check_args(
+        &mut self,
+        decl: &FnDecl,
+        params: &[(usize, &decl::Param)],
+        node: &CallExpr,
+        args: &[ExprTy],
+    ) {
+        for (i, param) in params {
+            let target = param.ty.erased().diff(&Ty::void());
+            self.check(node.args[*i], &args[*i], &target, Target::Value, decl.source);
+        }
+    }
+
+    /// Numeric parameters also accept string variables, as old string commands
+    /// took strings by integer ID.
+    fn is_string_id(&self, node: ExprId, target: &Ty) -> bool {
+        target.overlaps(&Ty::number())
+            && self.expr_local(node).is_some_and(|x| self.declared_ty(x) == Ty::string())
+    }
+
+    /// Reports arguments to a user function or lambda.
+    fn check_function_args(
+        &mut self,
+        sig: &FunctionSignature,
+        node: &CallExpr,
+        args: &[ExprTy],
+        first_arg: usize,
+    ) {
+        for (i, param) in sig.params.iter().enumerate() {
+            if let Some(arg) = args.get(i + first_arg) {
+                self.check_operand(node.args[i + first_arg], arg, param);
+            }
         }
     }
 
     /// Turns a declaration's types into constraints for one call.
-    fn instantiate(&mut self, overload: &Overload, args: &[ExprTy], id: ExprId) -> ExprTy {
+    fn instantiate(
+        &mut self,
+        overload: &Overload,
+        params: &[(usize, &decl::Param)],
+        args: &[ExprTy],
+        id: ExprId,
+    ) -> ExprTy {
         let mut generics = Generics { id, types: HashMap::new() };
-        for (i, arg) in args.iter().enumerate() {
-            if let Some(param) = param_at(overload, i) {
-                self.bind_arg(&param.ty, arg, &mut generics);
-            }
+        for (i, param) in params {
+            self.bind_arg(&param.ty, &args[*i], &mut generics);
         }
         self.instantiate_ret(&overload.ret, &generics)
     }
@@ -1092,7 +1267,7 @@ impl<'a> InferCtx<'a> {
                 for (i, param) in params.iter().enumerate() {
                     self.bind_tv(param, tv.and_then(|x| x.param(i)), generics);
                 }
-                let ret_ty = ExprTy { ty: Ty::Any, tv: tv.and_then(|x| x.ret()) };
+                let ret_ty = ExprTy::new(Ty::Any, tv.and_then(|x| x.ret()));
                 self.bind_arg(ret, &ret_ty, generics);
             }
         }
@@ -1115,16 +1290,16 @@ impl<'a> InferCtx<'a> {
     fn instantiate_ret(&mut self, pat: &TyPat, generics: &Generics) -> ExprTy {
         match pat {
             TyPat::Ty(ty) => ExprTy::from(ty.clone()),
-            TyPat::Var(var) => ExprTy {
-                ty: generics.types.get(var).cloned().unwrap_or(Ty::Any),
-                tv: Some(self.temp(generics.id, *var)),
-            },
+            TyPat::Var(var) => ExprTy::new(
+                generics.types.get(var).cloned().unwrap_or(Ty::Any),
+                Some(self.temp(generics.id, *var)),
+            ),
             TyPat::Map(key, elem) => {
                 let tv = self.temp(generics.id, GENERIC_RET);
                 let key = self.instantiate_ret(key, generics).ty;
                 let elem_ty = self.instantiate_ret(elem, generics);
                 self.sink(&elem_ty, tv.elem());
-                ExprTy { ty: Ty::map(key, elem_ty.ty), tv: Some(tv) }
+                ExprTy::new(Ty::map(key, elem_ty.ty), Some(tv))
             }
             TyPat::Fn(..) => ExprTy::from(pat.erased()),
         }
@@ -1152,7 +1327,7 @@ impl<'a> InferCtx<'a> {
         let params =
             node.params.iter().map(|p| self.declared_ty(p.lookup(self.script_db).name)).collect();
 
-        ExprTy { ty: Ty::func(FunctionSignature { ret, params }), tv: Some(tv) }
+        ExprTy::new(Ty::func(FunctionSignature { ret, params }), Some(tv))
     }
 
     fn expr_lit_arr(&mut self, node: &LitArr, id: ExprId) -> ExprTy {
@@ -1163,7 +1338,7 @@ impl<'a> InferCtx<'a> {
             self.sink(&expr_ty, tv.elem());
         }
 
-        ExprTy { ty: Ty::array(Ty::Any), tv: Some(tv) }
+        ExprTy::new(Ty::array(Ty::Any), Some(tv))
     }
 
     fn expr_lit_map(&mut self, node: &LitMap, id: ExprId) -> ExprTy {
@@ -1178,13 +1353,13 @@ impl<'a> InferCtx<'a> {
 
         let key = if key.is_never() { Ty::Any } else { key };
 
-        ExprTy { ty: Ty::map(key, Ty::Any), tv: Some(tv) }
+        ExprTy::new(Ty::map(key, Ty::Any), Some(tv))
     }
 
     fn binding(&mut self, name_ref: &NameRef) -> NameBinding {
         match self.doc.resolve_name_ref(name_ref) {
             Some(Symbol::Local(file_id, name)) if self.is_script_name(*file_id, *name) => {
-                NameBinding::Script(*file_id, *name)
+                NameBinding::Script(*file_id)
             }
             Some(Symbol::Local(_, name)) => NameBinding::Local(*name),
             _ => self.global_binding(name_ref),
@@ -1196,11 +1371,15 @@ impl<'a> InferCtx<'a> {
             return NameBinding::Fn(decl);
         }
         match self.doc.db.globals.get(&fold_name(&name_ref.name)) {
-            Some(Symbol::Local(file_id, name)) => NameBinding::Script(*file_id, *name),
-            Some(Symbol::Global(gdb_id, name)) => match self.doc.db[*gdb_id].get(name) {
-                Some(ty) => NameBinding::Declared(ty),
-                None => self.unknown(name_ref),
-            },
+            Some(Symbol::Local(file_id, _)) => NameBinding::Script(*file_id),
+            Some(Symbol::Global(gdb_id, name)) => {
+                let gdb = &self.doc.db[*gdb_id];
+                match gdb.get(name) {
+                    Some(_) if gdb.from_plugin => NameBinding::PluginForm,
+                    Some(ty) => NameBinding::Declared(ty),
+                    None => self.unknown(name_ref),
+                }
+            }
             None => self.unknown(name_ref),
         }
     }
@@ -1221,15 +1400,16 @@ impl<'a> InferCtx<'a> {
                 // Narrowed values contribute their flow type, so that a guarded
                 // use doesn't bound the variable everywhere.
                 let tv = TyVar::new(TvRoot::Local(self.file_id, *name));
-                ExprTy { ty: entry.ty, tv: (!entry.guarded).then_some(tv) }
+                ExprTy::new(entry.ty, (!entry.guarded).then_some(tv)).with_source(entry.source)
             }
-            NameBinding::Script(file_id, _) => ExprTy {
-                ty: self.doc.db.doc(*file_id).script_ty(),
-                tv: Some(TyVar::global(&name_ref.name)),
-            },
-            NameBinding::Declared(ty) => ExprTy::from(ty.clone()),
+            NameBinding::Script(file_id) => ExprTy::new(
+                self.doc.db.doc(*file_id).script_ty(),
+                Some(TyVar::global(&name_ref.name)),
+            ),
+            NameBinding::Declared(ty) => ExprTy::from(ty.clone()).with_source(DeclSource::Override),
+            NameBinding::PluginForm => ExprTy::any(),
             NameBinding::Fn(decl) => ExprTy::from(decl.ty()),
-            NameBinding::Unknown => ExprTy { ty: Ty::Any, tv: Some(TyVar::global(&name_ref.name)) },
+            NameBinding::Unknown => ExprTy::new(Ty::Any, Some(TyVar::global(&name_ref.name))),
         }
     }
 
@@ -1244,6 +1424,7 @@ impl<'a> InferCtx<'a> {
             name_types: self.declared,
             constraints: self.constraints,
             unknowns: self.unknowns,
+            diagnostics: self.diagnostics,
         }
     }
 }
@@ -1297,6 +1478,11 @@ fn fn_decl_ty(node: &FnDeclItem, script_db: &ScriptDatabase) -> Ty {
 }
 
 impl Doc<'_> {
+    pub fn script_decl(&self) -> Option<(String, Ty)> {
+        let name = self.hir.name?.lookup(&self.script_db).name.as_str();
+        Some((fold_name(name), self.script_ty()))
+    }
+
     pub fn script_ty(&self) -> Ty {
         let script_db = &self.script_db;
         self.hir
@@ -1357,7 +1543,7 @@ fn element_of(expr_ty: &ExprTy) -> ExprTy {
         }
     };
 
-    ExprTy { ty, tv: expr_ty.tv.as_ref().and_then(|x| x.elem()) }
+    ExprTy::new(ty, expr_ty.tv.as_ref().and_then(|x| x.elem())).with_source(expr_ty.source)
 }
 
 fn key_of(ty: &Ty) -> Ty {
@@ -1387,6 +1573,29 @@ fn compound_op(op: BinOpKind) -> BinOpKind {
     }
 }
 
+fn numeric() -> Ty {
+    Ty::number().union(&Ty::bool_())
+}
+
+/// Whether NVSE has an equality rule for the operands.
+fn equality_is_valid(lhs: &Ty, rhs: &Ty) -> bool {
+    let both = |ty: &Ty| lhs.overlaps(ty) && rhs.overlaps(ty);
+    lhs.is_never()
+        || rhs.is_never()
+        || both(&numeric())
+        || both(&Ty::string())
+        || both(&Ty::ref_())
+        || both(&Ty::map(Ty::Any, Ty::Any))
+        || (lhs.overlaps(&Ty::ref_()) && rhs.overlaps(&numeric()))
+}
+
+/// Whether NVSE has a comparison rule for the operands.
+fn comparison_is_valid(lhs: &Ty, rhs: &Ty) -> bool {
+    let both = |ty: &Ty| lhs.overlaps(ty) && rhs.overlaps(ty);
+    lhs.is_never() || rhs.is_never() || both(&numeric()) || both(&Ty::string())
+}
+
+/// The operands `+` accepts alongside a value of this type.
 fn plus_operand(ty: &Ty) -> Ty {
     let number_or_string = Ty::number().union(&Ty::string());
     let ty = if ty.overlaps(&Ty::bool_()) { ty.union(&Ty::number()) } else { ty.clone() };
@@ -1422,6 +1631,17 @@ pub struct InferResult {
     name_types: HashMap<NameId, Ty>,
     constraints: Vec<Constraint>,
     unknowns: HashSet<String>,
+    diagnostics: Vec<TypeDiagnostic>,
+}
+
+/// A value that can't reach where it's used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeDiagnostic {
+    pub msg: String,
+    pub offset: u32,
+    pub len: u32,
+    /// The least trusted declaration behind the error.
+    pub source: DeclSource,
 }
 
 impl InferResult {
@@ -1430,12 +1650,15 @@ impl InferResult {
         file_data.types = self.inferred_types;
         file_data.name_types = self.name_types;
         file_data.constraints = self.constraints;
+        file_data.type_diagnostics = self.diagnostics;
         db.set_file_unknowns(file_id, self.unknowns);
     }
 }
 
 #[cfg(test)]
 mod test {
+    use std::{fs, path::Path};
+
     use tower_lsp::lsp_types::{TextDocumentItem, Url};
 
     use super::*;
@@ -1729,7 +1952,7 @@ mod test {
     fn names_resolve_case_insensitively_and_by_alias() {
         let probes = fn_probes(&body("ref x = call(fn () -> 1); probe(CALL(fn () -> 1));"));
         assert_eq!(probes[0].0, Ty::number());
-        assert!(constraints(&body("gbo();")).len() > 0);
+        assert!(!constraints(&body("gbo();")).is_empty());
         let mut db = Database::new();
         db.load_functions();
         let file_id = add_doc(&mut db, "test", &body("x = gbo(); y = getbaseobject();"));
@@ -1792,6 +2015,239 @@ mod test {
                 .collect(),
             ret: TyPat::Ty(ret),
         }
+    }
+
+    fn diagnostics(text: &str) -> Vec<(String, DeclSource)> {
+        let mut db = Database::new();
+        db.load_functions();
+        let file_id = add_doc(&mut db, "test", text);
+        for _ in db.analyze_workspace() {}
+        db[file_id].type_diagnostics.iter().map(|x| (x.msg.clone(), x.source)).collect()
+    }
+
+    fn errors(stmts: &str) -> Vec<(String, DeclSource)> {
+        diagnostics(&body(stmts))
+    }
+
+    #[test]
+    fn inference_never_causes_an_error() {
+        assert_eq!(errors("foo = 1; string s = foo; int i = foo; ref r = foo;"), []);
+    }
+
+    #[test]
+    fn number_into_a_ref_variable_is_valid() {
+        assert_eq!(errors("ref a = 0; ref b = 5; int i; ref c = i; c = 1; ref d = true;"), []);
+    }
+
+    #[test]
+    fn refs_do_not_coerce_to_number() {
+        assert_eq!(errors("ref r; int i = r;")[0].0, "Cannot convert from ref to number");
+    }
+
+    #[test]
+    fn numbers_do_not_fit_form_params() {
+        assert_eq!(errors("ref x; IsReference(x); IsFormValid(x);"), []);
+        assert_eq!(errors("IsReference(0);").len(), 1);
+    }
+
+    #[test]
+    fn bools_and_numbers_convert() {
+        assert_eq!(errors("int a = true; ref r; int b = IsReference(r); Assert(1);"), []);
+    }
+
+    #[test]
+    fn overlapping_sets_are_not_errors() {
+        assert_eq!(errors("ref r = GetSelf(); r.IsInCombat(); ref x = GetActorValue(1);"), []);
+        assert_eq!(errors("int n = GetActorValue(1); string s = $GetActorValue(1);"), []);
+    }
+
+    #[test]
+    fn disjoint_forms_are_errors() {
+        let errors = errors("ref r; if (IsBaseForm(r)) { r.GetDead(); }");
+        assert_eq!(errors[0].1, DeclSource::Bundled);
+    }
+
+    #[test]
+    fn guards_prevent_errors_on_narrowed_forms() {
+        assert_eq!(errors("ref r; if (r.IsActor()) { r.Kill(); }"), []);
+        assert_eq!(errors("ref r; if (GetType(r) == 42) { r.Kill(); }"), []);
+    }
+
+    #[test]
+    fn conditions_and_bool_params_accept_any_value() {
+        assert_eq!(
+            errors(
+                "array a; string s; ref r; if (a) {} while (s) {} int i = r ? 1 : 2; Assert(a); \
+                 Assert(s); Assert(r);"
+            ),
+            []
+        );
+    }
+
+    #[test]
+    fn diagnostics_carry_their_declaration_source() {
+        assert_eq!(errors("string s = 1;")[0].1, DeclSource::User);
+        assert_eq!(errors("Print(1);")[0].1, DeclSource::Bundled);
+        assert_eq!(errors("ar_Append(1, 2);")[0].1, DeclSource::Override);
+        assert_eq!(errors("ref r = GetSelf(); int x = r;")[0].1, DeclSource::Bundled);
+    }
+
+    #[test]
+    fn sources_follow_values_through_expressions() {
+        assert_eq!(errors("int x = c ? GetSelf() : GetSelf();")[0].1, DeclSource::Bundled);
+        assert_eq!(errors("int x = c ? \"\" : GetSelf();")[0].1, DeclSource::Bundled);
+        assert_eq!(errors("int x = c ? \"\" : \"\";")[0].1, DeclSource::User);
+        assert_eq!(errors("int x = GetTimeStamp()[0:1];")[0].1, DeclSource::Bundled);
+    }
+
+    #[test]
+    fn user_function_params_are_checked() {
+        let script =
+            "name a; fn foo(int x) {} fn () { foo(\"\"); ref f = fn (string s) -> s; call(f, 1); }";
+        assert_eq!(diagnostics(script).len(), 2);
+    }
+
+    #[test]
+    fn operators_follow_nvse_rules() {
+        assert_eq!(errors("string s = \"a\" + \"b\"; int i = 1 + 2; string t = \"a\" * 2;"), []);
+        assert_eq!(errors("ref r; if (r == 0) {} if (r == r) {} string s; if (s < s) {}"), []);
+        assert_eq!(errors("1 + \"a\";").len(), 1);
+        assert_eq!(errors("ref r; r - 1;").len(), 1);
+        assert_eq!(errors("ref r; if (r < 1) {}").len(), 1);
+        assert_eq!(errors("if (1 == \"a\") {}").len(), 1);
+    }
+
+    #[test]
+    fn optional_params_are_skipped_like_the_compiler_does() {
+        assert_eq!(errors("GetFirstRef(\"\");"), []);
+    }
+
+    #[test]
+    fn variadic_params_take_every_argument_left() {
+        let mut db = Database::new();
+        let gdb = db.add_globals_db("test");
+        let numbers = decl::Param { ty: TyPat::Ty(Ty::number()), optional: true, variadic: true };
+        db.add_test_fn(gdb, FnDecl {
+            name: "Foo".into(),
+            overloads: vec![Overload { params: vec![numbers], ret: TyPat::Ty(Ty::number()) }],
+            source: decl::DeclSource::Override,
+            receiver: None,
+            callee: None,
+            guard: None,
+        });
+
+        let file_id = add_doc(&mut db, "test", &body("Foo(); Foo(1, 2); Foo(1, \"a\", \"b\");"));
+        for _ in db.analyze_workspace() {}
+        assert_eq!(db[file_id].type_diagnostics.len(), 2);
+    }
+
+    #[test]
+    fn arguments_are_bounded_by_the_parameter_they_go_to() {
+        let mut db = Database::new();
+        let gdb = db.add_globals_db("test");
+        let param = |ty, optional| decl::Param { ty: TyPat::Ty(ty), optional, variadic: false };
+        db.add_test_fn(gdb, FnDecl {
+            name: "Foo".into(),
+            overloads: vec![Overload {
+                params: vec![param(Ty::number(), true), param(Ty::ref_(), false)],
+                ret: TyPat::Ty(Ty::number()),
+            }],
+            source: decl::DeclSource::Override,
+            receiver: None,
+            callee: None,
+            guard: None,
+        });
+
+        // The first call skips the optional number, and the second passes a
+        // string variable for it by ID.
+        let file_id = add_doc(&mut db, "test", &body("ref r; Foo(r); string s; Foo(s, r);"));
+        for _ in db.analyze_workspace() {}
+        assert_eq!(db[file_id].type_diagnostics, []);
+
+        let is_number =
+            |x: &&Constraint| matches!(x, Constraint::Upper(_, ty) if *ty == Ty::number());
+        assert_eq!(db[file_id].constraints.iter().filter(is_number).count(), 0);
+    }
+
+    #[test]
+    fn plugin_forms_prove_nothing() {
+        let mut db = Database::new();
+        db.load_functions();
+        let gdb = db.add_plugin_globals_db("test");
+        db[gdb].add_global("MyCell".into(), Ty::form(FormType::CELL));
+        db.globals.insert("mycell".into(), Symbol::Global(gdb, "MyCell".into()));
+        let file_id = add_doc(&mut db, "test", &body("int a = mycell + 1; mycell.GetDead();"));
+        for _ in db.analyze_workspace() {}
+        assert_eq!(db[file_id].type_diagnostics, []);
+        assert!(db[file_id].unknowns.is_empty());
+    }
+
+    #[test]
+    fn the_player_is_proven() {
+        let mut db = Database::new();
+        db.load_json();
+        assert_eq!(probes_db(&mut db, &body("probe(PlayerREF);"))[0].0, Ty::form(FormType::ACHR));
+    }
+
+    #[test]
+    fn precedence_matches_nvse() {
+        assert_eq!(errors("int n; string s = n > 0 ? \"a\" : \"b\";"), []);
+        assert_eq!(errors("array a; if (*a == 0) {} int n = -1 + 2; string s = $n + \"\";"), []);
+    }
+
+    /// Fixtures that are syntactically valid but really are badly typed. They
+    /// test the parser, so nothing requires them to compile.
+    const INVALID_FIXTURES: &[(&str, u32)] = &[
+        ("new_compiler/cases/07-expr-unary.gek", 12),
+        ("new_compiler/cases/07-expr-unary.gek", 15),
+        ("new_compiler/cases/format/expr_lambda.gek", 31),
+        ("new_compiler/cases/format/expr_unary_postfix.gek", 29),
+    ];
+
+    #[test]
+    fn test_data_has_no_unexpected_diagnostics() {
+        let mut db = Database::new();
+        db.load_json();
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("test_data");
+        let files = walkdir::WalkDir::new(&root)
+            .into_iter()
+            .filter_map(|x| x.ok())
+            .filter(|x| {
+                x.path().extension().is_some_and(|x| x == "gek" || x == "txt") && x.path().is_file()
+            })
+            .map(|x| {
+                let text = fs::read_to_string(x.path()).unwrap();
+                let name = x.path().strip_prefix(&root).unwrap().display().to_string();
+                (add_doc(&mut db, &name, &text), name)
+            })
+            .collect::<Vec<_>>();
+        assert!(!files.is_empty());
+        for _ in db.analyze_workspace() {}
+
+        // Obscript doesn't parse, and a file that doesn't parse can't be
+        // judged.
+        let mut report = files
+            .iter()
+            .filter(|(file_id, _)| db[*file_id].meta.diagnostics.is_empty())
+            .flat_map(|(file_id, name)| {
+                let doc = db.doc(*file_id);
+                doc.type_diagnostics
+                    .iter()
+                    .map(|x| (name.clone(), doc.pos_at(x.offset).line + 1, x.msg.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .map(|(name, line, msg)| format!("{name}:{line}: {msg}"))
+            .collect::<Vec<_>>();
+        report.sort();
+
+        let expected = INVALID_FIXTURES.iter().map(|(name, line)| format!("{name}:{line}: "));
+        for prefix in expected {
+            let i = report.iter().position(|x| x.starts_with(&prefix));
+            assert!(i.is_some(), "expected a diagnostic at {prefix}");
+            report.remove(i.unwrap());
+        }
+        assert!(report.is_empty(), "{}", report.join("\n"));
     }
 
     #[test]

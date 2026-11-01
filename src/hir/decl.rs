@@ -13,6 +13,17 @@ pub enum DeclSource {
     Override,
 }
 
+impl DeclSource {
+    /// Which of two sources an error resting on both should be blamed on.
+    pub fn least_trusted(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Bundled, _) | (_, Self::Bundled) => Self::Bundled,
+            (Self::Override, _) | (_, Self::Override) => Self::Override,
+            (Self::User, Self::User) => Self::User,
+        }
+    }
+}
+
 /// A declared function. Generics and overloads only exist here, and are never
 /// inferred for user functions.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -277,8 +288,8 @@ pub fn overrides() -> Vec<FnDecl> {
     decls
 }
 
-/// Whether the return of an override is the callee's. Such a function has no
-/// return type of its own, so it's `any` until a call knows the callee.
+/// The return type of an override that returns what its callee returns, which
+/// is `any` until a call knows the callee.
 const CALLEE_RET: &str = "callee";
 
 fn parse_signature(text: &str) -> Option<FnDecl> {

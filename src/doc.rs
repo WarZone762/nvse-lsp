@@ -8,7 +8,7 @@ use crate::{
         BlockId, Database, ExprId, FileData, FileId, ItemId, Lookup, NameId, StmtId, StrShardId,
         VarDeclId, fold_name,
     },
-    hir::{self, Expr, HirNode, ty::Symbol},
+    hir::{self, Expr, HirNode, decl::DeclSource, ty::Symbol},
     syntax_node::Node,
     tree_builder,
 };
@@ -29,16 +29,34 @@ impl Deref for Doc<'_> {
 
 impl Doc<'_> {
     pub fn diagnostics<'a>(&'a self) -> impl Iterator<Item = Diagnostic> + 'a {
-        self.meta.diagnostics.iter().map(|d| {
-            let start = self.pos_at(d.offset);
-            let end = self.pos_at(d.offset + d.len);
-            Diagnostic {
-                range: Range::new(start, end),
-                severity: Some(d.severity),
-                message: d.msg.clone(),
-                ..Default::default()
-            }
-        })
+        let range = |offset, len| Range::new(self.pos_at(offset), self.pos_at(offset + len));
+
+        let syntax = self.meta.diagnostics.iter().map(move |d| Diagnostic {
+            range: range(d.offset, d.len),
+            severity: Some(d.severity),
+            message: d.msg.clone(),
+            ..Default::default()
+        });
+        let types = self.type_diagnostics.iter().map(move |d| Diagnostic {
+            range: range(d.offset, d.len),
+            severity: Some(match d.source {
+                DeclSource::User | DeclSource::Override => DiagnosticSeverity::ERROR,
+                // The bundled declarations have known mistakes.
+                DeclSource::Bundled => DiagnosticSeverity::WARNING,
+            }),
+            message: d.msg.clone(),
+            source: Some(
+                match d.source {
+                    DeclSource::User => "nvse-lsp",
+                    DeclSource::Bundled => "nvse-lsp (bundled declaration)",
+                    DeclSource::Override => "nvse-lsp (override)",
+                }
+                .into(),
+            ),
+            ..Default::default()
+        });
+
+        syntax.chain(types)
     }
 
     pub fn resolve(&self, node: HirNode) -> Option<Symbol> {

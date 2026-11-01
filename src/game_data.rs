@@ -17,11 +17,13 @@ pub struct GlobalsDatabase {
     pub name: String,
     pub type_map: HashMap<String, Ty>,
     pub fns: HashMap<String, FnDeclRef>,
+    /// The forms come from a plugin, which might not be loaded.
+    pub from_plugin: bool,
 }
 
 impl GlobalsDatabase {
     pub fn new(name: String) -> Self {
-        Self { name, type_map: HashMap::new(), fns: HashMap::new() }
+        Self { name, type_map: HashMap::new(), fns: HashMap::new(), from_plugin: false }
     }
 
     pub fn add_global(&mut self, name: String, ty: Ty) {

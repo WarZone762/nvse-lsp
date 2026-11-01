@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use super::{ExprId, FileId, NameId, ty::Ty};
+use crate::hir::decl::DeclSource;
 
 pub const MAX_TV_DEPTH: usize = 4;
 
@@ -74,16 +75,25 @@ pub enum Constraint {
 pub struct ExprTy {
     pub ty: Ty,
     pub tv: Option<TyVar>,
+    pub source: DeclSource,
 }
 
 impl ExprTy {
+    pub fn new(ty: Ty, tv: Option<TyVar>) -> Self {
+        Self { ty, tv, source: DeclSource::User }
+    }
+
     pub fn any() -> Self {
         Self::from(Ty::Any)
+    }
+
+    pub fn with_source(self, source: DeclSource) -> Self {
+        Self { source, ..self }
     }
 }
 
 impl From<Ty> for ExprTy {
     fn from(ty: Ty) -> Self {
-        Self { ty, tv: None }
+        Self::new(ty, None)
     }
 }
