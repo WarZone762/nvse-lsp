@@ -1,0 +1,89 @@
+#:schema https://www.schemastore.org/prek.json
+
+fail_fast = true
+default_stages = ["pre-commit"]
+# Cargo writes the lock file in its own format. No hook rewrites it.
+exclude = { glob = ["Cargo.lock"] }
+
+[[repos]]
+repo = "https://github.com/pre-commit/pre-commit-hooks"
+rev = "v6.0.0"
+
+[[repos.hooks]]
+id = "check-case-conflict"
+priority = 100
+
+[[repos.hooks]]
+id = "check-executables-have-shebangs"
+priority = 100
+
+[[repos.hooks]]
+id = "check-shebang-scripts-are-executable"
+exclude = { glob = ["**/*.rs"] }
+priority = 100
+
+[[repos.hooks]]
+id = "check-merge-conflict"
+priority = 100
+
+[[repos.hooks]]
+id = "check-symlinks"
+priority = 100
+
+[[repos.hooks]]
+id = "debug-statements"
+priority = 100
+
+[[repos.hooks]]
+id = "trailing-whitespace"
+args = ["--markdown-linebreak-ext=md"]
+
+[[repos]]
+repo = "https://github.com/tombi-toml/tombi-pre-commit"
+rev = "v1.9.0"
+
+[[repos.hooks]]
+id = "tombi-format"
+
+[[repos.hooks]]
+id = "tombi-lint"
+
+[[repos]]
+repo = "local"
+
+# default hook will either format commit silently or reject commit, dropping message.
+# dropped message is still in .git/COMMIT_EDITMSG but accidental --amend destroys it permanently.
+# ideal solution would be --diff + exit with non-0 status but it doesn't seem to be possible.
+# instead this just prints file if typos failed
+[[repos.hooks]]
+id = "typos-commit"
+name = "typos in commit message"
+entry = "bash -c 'typos $0 || (cat .git/COMMIT_EDITMSG && exit 1)'"
+language = "rust"
+stages = ["commit-msg"]
+additional_dependencies = ["cli:typos-cli:1.48.0"]
+
+# avoids extra installation since typos-commit already requires custom hook
+[[repos.hooks]]
+id = "typos"
+name = "typos in files"
+entry = "typos"
+args = ["--write-changes", "--force-exclude"]
+language = "rust"
+additional_dependencies = ["cli:typos-cli:1.48.0"]
+
+[[repos.hooks]]
+id = "cargo-fmt"
+name = "cargo fmt"
+entry = "cargo fmt"
+types = ["rust"]
+language = "system"
+pass_filenames = false
+
+[[repos.hooks]]
+id = "cargo-clippy"
+name = "cargo clippy"
+entry = "cargo clippy"
+types = ["rust"]
+language = "system"
+pass_filenames = false
