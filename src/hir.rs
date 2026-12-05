@@ -297,7 +297,7 @@ impl Stmt {
 
 #[derive(Debug, Clone)]
 pub struct ForStmt {
-    pub init: Option<VarDeclId>,
+    pub init: Option<ForInit>,
     pub cond: Option<ExprId>,
     pub loop_expr: Option<ExprId>,
     pub block: BlockId,
@@ -310,6 +310,21 @@ hir_children! {
     child_opt!(cond)
     child_opt!(loop_expr)
     child!(block)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum ForInit {
+    VarDecl(VarDeclId),
+    Expr(ExprId),
+}
+
+impl From<ForInit> for HirNode {
+    fn from(value: ForInit) -> Self {
+        match value {
+            ForInit::VarDecl(x) => x.into(),
+            ForInit::Expr(x) => x.into(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -415,13 +430,14 @@ hir_children! {
 #[derive(Debug, Clone)]
 pub struct VarDeclStmt {
     pub export: bool,
-    pub decl: VarDeclId,
+    /// One for each name the statement declares.
+    pub decls: Vec<VarDeclId>,
     pub node: ast::VarDeclStmt,
 }
 
 hir_children! {
     VarDeclStmt,
-    child!(decl)
+    child_iter!(decls)
 }
 
 #[derive(Debug, Clone)]
@@ -818,6 +834,8 @@ pub enum Pat {
     Literal(ExprId),
     VarDecl(VarDeclId),
     Arr(Vec<Pat>),
+    /// `_`, which matches anything and binds nothing.
+    Wildcard,
 }
 
 impl Pat {
@@ -827,6 +845,7 @@ impl Pat {
             Pat::Literal(x) => Box::new(iter::once(HirNode::from(*x))),
             Pat::VarDecl(x) => Box::new(iter::once(HirNode::from(*x))),
             Pat::Arr(x) => Box::new(x.iter().flat_map(|x| x.children())),
+            Pat::Wildcard => Box::new(iter::empty()),
         }
     }
 }

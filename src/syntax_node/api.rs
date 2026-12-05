@@ -53,10 +53,6 @@ impl Node {
         self.dfs().filter_map(|x| x.token())
     }
 
-    pub fn tokens_within_range(&self, start: u32, end: u32) -> impl Iterator<Item = &Token> {
-        self.leafs().skip_while(move |x| x.offset < start).take_while(move |x| x.end() <= end)
-    }
-
     pub fn token_at_offset(&self, offset: u32) -> Option<&Token> {
         self.leafs().find(|x| x.offset <= offset && offset < x.offset + x.len)
     }

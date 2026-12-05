@@ -238,17 +238,23 @@ impl LanguageServer for Backend {
         let db = self.db.read().await;
         let doc = db.doc(Self::find_file(&db, &params.text_document.uri)?);
 
-        let res = doc.format(params.options);
-
+        // The text only changes when the client applies the edit and says so.
+        let res = doc.format(&params.options);
         drop(db);
-        self.update_doc(params.text_document.uri, vec![TextDocumentContentChangeEvent {
-            text: res[0].new_text.clone(),
-            range: None,
-            range_length: None,
-        }])
-        .await?;
 
-        Ok(Some(res))
+        match res {
+            Ok(edit) => Ok(Some(edit.into_iter().collect())),
+            Err(err) => {
+                let level = match err {
+                    format::FormatError::SyntaxErrors => MessageType::INFO,
+                    format::FormatError::TokensChanged => MessageType::ERROR,
+                };
+                let uri = params.text_document.uri;
+                self.client.log_message(level, format!("not formatting {uri}: {err}")).await;
+
+                Ok(None)
+            }
+        }
     }
 
     async fn hover(&self, params: HoverParams) -> Result<Option<Hover>> {

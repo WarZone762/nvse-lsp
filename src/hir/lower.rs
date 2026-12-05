@@ -102,11 +102,12 @@ impl<'a> LowerCtx<'a> {
     }
 
     fn stmt_var_decl(&mut self, node: ast::VarDeclStmt) -> Option<VarDeclStmt> {
-        Some(VarDeclStmt {
-            export: node.export().is_some(),
-            decl: self.var_decl(node.var_decl())?,
-            node,
-        })
+        let decls = self.var_decls(node.var_decl()?);
+        if decls.is_empty() {
+            return None;
+        }
+
+        Some(VarDeclStmt { export: node.export().is_some(), decls, node })
     }
 
     fn stmt_expr(&mut self, node: ast::ExprStmt) -> Option<ExprStmt> {
@@ -115,7 +116,10 @@ impl<'a> LowerCtx<'a> {
 
     fn stmt_for(&mut self, node: ast::ForStmt) -> Option<ForStmt> {
         Some(ForStmt {
-            init: node.init().and_then(|x| self.var_decl(Some(x))),
+            init: node.init().and_then(|x| match x {
+                ast::ForInit::VarDecl(x) => self.var_decl(Some(x)).map(ForInit::VarDecl),
+                ast::ForInit::Expr(x) => Some(ForInit::Expr(self.expr(Some(x)))),
+            }),
             cond: node.cond().map(|x| self.expr(Some(x))),
             loop_expr: node.loop_expr().map(|x| self.expr(Some(x))),
             block: self.block(node.block())?,
@@ -299,24 +303,42 @@ impl<'a> LowerCtx<'a> {
             ast::Pat::Arr(x) => {
                 Pat::Arr(x.patts().map(|x| self.pat(Some(x))).collect::<Option<_>>()?)
             }
+            // NVSE compares against a name that isn't `_`, which binds
+            // nothing either.
+            ast::Pat::Wildcard(_) => Pat::Wildcard,
         })
     }
 
+    /// The declaration of a parameter or a pattern, which has one name.
     fn var_decl(&mut self, node: Option<ast::VarDecl>) -> Option<VarDeclId> {
-        let var_decl = VarDecl {
-            decl_type: VarDeclType::from(node.as_ref()?.type_()?.kind),
-            name: self.name(node.as_ref()?.name())?,
-            init: node.as_ref()?.init().map(|x| self.expr(Some(x))),
-            node: node?,
-        };
-        let name = var_decl.name.lookup(&self.script_db).name.clone();
-        self.sym_tbl_stack
-            .last_mut()
-            .expect("LowerCtx::var_decl: symbol table stack empty")
-            .map
-            .insert(name, Symbol::Local(self.file_id, var_decl.name));
+        self.var_decls(node?).into_iter().next()
+    }
 
-        Some(self.script_db.add_var_decl(var_decl))
+    /// A declaration for each name, each with its own initializer.
+    fn var_decls(&mut self, node: ast::VarDecl) -> Vec<VarDeclId> {
+        let Some(decl_type) = node.type_().map(|x| VarDeclType::from(x.kind)) else {
+            return vec![];
+        };
+
+        node.declarators()
+            .into_iter()
+            .filter_map(|(name, init)| {
+                let var_decl = VarDecl {
+                    decl_type,
+                    name: self.name(Some(name))?,
+                    init: init.map(|x| self.expr(Some(x))),
+                    node: node.clone(),
+                };
+                let name = var_decl.name.lookup(&self.script_db).name.clone();
+                self.sym_tbl_stack
+                    .last_mut()
+                    .expect("LowerCtx::var_decls: symbol table stack empty")
+                    .map
+                    .insert(name, Symbol::Local(self.file_id, var_decl.name));
+
+                Some(self.script_db.add_var_decl(var_decl))
+            })
+            .collect()
     }
 
     fn name(&mut self, node: Option<ast::Name>) -> Option<NameId> {
@@ -378,5 +400,89 @@ impl<'a> LowerCtx<'a> {
 
     fn pop_sym_tbl(&mut self) -> SymbolTable {
         self.sym_tbl_stack.pop().expect("LowerCtx::pop_sym_tbl: symbol table stack empty")
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::tree_builder::parse_str;
+
+    fn lowered(stmts: &str) -> ScriptDatabase {
+        let text = format!("name a; fn () {{ {stmts} }}");
+        lower(&text, FileId(0), parse_str(&text).0).1
+    }
+
+    /// The three parts of the header of a `for`: the operator of each, `decl`
+    /// for a declaration and `-` for a part that is left out.
+    fn for_header(header: &str) -> String {
+        let db = lowered(&format!("for ({header}) {{}}"));
+        let Some(Stmt::For(node)) = db.stmts.iter().find(|x| matches!(x, Stmt::For(_))) else {
+            panic!("no `for` statement");
+        };
+        let op = |x: ExprId| match x.lookup(&db) {
+            Expr::Bin(x) => format!("{:?}", x.op),
+            x => panic!("not a binary expression: {x:?}"),
+        };
+        let init = node.init.map(|x| match x {
+            ForInit::VarDecl(_) => "decl".into(),
+            ForInit::Expr(x) => op(x),
+        });
+
+        [init, node.cond.map(op), node.loop_expr.map(op)]
+            .map(|x| x.unwrap_or("-".into()))
+            .join("; ")
+    }
+
+    #[test]
+    fn for_headers_keep_their_parts_apart() {
+        assert_eq!(for_header("int i = 0; i < 10; i += 1"), "decl; Lt; PlusEq");
+        assert_eq!(for_header("i = 0; i < 10; i += 1"), "Eq; Lt; PlusEq");
+        assert_eq!(for_header("int i = 0; ; i += 1"), "decl; -; PlusEq");
+        assert_eq!(for_header("int i = 0; i < 10;"), "decl; Lt; -");
+        assert_eq!(for_header("; i < 10;"), "-; Lt; -");
+        assert_eq!(for_header(";; i += 1"), "-; -; PlusEq");
+        assert_eq!(for_header(";;"), "-; -; -");
+    }
+
+    #[test]
+    fn every_name_of_a_declaration_is_declared() {
+        let db = lowered("int a, b, c = 2;");
+        let decls = db
+            .var_decls
+            .iter()
+            .map(|x| (x.name.lookup(&db).name.as_str(), x.decl_type, x.init.is_some()))
+            .collect::<Vec<_>>();
+        assert_eq!(decls, [
+            ("a", VarDeclType::Int, false),
+            ("b", VarDeclType::Int, false),
+            ("c", VarDeclType::Int, true)
+        ]);
+
+        let Some(Stmt::VarDecl(stmt)) = db.stmts.first() else { panic!("no declaration") };
+        assert_eq!(stmt.decls.len(), 3);
+        let mut declared = db.blocks[0].sym_table.map.keys().collect::<Vec<_>>();
+        declared.sort();
+        assert_eq!(declared, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn wildcards_are_patterns() {
+        let db = lowered("match (x) { 1 -> {} _ -> {} } for ([_, int v] in a) {}");
+
+        let Some(Stmt::Match(node)) = db.stmts.iter().find(|x| matches!(x, Stmt::Match(_))) else {
+            panic!("no `match` statement");
+        };
+        assert!(matches!(node.arms.as_slice(), [
+            MatchArm { pat: Pat::Literal(_), .. },
+            MatchArm { pat: Pat::Wildcard, .. }
+        ]));
+
+        let Some(Stmt::ForRange(node)) = db.stmts.iter().find(|x| matches!(x, Stmt::ForRange(_)))
+        else {
+            panic!("no `for` statement");
+        };
+        let Pat::Arr(pats) = &node.pat else { panic!("not an array pattern") };
+        assert!(matches!(pats.as_slice(), [Pat::Wildcard, Pat::VarDecl(_)]));
     }
 }

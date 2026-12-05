@@ -144,8 +144,10 @@ impl Print for StmtId {
 impl Print for ForStmt {
     fn print(&self, p: &mut Printer<'_>) {
         p.push("for (");
-        if let Some(init) = &self.init {
-            init.print(p);
+        match &self.init {
+            Some(ForInit::VarDecl(x)) => x.print(p),
+            Some(ForInit::Expr(x)) => x.print(p),
+            None => (),
         }
         p.push(";");
         if let Some(cond) = &self.cond {
@@ -228,7 +230,7 @@ impl Print for VarDeclStmt {
         if self.export {
             p.push("export ");
         }
-        self.decl.print(p);
+        self.decls.iter().print_delimited(p, ", ");
         p.push(";")
     }
 }
@@ -534,6 +536,7 @@ impl Print for Pat {
                 x.print_delimited(p, ", ");
                 p.push("]");
             }
+            Pat::Wildcard => p.push("_"),
         }
     }
 }

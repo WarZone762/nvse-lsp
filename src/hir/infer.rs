@@ -194,7 +194,7 @@ impl<'a> InferCtx<'a> {
                 self.fn_decl(x, root);
             }
             Item::BlockType(x) => self.in_new_body(None, |ctx| ctx.block(x.block)),
-            Item::VarDecl(x) => self.var_decl(x.decl),
+            Item::VarDecl(x) => self.stmt_var_decl(x),
         }
     }
 
@@ -315,7 +315,7 @@ impl<'a> InferCtx<'a> {
             Stmt::If(x) => self.stmt_if(x),
             Stmt::Match(x) => self.stmt_match(x),
             Stmt::While(x) => self.stmt_while(x),
-            Stmt::VarDecl(x) => self.var_decl(x.decl),
+            Stmt::VarDecl(x) => self.stmt_var_decl(x),
             Stmt::Return(x) => self.stmt_return(x),
             Stmt::Break(_) => self.loop_jump(|x| &mut x.breaks),
             Stmt::Continue(_) => self.loop_jump(|x| &mut x.continues),
@@ -400,9 +400,19 @@ impl<'a> InferCtx<'a> {
         }
     }
 
+    fn stmt_var_decl(&mut self, node: &VarDeclStmt) {
+        for decl in &node.decls {
+            self.var_decl(*decl);
+        }
+    }
+
     fn stmt_for(&mut self, node: &ForStmt) {
-        if let Some(init) = node.init {
-            self.var_decl(init);
+        match node.init {
+            Some(ForInit::VarDecl(x)) => self.var_decl(x),
+            Some(ForInit::Expr(x)) => {
+                self.expr(x);
+            }
+            None => (),
         }
 
         self.stable_loop(|ctx| {
@@ -739,6 +749,7 @@ impl<'a> InferCtx<'a> {
                     self.pat(p, &elem);
                 }
             }
+            Pat::Wildcard => (),
         }
     }
 
@@ -2701,6 +2712,42 @@ mod test {
             report.remove(i.unwrap());
         }
         assert!(report.is_empty(), "{}", report.join("\n"));
+    }
+
+    #[test]
+    fn every_name_of_a_declaration_has_its_type() {
+        let probes = probes(&body(
+            "string a, b; probe(a); probe(b); int c = 5; probe(c); int d, e = 5; probe(d); \
+             probe(e);",
+        ));
+        assert_eq!(probes[0].0, Ty::string());
+        assert_eq!(probes[1].0, Ty::string());
+        assert_eq!(probes[3].0, Ty::number());
+        assert_eq!(probes[4].0, probes[2].0);
+        assert_eq!(errors("string a, b; b = 1;").len(), 1);
+    }
+
+    #[test]
+    fn wildcard_arms_are_checked() {
+        assert_eq!(probes(&body("match (x) { 1 -> { probe(1); } _ -> { probe(2); } }")).len(), 2);
+        assert_eq!(errors("match (x) { _ -> { string s = 1; } }").len(), 1);
+    }
+
+    #[test]
+    fn wildcards_keep_the_place_of_keys_and_values() {
+        let constraints = constraints(&body("array m = {\"k\"::1}; for ([string k, _] in m) {}"));
+        let is_local = |tv: &TyVar| matches!(tv.root, TvRoot::Local(..)) && tv.path.is_empty();
+        // A string is the key of the map, where its value is a number.
+        assert!(constraints.iter().any(
+            |x| matches!(x, Constraint::Lower(ty, tv) if *ty == Ty::string() && is_local(tv))
+        ));
+    }
+
+    #[test]
+    fn every_part_of_a_for_header_is_checked() {
+        let probes =
+            probes(&body("int i; for (i = probe(1); probe(2); probe(3)) {} for (;; probe(4)) {}"));
+        assert_eq!(probes.len(), 4);
     }
 
     #[test]

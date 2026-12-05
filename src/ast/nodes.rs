@@ -226,13 +226,69 @@ node! {
     NodeKind::FOR_STMT,
     token!(for_kw, TokenKind::FOR_KW);
     token!(lparen, TokenKind::LPAREN);
-    child!(init, VarDecl);
     token!(semi_1, TokenKind::SEMICOLON);
-    child!(cond, Expr);
     token!(semi_2, TokenKind::SEMICOLON, 1);
-    child!(loop_expr, Expr, 1);
     token!(rparen, TokenKind::RPAREN);
     child!(block, BlockStmt);
+}
+
+impl ForStmt {
+    pub fn init(&self) -> Option<ForInit> {
+        self.header(0)
+    }
+
+    pub fn cond(&self) -> Option<Expr> {
+        self.header(1)
+    }
+
+    pub fn loop_expr(&self) -> Option<Expr> {
+        self.header(2)
+    }
+
+    /// The node in one of the three parts of the header, which its semicolons
+    /// separate. Any part can be empty, so a node's place among its siblings
+    /// doesn't say which one it is.
+    fn header<T: AstNode>(&self, part: usize) -> Option<T> {
+        let mut semis = 0;
+        self.syntax_node.children.iter().find_map(|x| match x {
+            NodeOrToken::Token(x) => {
+                semis += usize::from(x.kind == TokenKind::SEMICOLON);
+                None
+            }
+            NodeOrToken::Node(x) if semis == part => T::cast(x.clone()),
+            NodeOrToken::Node(_) => None,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum ForInit {
+    VarDecl(VarDecl),
+    Expr(Expr),
+}
+
+impl AstNode for ForInit {
+    fn can_cast(kind: NodeKind) -> bool {
+        VarDecl::can_cast(kind) || Expr::can_cast(kind)
+    }
+
+    fn cast(syntax_node: Arc<Node>) -> Option<Self>
+    where
+        Self: Sized,
+    {
+        if VarDecl::can_cast(syntax_node.kind) {
+            VarDecl::cast(syntax_node).map(Self::VarDecl)
+        } else {
+            Expr::cast(syntax_node).map(Self::Expr)
+        }
+    }
+
+    fn syntax(&self) -> &Arc<Node> {
+        match self {
+            Self::VarDecl(x) => &x.syntax_node,
+            Self::Expr(x) => x.syntax(),
+        }
+    }
 }
 
 node! {
@@ -518,6 +574,9 @@ enum_! {
     StrExpr(StrExpr, STR_EXPR),
     VarDecl(VarDecl, VAR_DECL),
     Arr(ArrPat, ARR_PAT),
+    // `_`, which is an identifier to the lexer. Any other name parses as one
+    // too.
+    Wildcard(Name, NAME),
 }
 
 node! {
@@ -532,9 +591,24 @@ node! {
     VarDecl,
     NodeKind::VAR_DECL,
     token!(type_, |x| x.kind.is_type());
-    child!(name, Name);
-    token!(eq, TokenKind::EQ);
-    child!(init, Expr);
+}
+
+impl VarDecl {
+    /// Each declared name, with the initializer that follows it. A statement
+    /// can declare several names, where a parameter or a pattern has one.
+    pub fn declarators(&self) -> Vec<(Name, Option<Expr>)> {
+        let mut declarators: Vec<(Name, Option<Expr>)> = vec![];
+        for child in self.syntax_node.children.iter().filter_map(|x| x.node()) {
+            if let Some(name) = Name::cast(child.clone()) {
+                declarators.push((name, None));
+            } else if let (Some((_, init)), Some(expr)) =
+                (declarators.last_mut(), Expr::cast(child.clone()))
+            {
+                *init = Some(expr);
+            }
+        }
+        declarators
+    }
 }
 
 node! {

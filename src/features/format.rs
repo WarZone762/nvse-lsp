@@ -1,757 +1,347 @@
-use std::sync::Arc;
+use std::fmt;
 
-use itertools::Itertools;
-use tower_lsp::lsp_types::{FormattingOptions, Range, TextEdit};
+use tower_lsp::lsp_types::{DiagnosticSeverity, FormattingOptions, Position, Range, TextEdit};
 
 use crate::{
-    ast::{self, AsSyntax, AstChildren, AstNode},
+    ast::AstNode,
     doc::Doc,
-    syntax_node::{Token, TokenKind},
+    lexer::Lexer,
+    syntax_node::{Node, NodeKind, NodeOrToken, Token, TokenKind},
 };
 
-impl Doc<'_> {
-    pub fn format(&self, opts: FormattingOptions) -> Vec<TextEdit> {
-        let root = &self.hir;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormatError {
+    /// The tree of a file that doesn't parse doesn't say where its tokens
+    /// belong.
+    SyntaxErrors,
+    /// The formatted text has other tokens than the file, which only a bug in
+    /// the formatter explains.
+    TokensChanged,
+}
 
-        let syntax = root.node.syntax();
-        let start = self.pos_at(syntax.offset);
-        let end = self.pos_at(syntax.end());
-
-        vec![TextEdit {
-            range: Range::new(start, end),
-            new_text: Formatter::format(self, opts, &root.node),
-        }]
+impl fmt::Display for FormatError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::SyntaxErrors => "the file has syntax errors",
+            Self::TokensChanged => "formatting would change more than whitespace",
+        })
     }
 }
 
+impl Doc<'_> {
+    /// The edit that formats the file, which a formatted file has none of.
+    pub fn format(&self, opts: &FormattingOptions) -> Result<Option<TextEdit>, FormatError> {
+        if self.meta.diagnostics.iter().any(|x| x.severity == DiagnosticSeverity::ERROR) {
+            return Err(FormatError::SyntaxErrors);
+        }
+
+        let formatted = Formatter::new(&self.text, opts).format(self.hir.node.syntax());
+        if !same_tokens(&self.text, &formatted) {
+            return Err(FormatError::TokensChanged);
+        }
+        if formatted == *self.text {
+            return Ok(None);
+        }
+
+        // The edit replaces the whole text, so its end has to be exact: a
+        // client counts in UTF-16, and would keep what a shorter range leaves.
+        let last_line = self.text.rsplit('\n').next().unwrap_or_default();
+        let end = Position::new(
+            self.text.matches('\n').count() as u32,
+            last_line.encode_utf16().count() as u32,
+        );
+
+        Ok(Some(TextEdit { range: Range::new(Position::new(0, 0), end), new_text: formatted }))
+    }
+}
+
+/// Whether two texts have the same tokens, whatever separates them.
+fn same_tokens(a: &str, b: &str) -> bool {
+    fn tokens(text: &str) -> impl Iterator<Item = (TokenKind, &str)> {
+        Lexer::new(text)
+            .filter(|x| x.kind != TokenKind::WHITESPACE)
+            .map(move |x| (x.kind, written(x.kind, x.text(text))))
+    }
+
+    tokens(a).eq(tokens(b))
+}
+
+/// The text of a token as the formatter writes it, which is all of it apart
+/// from the whitespace that ends a comment.
+fn written(kind: TokenKind, text: &str) -> &str {
+    if kind == TokenKind::COMMENT { text.trim_end() } else { text }
+}
+
+/// Whether two tokens read as other tokens with nothing between them, like
+/// the two `-` of `- -x`.
+fn fuses(a: &str, b: &str) -> bool {
+    let joined = format!("{a}{b}");
+    let mut tokens = Lexer::new(&joined).map(|x| x.text(&joined)).filter(|x| !x.is_empty());
+    !(tokens.next() == Some(a) && tokens.next() == Some(b) && tokens.next().is_none())
+}
+
+/// Writes every token of the tree as it is, and chooses only the whitespace
+/// between them. A statement goes on one line, and a comment keeps the line
+/// that it's on.
 #[derive(Debug)]
 struct Formatter<'a> {
+    text: &'a str,
+    indent_unit: String,
+    eol: &'static str,
+    out: String,
+
+    /// How many blocks are open.
     indent: usize,
-    doc: &'a Doc<'a>,
-    opts: FormattingOptions,
+    /// The token that was written last.
+    prev: Option<Tok<'a>>,
+    /// The line breaks in the whitespace after `prev`.
+    newlines: usize,
+    /// Whether the next token starts an item, a statement or a match arm,
+    /// each of which starts a line.
+    line_start: bool,
+    /// Whether a statement is under way, which a line break then continues.
+    mid_stmt: bool,
+    /// Whether the `{` of the innermost block is on the line being written.
+    brace_on_line: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Gap {
+    None,
+    Space,
+    Line { blank: bool, indent: usize },
 }
 
 impl<'a> Formatter<'a> {
-    pub fn format(doc: &'a Doc<'a>, opts: FormattingOptions, root: &ast::Script) -> String {
-        let mut this = Self::new(doc, opts);
-        this.script(root)
-    }
-
-    pub fn new(doc: &'a Doc<'a>, opts: FormattingOptions) -> Self {
-        Self { indent: 0, doc, opts }
-    }
-
-    fn script(&mut self, script: &ast::Script) -> String {
-        format!(
-            "name{} {}{};{}{}{}",
-            self.comments_between(&script.name_kw(), &script.name()),
-            self.name(&script.name()),
-            self.comments_between(&script.name(), &script.semi()),
-            self.comments_between(&script.semi(), &script.items().next()),
-            self.item_list(script.items()),
-            if let Some(last_item) = script.items().last() {
-                self.comments_in_range(last_item.syntax().end(), script.syntax().end())
+    fn new(text: &'a str, opts: &FormattingOptions) -> Self {
+        Self {
+            text,
+            indent_unit: if opts.insert_spaces {
+                " ".repeat(opts.tab_size as usize)
             } else {
-                "".to_string()
-            }
-        )
-    }
-
-    fn item_list(&mut self, items: AstChildren<ast::Item>) -> String {
-        let Some(first_item) = items.clone().next() else {
-            return "".into();
-        };
-
-        format!(
-            "\n{}{}",
-            self.item(&first_item),
-            items
-                .map_windows(|[a, b]| {
-                    format!(
-                        "{}\n{}",
-                        self.comments_in_range(a.syntax().end(), b.syntax().offset),
-                        self.item(b),
-                    )
-                })
-                .collect::<String>()
-        )
-    }
-
-    fn item(&mut self, item: &ast::Item) -> String {
-        match item {
-            ast::Item::FnDecl(x) => self.fn_decl(x),
-            ast::Item::BlockType(x) => self.block_type(x),
-            ast::Item::VarDecl(x) => {
-                format!(
-                    "{}{};",
-                    self.var_decl(&x.var_decl()),
-                    self.comments_between(&x.var_decl(), &x.semi()),
-                )
-            }
+                "\t".into()
+            },
+            eol: if text.contains("\r\n") { "\r\n" } else { "\n" },
+            out: String::with_capacity(text.len()),
+            indent: 0,
+            prev: None,
+            newlines: 0,
+            line_start: false,
+            mid_stmt: false,
+            brace_on_line: false,
         }
     }
 
-    fn fn_decl(&mut self, fn_decl: &ast::FnDeclItem) -> String {
-        let name = self.name(&fn_decl.name());
-        if name.is_empty() {
-            format!(
-                "fn{} {}{} {}",
-                self.comments_between(&fn_decl.fn_kw(), &fn_decl.param_list()),
-                self.param_list(&fn_decl.param_list()),
-                self.comments_between(&fn_decl.param_list(), &fn_decl.block()),
-                self.block(&fn_decl.block())
-            )
-        } else {
-            format!(
-                "fn{} {name}{}{}{} {}",
-                self.comments_between(&fn_decl.fn_kw(), &fn_decl.name()),
-                self.comments_between(&fn_decl.name(), &fn_decl.param_list()),
-                self.param_list(&fn_decl.param_list()),
-                self.comments_between(&fn_decl.param_list(), &fn_decl.block()),
-                self.block(&fn_decl.block())
-            )
+    fn format(mut self, root: &Node) -> String {
+        self.node(root);
+        if self.prev.is_some() {
+            self.out.push_str(self.eol);
         }
+        self.out
     }
 
-    fn block_type(&mut self, block_type: &ast::BlockTypeItem) -> String {
-        format!(
-            "{}{} {}",
-            self.token(&block_type.blocktype()),
-            self.comments_between(&block_type.blocktype(), &block_type.block()),
-            self.block(&block_type.block())
-        )
-    }
-
-    fn stmt(&mut self, stmt: &ast::Stmt) -> String {
-        let indent = self.indent_str();
-        match stmt {
-            ast::Stmt::FnDecl(x) => self.fn_decl(x),
-            ast::Stmt::Block(x) => format!("\n{indent}{}", self.block(x)),
-            ast::Stmt::VarDecl(x) => {
-                if x.export().is_some() {
-                    format!(
-                        "\n{indent}export{} {}{};",
-                        self.comments_between(&x.export(), &x.var_decl()),
-                        self.var_decl(&x.var_decl()),
-                        self.comments_between(&x.var_decl(), &x.semi(),),
-                    )
-                } else {
-                    format!(
-                        "\n{indent}{}{};",
-                        self.var_decl(&x.var_decl()),
-                        self.comments_between(&x.var_decl(), &x.semi(),),
-                    )
+    fn node(&mut self, node: &Node) {
+        for (i, child) in node.children.iter().enumerate() {
+            match child {
+                NodeOrToken::Token(x) => self.token(x, node.kind, i == 0),
+                NodeOrToken::Node(x) => {
+                    let own_line = starts_line(node.kind, x.kind);
+                    self.line_start |= own_line;
+                    self.node(x);
+                    if own_line {
+                        self.mid_stmt = false;
+                    }
                 }
             }
-            ast::Stmt::Expr(x) => format!(
-                "\n{indent}{}{};",
-                self.expr(&x.expr()),
-                self.comments_between(&x.expr(), &x.semi(),),
-            ),
-            ast::Stmt::For(x) => format!("\n{indent}{}", self.stmt_for(x)),
-            ast::Stmt::ForEach(x) => format!("\n{indent}{}", self.stmt_for_range(x)),
-            ast::Stmt::If(x) => format!("\n{indent}{}", self.stmt_if(x)),
-            ast::Stmt::Match(x) => format!("\n{indent}{}", self.stmt_match(x)),
-            ast::Stmt::While(x) => format!("\n{indent}{}", self.stmt_while(x)),
-            ast::Stmt::Return(x) => {
-                if let Some(expr) = &x.expr() {
-                    format!(
-                        "\n{indent}return{} {}{};",
-                        self.comments_between(&x.ret_kw(), expr),
-                        self.expr(expr),
-                        self.comments_between(expr, &x.semi()),
-                    )
-                } else {
-                    format!("\n{indent}return{};", self.comments_between(&x.ret_kw(), &x.semi()),)
-                }
-            }
-            ast::Stmt::Break(x) => {
-                format!("\n{indent}break{};", self.comments_between(&x.break_kw(), &x.semi()),)
-            }
-            ast::Stmt::Continue(x) => {
-                format!("\n{indent}continue{};", self.comments_between(&x.continue_kw(), &x.semi()),)
-            }
-            ast::Stmt::Empty(_) => "".into(),
         }
     }
 
-    fn stmt_for(&mut self, stmt_for: &ast::ForStmt) -> String {
-        let init = if let Some(init) = &stmt_for.init() {
-            format!(
-                "{}{}{}",
-                self.comments_between(&stmt_for.lparen(), init),
-                self.var_decl(init),
-                self.comments_between(init, &stmt_for.semi_1()),
-            )
-        } else {
-            self.comments_between(&stmt_for.lparen(), &stmt_for.semi_1())
-        };
-        let cond = if let Some(cond) = &stmt_for.cond() {
-            format!(
-                "{} {}{}",
-                self.comments_between(&stmt_for.semi_1(), cond),
-                self.expr(cond),
-                self.comments_between(cond, &stmt_for.semi_2()),
-            )
-        } else {
-            self.comments_between(&stmt_for.lparen(), &stmt_for.semi_1())
-        };
-        let loop_expr = if let Some(loop_expr) = &stmt_for.loop_expr() {
-            format!(
-                "{} {}{}",
-                self.comments_between(&stmt_for.semi_2(), loop_expr),
-                self.expr(loop_expr),
-                self.comments_between(loop_expr, &stmt_for.rparen()),
-            )
-        } else {
-            self.comments_between(&stmt_for.semi_1(), &stmt_for.semi_2())
-        };
-        format!(
-            "for{} ({init};{cond};{loop_expr}){} {}",
-            self.comments_between(&stmt_for.for_kw(), &stmt_for.lparen()),
-            self.comments_between(&stmt_for.rparen(), &stmt_for.block()),
-            self.block(&stmt_for.block()),
-        )
-    }
-
-    fn stmt_for_range(&mut self, stmt_for_each: &ast::ForRangeStmt) -> String {
-        format!(
-            "for{} ({}{}{} in{} {}{}){} {}",
-            self.comments_between(&stmt_for_each.for_kw(), &stmt_for_each.lparen(),),
-            self.comments_between(&stmt_for_each.lparen(), &stmt_for_each.pat(),),
-            self.pat(&stmt_for_each.pat()),
-            self.comments_between(&stmt_for_each.pat(), &stmt_for_each.in_kw(),),
-            self.comments_between(&stmt_for_each.in_kw(), &stmt_for_each.iterable(),),
-            self.expr(&stmt_for_each.iterable()),
-            self.comments_between(&stmt_for_each.iterable(), &stmt_for_each.rparen(),),
-            self.comments_between(&stmt_for_each.rparen(), &stmt_for_each.block(),),
-            self.block(&stmt_for_each.block()),
-        )
-    }
-
-    fn stmt_if(&mut self, stmt_if: &ast::IfStmt) -> String {
-        let mut base = format!(
-            "if{} ({}{}{}){} {}",
-            self.comments_between(&stmt_if.if_kw(), &stmt_if.lparen()),
-            self.comments_between(&stmt_if.lparen(), &stmt_if.cond()),
-            self.expr(&stmt_if.cond()),
-            self.comments_between(&stmt_if.cond(), &stmt_if.rparen()),
-            self.comments_between(&stmt_if.rparen(), &stmt_if.true_branch()),
-            self.block(&stmt_if.true_branch()),
-        );
-
-        match &stmt_if.false_branch() {
-            Some(ast::ElseBranch::IfStmt(x)) => base.push_str(&format!(
-                "{} else{} {}",
-                self.comments_between(&stmt_if.true_branch(), &stmt_if.else_kw()),
-                self.comments_between(&stmt_if.else_kw(), x),
-                self.stmt_if(x),
-            )),
-            Some(ast::ElseBranch::Block(x)) => base.push_str(&format!(
-                "{} else{} {}",
-                self.comments_between(&stmt_if.true_branch(), &stmt_if.else_kw()),
-                self.comments_between(&stmt_if.else_kw(), x),
-                self.block(x),
-            )),
-            None => (),
+    fn token(&mut self, token: &Token, parent: NodeKind, first: bool) {
+        let text = token.text(self.text);
+        if token.kind == TokenKind::WHITESPACE {
+            self.newlines += text.matches('\n').count();
+            return;
         }
 
-        base
-    }
-
-    fn stmt_match(&mut self, stmt_match: &ast::MatchStmt) -> String {
-        self.indent += 1;
-        format!(
-            "match{} ({}{}{}){} {{{}{}{}\n{}}}",
-            self.comments_between(&stmt_match.match_kw(), &stmt_match.lparen()),
-            self.comments_between(&stmt_match.lparen(), &stmt_match.expr()),
-            self.expr(&stmt_match.expr()),
-            self.comments_between(&stmt_match.expr(), &stmt_match.rparen()),
-            self.comments_between(&stmt_match.rparen(), &stmt_match.lbrack()),
-            self.comments_between(&stmt_match.lbrack(), &stmt_match.arms().next()),
-            self.match_arms(stmt_match.arms()),
-            self.comments_between(&stmt_match.arms().last(), &stmt_match.rbrack()),
-            {
-                self.indent -= 1;
-                self.indent_str()
-            }
-        )
-    }
-
-    fn match_arms(&mut self, arms: AstChildren<ast::MatchArm>) -> String {
-        let Some(first_arm) = arms.clone().next() else {
-            return "".into();
-        };
-
-        format!(
-            "\n{}{}{}",
-            self.indent_str(),
-            self.match_arm(&first_arm),
-            arms.map_windows(|[a, b]| {
-                format!(
-                    "{}\n{}{}",
-                    self.comments_between(&a.block(), &b.pat()),
-                    self.indent_str(),
-                    self.match_arm(b),
-                )
-            })
-            .collect::<String>()
-        )
-    }
-
-    fn match_arm(&mut self, arm: &ast::MatchArm) -> String {
-        format!(
-            "{}{} ->{} {}",
-            self.pat(&arm.pat()),
-            self.comments_between(&arm.pat(), &arm.rarrow()),
-            self.comments_between(&arm.rarrow(), &arm.block()),
-            self.block(&arm.block()),
-        )
-    }
-
-    fn stmt_while(&mut self, stmt_while: &ast::WhileStmt) -> String {
-        format!(
-            "while{} ({}{}{}){} {}",
-            self.comments_between(&stmt_while.while_kw(), &stmt_while.lparen()),
-            self.comments_between(&stmt_while.lparen(), &stmt_while.cond()),
-            self.expr(&stmt_while.cond()),
-            self.comments_between(&stmt_while.cond(), &stmt_while.rparen()),
-            self.comments_between(&stmt_while.rparen(), &stmt_while.block()),
-            self.block(&stmt_while.block()),
-        )
-    }
-
-    fn expr<'b>(&'b mut self, expr: impl Into<Option<&'b ast::Expr>>) -> String {
-        expr.into()
-            .map(|x| match x {
-                ast::Expr::Binary(x) => self.expr_bin(x),
-                ast::Expr::Ternary(x) => self.expr_ternary(x),
-                ast::Expr::Unary(x) => self.expr_unary(x),
-                ast::Expr::Postfix(x) => self.expr_postfix(x),
-                ast::Expr::Field(x) => self.expr_field(x),
-                ast::Expr::Subscript(x) => self.expr_subscript(x),
-                ast::Expr::Call(x) => self.expr_call(x),
-                ast::Expr::Paren(x) => self.expr_paren(x),
-                ast::Expr::Lambda(x) => self.expr_lambda(x),
-                ast::Expr::NameRef(x) => self.name_ref(x).into(),
-                ast::Expr::Str(x) => self.expr_str(x),
-                ast::Expr::LitArr(x) => self.lit_arr(x),
-                ast::Expr::LitMap(x) => self.lit_map(x),
-                ast::Expr::Literal(x) => self.literal(x).into(),
-            })
-            .unwrap_or_default()
-    }
-
-    fn expr_bin(&mut self, expr: &ast::BinExpr) -> String {
-        format!(
-            "{}{} {}{} {}",
-            self.expr(&expr.lhs()),
-            self.comments_between(&expr.lhs(), &expr.op()),
-            self.token(&expr.op()),
-            self.comments_between(&expr.op(), &expr.rhs()),
-            self.expr(&expr.rhs()),
-        )
-    }
-
-    fn expr_ternary(&mut self, expr: &ast::TernaryExpr) -> String {
-        // `cond ?: other` has no true branch, only what's commented there.
-        let true_branch = match expr.true_expr() {
-            Some(true_expr) => format!(
-                "{} {}{} ",
-                self.comments_between(&expr.question_mark(), &true_expr),
-                self.expr(&true_expr),
-                self.comments_between(&true_expr, &expr.colon()),
-            ),
-            None => {
-                let comments = self.comments_between(&expr.question_mark(), &expr.colon());
-                if comments.is_empty() { comments } else { comments + " " }
-            }
-        };
-
-        format!(
-            "{}{} ?{true_branch}:{} {}",
-            self.comments_between(&expr.cond(), &expr.question_mark()),
-            self.expr(&expr.cond()),
-            self.comments_between(&expr.colon(), &expr.false_expr()),
-            self.expr(&expr.false_expr()),
-        )
-    }
-
-    fn expr_unary(&mut self, expr: &ast::UnaryExpr) -> String {
-        format!(
-            "{}{}{}",
-            self.token(&expr.op()),
-            self.comments_between(&expr.op(), &expr.operand()),
-            self.expr(&expr.operand()),
-        )
-    }
-
-    fn expr_postfix(&mut self, expr: &ast::PostfixExpr) -> String {
-        format!(
-            "{}{}{}",
-            self.expr(&expr.operand()),
-            self.comments_between(&expr.operand(), &expr.op()),
-            self.token(&expr.op()),
-        )
-    }
-
-    fn expr_field(&mut self, expr: &ast::FieldExpr) -> String {
-        format!(
-            "{}{}.{}{}",
-            self.expr(&expr.lhs()),
-            self.comments_between(&expr.lhs(), &expr.dot()),
-            self.comments_between(&expr.dot(), &expr.field()),
-            expr.field().map(|x| self.name_ref(&x)).unwrap_or_default(),
-        )
-    }
-
-    fn expr_subscript(&mut self, expr: &ast::SubscriptExpr) -> String {
-        format!(
-            "{}{}[{}{}{}]",
-            self.expr(&expr.lhs()),
-            self.comments_between(&expr.lhs(), &expr.lsqbrack()),
-            self.comments_between(&expr.lsqbrack(), &expr.subscript()),
-            self.expr(&expr.subscript()),
-            self.comments_between(&expr.subscript(), &expr.rsqbrack()),
-        )
-    }
-
-    fn expr_call(&mut self, expr: &ast::CallExpr) -> String {
-        format!(
-            "{}{}{}",
-            self.expr(&expr.lhs()),
-            self.comments_between(&expr.lhs(), &expr.args()),
-            self.arg_list(&expr.args()),
-        )
-    }
-
-    fn expr_paren(&mut self, expr: &ast::ParenExpr) -> String {
-        format!(
-            "({}{}{})",
-            self.comments_between(&expr.lparen(), &expr.expr()),
-            self.expr(&expr.expr()),
-            self.comments_between(&expr.expr(), &expr.rparen()),
-        )
-    }
-
-    fn expr_lambda(&mut self, expr: &ast::LambdaExpr) -> String {
-        format!(
-            "fn{} {}{} {}",
-            self.comments_between(&expr.fn_kw(), &expr.params()),
-            self.param_list(&expr.params()),
-            self.comments_between(&expr.params(), &expr.block_or_expr()),
-            self.block_or_expr(&expr.block_or_expr()),
-        )
-    }
-
-    fn expr_str(&mut self, expr: &ast::StrExpr) -> String {
-        format!(
-            "\"{}\"",
-            expr.shards()
-                .map(|x| match &x {
-                    ast::StrShard::Literal(x) => self.token(&x.token()).to_string(),
-                    ast::StrShard::Expr(x) => format!(
-                        "${{{}{}{}}}",
-                        self.comments_between(&x.dollar_lbrack(), &x.expr()),
-                        self.expr(&x.expr()),
-                        self.comments_between(&x.expr(), &x.rbrack()),
-                    ),
-                })
-                .collect::<String>()
-        )
-    }
-
-    fn lit_arr(&mut self, lit: &ast::LitArr) -> String {
-        format!(
-            "[{}{}{}]",
-            self.comments_between(&lit.lsq_brack(), &lit.exprs().next()),
-            lit.exprs().map(|x| self.expr(&x)).join(", "),
-            self.comments_between(&lit.exprs().last(), &lit.rsq_brack()),
-        )
-    }
-
-    fn lit_map(&mut self, lit: &ast::LitMap) -> String {
-        format!(
-            "{{{}{}{}}}",
-            self.comments_between(&lit.lbrack(), &lit.kv_pairs().next()),
-            lit.kv_pairs().map(|x| self.kv_pair(&x)).join(", "),
-            self.comments_between(&lit.kv_pairs().last(), &lit.rbrack()),
-        )
-    }
-
-    fn kv_pair(&mut self, kv_pair: &ast::KVPair) -> String {
-        format!(
-            "{}{}::{}{}",
-            self.expr(&kv_pair.key()),
-            self.comments_between(&kv_pair.key(), &kv_pair.col2()),
-            self.comments_between(&kv_pair.col2(), &kv_pair.value()),
-            self.expr(&kv_pair.value()),
-        )
-    }
-
-    fn literal(&mut self, expr: &ast::Literal) -> &'a str {
-        self.token(&expr.literal())
-    }
-
-    fn block_or_expr<'b>(
-        &mut self,
-        block_or_expr: impl Into<Option<&'b ast::BlockOrExpr>>,
-    ) -> String {
-        block_or_expr
-            .into()
-            .map(|x| match x {
-                ast::BlockOrExpr::Block(x) => self.block(x),
-                ast::BlockOrExpr::Expr(x) => self.expr(x),
-            })
-            .unwrap_or_default()
-    }
-
-    fn block<'b>(&'b mut self, block: impl Into<Option<&'b ast::BlockStmt>>) -> String {
-        block
-            .into()
-            .map(|x| {
-                if x.stmts().len() == 0 {
-                    format!("{{{}}}", self.comments_between(&x.lbrack(), &x.rbrack()))
-                } else {
-                    self.indent += 1;
-                    let first_stmt = x.stmts().next().unwrap();
-                    format!(
-                        "{{{}{}{}{}\n{}}}",
-                        self.comments_between(&x.lbrack(), &first_stmt).trim_end(),
-                        self.stmt(&first_stmt),
-                        x.stmts()
-                            .map_windows(|[a, b]| {
-                                format!(
-                                    "{}{}",
-                                    self.comments_in_range(a.syntax().end(), b.syntax().offset),
-                                    self.stmt(b)
-                                )
-                            })
-                            .collect::<String>(),
-                        self.comments_between(&x.stmts().last(), &x.rbrack(),).trim_end(),
-                        {
-                            self.indent -= 1;
-                            self.indent_str()
-                        },
-                    )
-                }
-            })
-            .unwrap_or_default()
-    }
-
-    fn param_list<'b>(&'b mut self, param_list: impl Into<Option<&'b ast::ParamList>>) -> String {
-        param_list
-            .into()
-            .map(|x| {
-                format!(
-                    "({}{}{})",
-                    self.comments_between(&x.lparen(), &x.params().next()),
-                    x.params().map(|x| self.var_decl(&x)).join(", "),
-                    self.comments_between(&x.params().last(), &x.rparen()),
-                )
-            })
-            .unwrap_or_default()
-    }
-
-    fn arg_list<'b>(&'b mut self, arg_list: impl Into<Option<&'b ast::ArgList>>) -> String {
-        arg_list
-            .into()
-            .map(|x| {
-                format!(
-                    "({}{}{})",
-                    self.comments_between(&x.lparen(), &x.args().next()),
-                    x.args().map(|x| self.expr(&x)).join(", "),
-                    self.comments_between(&x.args().last(), &x.rparen()),
-                )
-            })
-            .unwrap_or_default()
-    }
-
-    fn pat<'b>(&'b mut self, pat: impl Into<Option<&'b ast::Pat>>) -> String {
-        pat.into()
-            .map(|x| match x {
-                ast::Pat::StrExpr(x) => self.expr_str(x),
-                ast::Pat::Literal(x) => self.literal(x).to_string(),
-                ast::Pat::VarDecl(x) => self.var_decl(x),
-                ast::Pat::Arr(x) => self.arr_pat(x),
-            })
-            .unwrap_or_default()
-    }
-
-    fn arr_pat(&mut self, pat_arr: &ast::ArrPat) -> String {
-        format!(
-            "[{}{}{}]",
-            self.comments_between(&pat_arr.lsqbrack(), &pat_arr.patts().next()),
-            pat_arr.patts().map(|x| self.pat(&x)).join(", "),
-            self.comments_between(&pat_arr.patts().last(), &pat_arr.rsqbrack()),
-        )
-    }
-
-    fn var_decl<'b>(&'b mut self, var_decl: impl Into<Option<&'b ast::VarDecl>>) -> String {
-        var_decl
-            .into()
-            .map(|x| {
-                if let Some(init) = &x.init() {
-                    format!(
-                        "{}{} {}{} ={} {}",
-                        self.token(&x.type_()),
-                        self.comments_between(&x.type_(), &x.name()),
-                        self.name(&x.name()),
-                        self.comments_between(&x.name(), &x.eq()),
-                        self.comments_between(&x.eq(), init),
-                        self.expr(init),
-                    )
-                } else {
-                    format!(
-                        "{}{} {}",
-                        self.token(&x.type_()),
-                        self.comments_between(&x.type_(), &x.name()),
-                        self.name(&x.name()),
-                    )
-                }
-            })
-            .unwrap_or_default()
-    }
-
-    fn name_ref(&mut self, expr: &ast::NameRef) -> &'a str {
-        self.token(&expr.ident())
-    }
-
-    fn name<'b>(&'b mut self, name: impl Into<Option<&'b ast::Name>>) -> &'a str {
-        name.into().map(|x| self.token(&x.ident())).unwrap_or_default()
-    }
-
-    fn token<'b>(&'b mut self, token: impl Into<Option<&'b Arc<Token>>>) -> &'a str {
-        token.into().map(|x| x.text(self.text())).unwrap_or_default()
-    }
-
-    fn comments_between(&self, start: impl MaybeAsSyntax, end: impl MaybeAsSyntax) -> String {
-        match (start.into_opt(), end.into_opt()) {
-            (Some(a), Some(b)) => {
-                self.comments_in_range(a.as_syntax().end(), b.as_syntax().offset())
-            }
-            _ => "".into(),
+        let cur = Tok { kind: token.kind, parent, first, text: written(token.kind, text) };
+        if cur.closes_block() {
+            self.indent = self.indent.saturating_sub(1);
         }
+
+        match self.gap(&cur) {
+            Gap::None => (),
+            Gap::Space => self.out.push(' '),
+            Gap::Line { blank, indent } => {
+                self.out.push_str(self.eol);
+                if blank {
+                    self.out.push_str(self.eol);
+                }
+                for _ in 0..indent {
+                    self.out.push_str(&self.indent_unit);
+                }
+                self.brace_on_line = false;
+            }
+        }
+        self.out.push_str(cur.text);
+
+        if cur.kind != TokenKind::COMMENT {
+            self.line_start = false;
+            // What follows a block or the script's name is a new statement
+            // or the rest of this one, and neither needs more indentation.
+            self.mid_stmt = !(cur.opens_block() || cur.closes_block() || cur.ends_script_name());
+        }
+        if cur.opens_block() {
+            self.indent += 1;
+        }
+        if cur.opens_block() || cur.closes_block() {
+            self.brace_on_line = cur.opens_block();
+        }
+        self.prev = Some(cur);
+        self.newlines = 0;
     }
 
-    fn comments_in_range(&self, start: u32, end: u32) -> String {
-        let mut buf = String::new();
-        let mut last_end = start;
-        for comment in self
-            .doc
-            .hir
-            .node
-            .syntax()
-            .tokens_within_range(start, end)
-            .filter(|x| matches!(x.kind, TokenKind::COMMENT))
-        {
-            let text_before = &self.text()[last_end as usize..comment.offset as usize];
+    fn gap(&self, cur: &Tok<'_>) -> Gap {
+        let Some(prev) = &self.prev else { return Gap::None };
+        // Nothing but a line break ends a `//` comment.
+        let broken = self.newlines > 0 || prev.is_line_comment();
 
-            if text_before.contains('\n') {
-                buf.push_str(text_before.trim_end_matches(' '));
-                buf.push_str(&self.indent_str());
-                buf.push_str(comment.text(self.text()));
+        if cur.closes_block() {
+            return if prev.opens_block() {
+                Gap::None
+            } else if self.brace_on_line && !prev.is_line_comment() {
+                // `{ /* nothing */ }`
+                Gap::Space
             } else {
-                let mut next = comment;
-                let is_last_comment = loop {
-                    if let Some(next_token) = next.next_token() {
-                        if next_token.kind != TokenKind::WHITESPACE
-                            && next_token.kind != TokenKind::COMMENT
-                        {
-                            break false;
-                        }
-                        if next_token.kind == TokenKind::WHITESPACE
-                            && next_token.text(self.text()).contains('\n')
-                        {
-                            break true;
-                        }
-                        next = next_token;
-                    } else {
-                        break true;
-                    }
-                };
-                if is_last_comment {
-                    if text_before.is_empty() {
-                        buf.push(' ');
-                    } else {
-                        buf.push_str(text_before);
-                    }
-                } else {
-                    buf.push(' ');
-                }
-                buf.push_str(comment.text(self.text()));
+                Gap::Line { blank: false, indent: self.indent }
+            };
+        }
+
+        let blank = self.newlines > 1 && !prev.opens_block();
+        let continued = |mid_stmt: bool| self.indent + usize::from(mid_stmt);
+
+        if cur.kind == TokenKind::COMMENT {
+            if broken {
+                Gap::Line { blank, indent: continued(self.mid_stmt) }
+            } else if prev.glues_right() && !cur.is_line_comment() {
+                Gap::None
+            } else {
+                Gap::Space
             }
-            last_end = comment.end();
-        }
-
-        buf.push_str(&self.newlines_between(last_end, end));
-
-        buf
-    }
-
-    fn newlines_between(&self, start: u32, end: u32) -> String {
-        if end < start {
-            return "".into();
-        }
-        "\n".repeat(
-            self.text()
-                .chars()
-                .skip(start as _)
-                .take((end - start) as _)
-                .filter(|x| *x == '\n')
-                .count()
-                .saturating_sub(1)
-                .min(1),
-        )
-    }
-
-    fn text(&self) -> &'a str {
-        &self.doc.text
-    }
-
-    fn indent_str(&self) -> String {
-        if self.opts.insert_spaces {
-            " ".repeat(self.opts.tab_size as _).repeat(self.indent)
+        } else if self.line_start {
+            Gap::Line { blank, indent: self.indent }
+        } else if prev.kind == TokenKind::COMMENT {
+            if broken {
+                Gap::Line { blank, indent: continued(self.mid_stmt && !cur.opens_block()) }
+            } else if cur.glues_left() {
+                Gap::None
+            } else {
+                Gap::Space
+            }
+        } else if glued(prev, cur) {
+            Gap::None
         } else {
-            "\t".repeat(self.indent)
+            Gap::Space
         }
     }
 }
 
-/// Helper trait for `comments_between`
-trait MaybeAsSyntax {
-    type AsSyntax: AsSyntax;
-
-    fn into_opt(self) -> Option<Self::AsSyntax>;
-}
-
-impl<T: AsSyntax> MaybeAsSyntax for T {
-    type AsSyntax = T;
-
-    fn into_opt(self) -> Option<Self::AsSyntax> {
-        Some(self)
+/// Whether a child of a node starts a line of its own.
+fn starts_line(parent: NodeKind, child: NodeKind) -> bool {
+    match parent {
+        NodeKind::SCRIPT => child != NodeKind::NAME,
+        NodeKind::BLOCK_STMT => true,
+        NodeKind::MATCH_STMT => child == NodeKind::MATCH_ARM,
+        _ => false,
     }
 }
 
-impl<'a, T> MaybeAsSyntax for &'a Option<T>
-where
-    &'a T: AsSyntax,
-{
-    type AsSyntax = &'a T;
+/// Whether nothing separates two tokens of a line. A space does unless
+/// something here says otherwise.
+fn glued(a: &Tok<'_>, b: &Tok<'_>) -> bool {
+    use NodeKind as N;
+    use TokenKind::*;
 
-    fn into_opt(self) -> Option<Self::AsSyntax> {
-        self.as_ref()
-    }
+    let tight = |x: &Tok<'_>| {
+        matches!((x.kind, x.parent), (DOT, _) | (COLON_2, N::KV_PAIR) | (COLON, N::BLOCK_TYPE_ITEM))
+    };
+
+    a.glues_right()
+        || b.glues_left()
+        || tight(a)
+        || tight(b)
+        // Whitespace in a string is part of the string.
+        || a.kind == STR_SHARD
+        || b.kind == STR_SHARD
+        || (a.kind == QUOTE_DOUBLE && a.first)
+        || (b.kind == QUOTE_DOUBLE && !b.first)
+        || (a.kind == RBRACK && a.parent == N::STR_SHARD_EXPR)
+        || matches!(
+            (b.kind, b.parent),
+            (LPAREN, N::ARG_LIST) | (LSQ_BRACK, N::SUBSCRIPT_EXPR) | (_, N::POSTFIX_EXPR)
+        )
+        // `fn name()`, but `fn ()`.
+        || (b.kind == LPAREN && b.parent == N::PARAM_LIST && a.kind != FN_KW)
+        || (a.parent == N::UNARY_EXPR && !fuses(a.text, b.text))
+        // `cond ?: other`
+        || (a.kind == QUESTION_MARK && b.kind == COLON)
 }
 
-impl<'a, T> MaybeAsSyntax for &'a Option<Arc<T>>
-where
-    &'a T: AsSyntax,
-{
-    type AsSyntax = &'a T;
+/// A token and where it is in the tree.
+#[derive(Debug, Clone, Copy)]
+struct Tok<'a> {
+    kind: TokenKind,
+    /// The kind of the node that the token is a child of.
+    parent: NodeKind,
+    /// Whether the token is the first child of that node.
+    first: bool,
+    text: &'a str,
+}
 
-    fn into_opt(self) -> Option<Self::AsSyntax> {
-        self.as_deref()
+impl Tok<'_> {
+    fn is_line_comment(&self) -> bool {
+        self.kind == TokenKind::COMMENT && self.text.starts_with("//")
+    }
+
+    /// Whether the token is a brace with lines of their own between it and
+    /// its pair.
+    fn is_block_brace(&self) -> bool {
+        matches!(self.parent, NodeKind::BLOCK_STMT | NodeKind::MATCH_STMT)
+    }
+
+    fn opens_block(&self) -> bool {
+        self.kind == TokenKind::LBRACK && self.is_block_brace()
+    }
+
+    fn closes_block(&self) -> bool {
+        self.kind == TokenKind::RBRACK && self.is_block_brace()
+    }
+
+    fn ends_script_name(&self) -> bool {
+        self.kind == TokenKind::SEMICOLON && self.parent == NodeKind::SCRIPT
+    }
+
+    /// Whether nothing separates the token from what follows it, a comment
+    /// included.
+    fn glues_right(&self) -> bool {
+        match self.kind {
+            TokenKind::LPAREN | TokenKind::LSQ_BRACK | TokenKind::DOLLAR_LBRACK => true,
+            TokenKind::LBRACK => self.parent == NodeKind::LIT_MAP,
+            _ => false,
+        }
+    }
+
+    /// Whether nothing separates the token from what precedes it, a comment
+    /// included.
+    fn glues_left(&self) -> bool {
+        match self.kind {
+            TokenKind::RPAREN | TokenKind::RSQ_BRACK | TokenKind::COMMA | TokenKind::SEMICOLON => {
+                true
+            }
+            TokenKind::RBRACK => {
+                matches!(self.parent, NodeKind::LIT_MAP | NodeKind::STR_SHARD_EXPR)
+            }
+            _ => false,
+        }
     }
 }
 
@@ -759,9 +349,10 @@ where
 mod test {
     use tower_lsp::lsp_types::{FormattingOptions, TextDocumentItem, Url};
 
-    use crate::db::Database;
+    use super::*;
+    use crate::{db::Database, tree_builder::parse_str};
 
-    fn format(text: &str) -> String {
+    fn try_format(text: &str) -> Result<String, FormatError> {
         let mut db = Database::new();
         let file_id = db.add_doc(TextDocumentItem {
             uri: Url::parse("file://test").unwrap(),
@@ -771,26 +362,325 @@ mod test {
         });
 
         let opts = FormattingOptions { tab_size: 4, insert_spaces: true, ..Default::default() };
-        db.doc(file_id).format(opts).remove(0).new_text
+        let edit = db.doc(file_id).format(&opts)?;
+        Ok(edit.map(|x| x.new_text).unwrap_or_else(|| text.into()))
     }
 
-    fn stmt(text: &str) -> String {
-        let formatted = format(&format!("name a;\n\nfn () {{\n    {text}\n}}\n"));
-        formatted.lines().nth(3).expect("no statement").trim().to_string()
+    fn format(text: &str) -> String {
+        try_format(text).unwrap_or_else(|err| panic!("{err}:\n{text}"))
+    }
+
+    /// The formatted statements of a function's body.
+    fn body(text: &str) -> String {
+        let formatted = format(&format!("name a;\nfn () {{\n{text}\n}}\n"));
+        let body = formatted
+            .strip_prefix("name a;\nfn () {\n")
+            .and_then(|x| x.strip_suffix("\n}\n"))
+            .unwrap_or_else(|| panic!("no body:\n{formatted}"));
+        body.lines().map(|x| x.strip_prefix("    ").unwrap_or(x)).collect::<Vec<_>>().join("\n")
+    }
+
+    /// The text with other whitespace between its tokens, which `seed`
+    /// chooses.
+    fn respaced(text: &str, seed: u64) -> String {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut random = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as usize
+        };
+
+        let tokens = Lexer::new(text).collect::<Vec<_>>();
+        let mut out = String::new();
+        let mut prev = "";
+        for (i, token) in tokens.iter().enumerate() {
+            if token.kind != TokenKind::WHITESPACE {
+                prev = token.text(text);
+                out.push_str(prev);
+                continue;
+            }
+
+            let next = tokens.get(i + 1).map_or("", |x| x.text(text));
+            let gaps: &[&str] = if prev.starts_with("//") {
+                &["\n", "\n\n\n", " \n\t"]
+            } else if fuses(prev, next) {
+                &[" ", "\t  ", "\n", "\n\n\n"]
+            } else {
+                &["", " ", "\t  ", "\n", "\n\n\n"]
+            };
+            out.push_str(gaps[random() % gaps.len()]);
+        }
+        out
+    }
+
+    test_each_file::test_each_file! { for ["gek"] in "./test_data" as fixtures => fixture }
+
+    fn fixture([text]: [&str; 1]) {
+        if !parse_str(text).1.is_empty() {
+            assert_eq!(try_format(text), Err(FormatError::SyntaxErrors));
+            return;
+        }
+
+        // The fixtures are close to formatted, so they also go through the
+        // formatter with their lines broken anywhere.
+        let texts = (0..4).map(|seed| respaced(text, seed));
+        for text in [text.to_string()].into_iter().chain(texts) {
+            let formatted = format(&text);
+            assert!(same_tokens(&text, &formatted), "tokens changed:\n{formatted}");
+            assert_eq!(parse_str(&formatted).1.len(), 0, "syntax errors:\n{formatted}");
+            similar_asserts::assert_eq!(format(&formatted), formatted, "not idempotent");
+        }
+    }
+
+    #[test]
+    fn token_comparison_sees_what_whitespace_cannot_explain() {
+        assert!(same_tokens("x = - -y; // c  \n", "x=- -y;// c\n\n"));
+        assert!(!same_tokens("x = - -y;", "x = --y;"));
+        assert!(!same_tokens("foo(a, /* why */ b);", "foo(a, b);"));
+        assert!(!same_tokens("int a, b;", "int a;"));
+        assert!(!same_tokens("\"a b\"", "\"a  b\""));
+    }
+
+    #[test]
+    fn comments_before_the_name_stay() {
+        let text = "// header\n// more\nname a;\n\nfn () {\n    foo();\n}\n";
+        assert_eq!(format(text), text);
+    }
+
+    #[test]
+    fn every_declared_name_stays() {
+        assert_eq!(body("int a,b ,c;"), "int a, b, c;");
+        assert_eq!(body("int a, b=2;"), "int a, b = 2;");
+    }
+
+    #[test]
+    fn exports_stay_exported() {
+        assert_eq!(format("name a;\nexport   int x;\n"), "name a;\nexport int x;\n");
+        assert_eq!(body("export int x = 1;"), "export int x = 1;");
+    }
+
+    #[test]
+    fn block_types_keep_their_parameter() {
+        assert_eq!(
+            format("name a;\nMenuMode : 1012 {\nfoo();\n}\nGameMode{}\n"),
+            "name a;\nMenuMode:1012 {\n    foo();\n}\nGameMode {}\n"
+        );
+    }
+
+    #[test]
+    fn for_headers_keep_their_parts_in_place() {
+        assert_eq!(body("for (i = 0;i < 10;i += 1) {}"), "for (i = 0; i < 10; i += 1) {}");
+        assert_eq!(body("for (int i = 0; ; i += 1) {}"), "for (int i = 0;; i += 1) {}");
+        assert_eq!(body("for (; i < 10; i++) {}"), "for (; i < 10; i++) {}");
+        assert_eq!(body("for (int i = 0; i < 10;) {}"), "for (int i = 0; i < 10;) {}");
+        assert_eq!(body("for ( ; ; ) {}"), "for (;;) {}");
+        assert_eq!(body("for(int x in arr){}"), "for (int x in arr) {}");
+    }
+
+    #[test]
+    fn lambdas_keep_their_arrow() {
+        assert_eq!(body("ref f = fn(int x)->x + 1;"), "ref f = fn (int x) -> x + 1;");
+        assert_eq!(body("ref f = fn(){return 1;};"), "ref f = fn () {\n    return 1;\n};");
+    }
+
+    #[test]
+    fn operators_made_of_words_stay_whole() {
+        assert_eq!(body("x = a  not  in  b;"), "x = a not in b;");
+        assert_eq!(body("x = a in [1,2];"), "x = a in [1, 2];");
+    }
+
+    #[test]
+    fn wildcards_stay() {
+        assert_eq!(
+            body("match (x) {\n1 -> {}\n_ -> {\nfoo();\n}\n}"),
+            "match (x) {\n    1 -> {}\n    _ -> {\n        foo();\n    }\n}"
+        );
+        assert_eq!(body("for ([_,int v] in arr) {}"), "for ([_, int v] in arr) {}");
+    }
+
+    #[test]
+    fn comments_between_list_elements_stay() {
+        assert_eq!(body("foo(a, /* why */ b);"), "foo(a, /* why */ b);");
+        assert_eq!(body("x = [1, /* two */ 2];"), "x = [1, /* two */ 2];");
+        assert_eq!(
+            format("name a;\nfn (int a, /* p */ int b) {}\n"),
+            "name a;\nfn (int a, /* p */ int b) {}\n"
+        );
+    }
+
+    #[test]
+    fn comments_inside_brackets_hug_them() {
+        assert_eq!(body("foo( /* c */x /* d */ );"), "foo(/* c */ x /* d */);");
+        assert_eq!(body("x = [ /* c */1,2 /* d */];"), "x = [/* c */ 1, 2 /* d */];");
+        assert_eq!(body("x = { /* c */\"k\"::v /* d */};"), "x = {/* c */ \"k\"::v /* d */};");
+        assert_eq!(
+            body("string s = \"${ /* c */x /* d */ }\";"),
+            "string s = \"${/* c */ x /* d */}\";"
+        );
+        assert_eq!(body("x /* c */++;"), "x /* c */ ++;");
+        assert_eq!(body("x = obj./* c */field;"), "x = obj. /* c */ field;");
+    }
+
+    #[test]
+    fn line_comments_end_their_line() {
+        assert_eq!(body("if (x) {\n} // c1\nelse { // c2\n}"), "if (x) {} // c1\nelse { // c2\n}");
+        assert_eq!(body("x = a + // c\nb;"), "x = a + // c\n    b;");
+        assert_eq!(body("foo(a, // c\nb);\nbar();"), "foo(a, // c\n    b);\nbar();");
+        assert_eq!(body("foo(a,\n// c\nb);"), "foo(a,\n    // c\n    b);");
+        assert_eq!(body("foo( // c\na);"), "foo( // c\n    a);");
+        assert_eq!(format("name a;\nfn foo() // c\n{\n}\n"), "name a;\nfn foo() // c\n{}\n");
+    }
+
+    #[test]
+    fn comments_keep_the_line_they_are_on() {
+        assert_eq!(
+            body("foo(); // trailing\n\n\n// own line\n/* block */\nbar(); /* end */"),
+            "foo(); // trailing\n\n// own line\n/* block */\nbar(); /* end */"
+        );
+        assert_eq!(
+            body("if (x) {\n// only a comment\n}\nwhile (y) { /* nothing */ }"),
+            "if (x) {\n    // only a comment\n}\nwhile (y) { /* nothing */ }"
+        );
+        assert_eq!(
+            format("name a; // c\n// before\nfn () {\n}\n// after\n"),
+            "name a; // c\n// before\nfn () {}\n// after\n"
+        );
+    }
+
+    #[test]
+    fn operators_are_not_fused() {
+        assert_eq!(body("x = - -y;"), "x = - -y;");
+        assert_eq!(body("x = a - -b;"), "x = a - -b;");
+        assert_eq!(body("x = a - --b;"), "x = a - --b;");
+        assert_eq!(body("x = - --b;"), "x = - --b;");
+        assert_eq!(body("x = !-b;"), "x = !-b;");
+        assert_eq!(body("x = - b;"), "x = -b;");
+    }
+
+    #[test]
+    fn empty_statements_stay() {
+        assert_eq!(body(";\nfoo();;"), ";\nfoo();\n;");
+    }
+
+    #[test]
+    fn nested_functions_start_a_line() {
+        assert_eq!(body("int a = 1; fn foo() {} foo();"), "int a = 1;\nfn foo() {}\nfoo();");
+    }
+
+    #[test]
+    fn files_with_syntax_errors_are_left_alone() {
+        for text in [
+            "name a;\n\nfn () {\n    foo(1, 2;\n    bar();\n}\n",
+            "name a;\n\nfn () {\n    int x = ;\n    important();\n}\n",
+            "name a;\n\nsome garbage here\n\nfn () {\n}\n",
+            "",
+        ] {
+            assert_eq!(try_format(text), Err(FormatError::SyntaxErrors), "{text}");
+        }
+    }
+
+    #[test]
+    fn text_outside_ascii_stays() {
+        let text =
+            "name a; // привет\n\nfn () {\n    // ещё 🙂\n    Message(\"Привет\"); // c\n    \
+             foo();\n}\n";
+        assert_eq!(format(text), text);
+    }
+
+    #[test]
+    fn line_endings_stay_the_file_s_own() {
+        assert_eq!(
+            format("name a;\r\n\r\nfn () {\r\n// c\r\nfoo();\r\n\r\n\r\nbar();\r\n}\r\n"),
+            "name a;\r\n\r\nfn () {\r\n    // c\r\n    foo();\r\n\r\n    bar();\r\n}\r\n"
+        );
+    }
+
+    #[test]
+    fn files_end_with_one_line_break() {
+        assert_eq!(format("name a;\nfn () {}"), "name a;\nfn () {}\n");
+        assert_eq!(format("name a;\nfn () {}\n\n\n"), "name a;\nfn () {}\n");
+    }
+
+    #[test]
+    fn formatted_files_need_no_edit() {
+        let mut db = Database::new();
+        let file_id = db.add_doc(TextDocumentItem {
+            uri: Url::parse("file://test").unwrap(),
+            language_id: "NVSEScript".into(),
+            version: 0,
+            text: "name a;\n\nfn () {\n\tfoo();\n}\n".into(),
+        });
+
+        let tabs = FormattingOptions { tab_size: 4, insert_spaces: false, ..Default::default() };
+        assert_eq!(db.doc(file_id).format(&tabs), Ok(None));
+        let spaces = FormattingOptions { tab_size: 2, insert_spaces: true, ..Default::default() };
+        let edit = db.doc(file_id).format(&spaces).unwrap().expect("an edit");
+        assert_eq!(edit.new_text, "name a;\n\nfn () {\n  foo();\n}\n");
+    }
+
+    #[test]
+    fn the_edit_covers_the_whole_text() {
+        let mut db = Database::new();
+        let file_id = db.add_doc(TextDocumentItem {
+            uri: Url::parse("file://test").unwrap(),
+            language_id: "NVSEScript".into(),
+            version: 0,
+            text: "name a;\r\nfn () {}   // 🙂!".into(),
+        });
+
+        let opts = FormattingOptions { tab_size: 4, insert_spaces: true, ..Default::default() };
+        let edit = db.doc(file_id).format(&opts).unwrap().expect("an edit");
+        // The emoji is two UTF-16 units.
+        assert_eq!(edit.range, Range::new(Position::new(0, 0), Position::new(1, 17)));
+        assert_eq!(edit.new_text, "name a;\r\nfn () {} // 🙂!\r\n");
+    }
+
+    #[test]
+    fn blank_lines_collapse_to_one() {
+        assert_eq!(
+            format("name a;\n\n\n\nint x;\nfn () {\n\n    foo();\n\n\n    bar();\n\n}\n"),
+            "name a;\n\nint x;\nfn () {\n    foo();\n\n    bar();\n}\n"
+        );
+    }
+
+    #[test]
+    fn statements_take_one_line() {
+        assert_eq!(body("foo(a,\n    b,\n    c);"), "foo(a, b, c);");
+        assert_eq!(body("x = {\n\"a\"::1,\n\"b\"::2\n};"), "x = {\"a\"::1, \"b\"::2};");
+        assert_eq!(
+            body("if(x){foo();}else   if(y){bar();}else{baz();}"),
+            "if (x) {\n    foo();\n} else if (y) {\n    bar();\n} else {\n    baz();\n}"
+        );
+        assert_eq!(
+            body("while(x){break;continue;return;return 1;}"),
+            "while (x) {\n    break;\n    continue;\n    return;\n    return 1;\n}"
+        );
+    }
+
+    #[test]
+    fn expressions() {
+        assert_eq!(body("x=a+b*c-d/e%f;"), "x = a + b * c - d / e % f;");
+        assert_eq!(body("x = a . b ( c ) [ d ] . e;"), "x = a.b(c)[d].e;");
+        assert_eq!(body("x = ( a + b ) * ! c;"), "x = (a + b) * !c;");
+        assert_eq!(body("i ++; j --;"), "i++;\nj--;");
+        assert_eq!(body("x = \"a${ b + 1 }c${d}\" + \"\";"), "x = \"a${b + 1}c${d}\" + \"\";");
+        assert_eq!(body("x = s[1:2];"), "x = s[1 : 2];");
+        assert_eq!(body("x = $ i + # j;"), "x = $i + #j;");
     }
 
     #[test]
     fn ternaries() {
-        assert_eq!(stmt("x = a?b:c;"), "x = a ? b : c;");
+        assert_eq!(body("x = a?b:c;"), "x = a ? b : c;");
         assert_eq!(
-            stmt("x = a ? /* 1 */ b /* 2 */ : /* 3 */ c;"),
+            body("x = a ? /* 1 */ b /* 2 */ : /* 3 */ c;"),
             "x = a ? /* 1 */ b /* 2 */ : /* 3 */ c;"
         );
     }
 
     #[test]
     fn ternaries_without_a_true_branch() {
-        assert_eq!(stmt("x = a  ?  :  b;"), "x = a ?: b;");
-        assert_eq!(stmt("x = a ? /* 1 */ : /* 2 */ b;"), "x = a ? /* 1 */ : /* 2 */ b;");
+        assert_eq!(body("x = a  ?  :  b;"), "x = a ?: b;");
+        assert_eq!(body("x = a ? /* 1 */ : /* 2 */ b;"), "x = a ? /* 1 */ : /* 2 */ b;");
     }
 }

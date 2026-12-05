@@ -1,6 +1,6 @@
 use std::{marker::PhantomData, sync::Arc};
 
-use crate::syntax_node::{Node, NodeKind, NodeOrToken, NodeOrTokenRef, Token, TokenKind};
+use crate::syntax_node::{Node, NodeKind, NodeOrToken, Token, TokenKind};
 
 #[allow(dead_code)]
 mod nodes;
@@ -22,22 +22,6 @@ pub trait AstToken {
     where
         Self: Sized;
     fn syntax(&self) -> &Token;
-}
-
-pub trait AsSyntax {
-    fn as_syntax(&self) -> NodeOrTokenRef<'_>;
-}
-
-impl<T: AstNode> AsSyntax for &T {
-    fn as_syntax(&self) -> NodeOrTokenRef<'_> {
-        NodeOrTokenRef::Node(self.syntax())
-    }
-}
-
-impl AsSyntax for &Token {
-    fn as_syntax(&self) -> NodeOrTokenRef<'_> {
-        NodeOrTokenRef::Token(self)
-    }
 }
 
 #[derive(Debug, Clone)]
