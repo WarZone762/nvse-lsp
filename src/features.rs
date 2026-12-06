@@ -46,7 +46,7 @@ mod test {
 
             if let Some((before, _)) = file.split_once(MARKER) {
                 let line = before.matches('\n').count() as u32;
-                let character = before.rsplit('\n').next().unwrap().chars().count() as u32;
+                let character = before.rsplit('\n').next().unwrap().encode_utf16().count() as u32;
                 marker = Some((file_id, Position { line, character }));
             }
         }

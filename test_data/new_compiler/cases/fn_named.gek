@@ -4,7 +4,7 @@ name fn_named;
 fn () {
 	// Named fn with no parameters
 	fn noParams() {
-		Message("no params");
+		print("no params");
 	};
 
 	// Named fn with a single typed parameter
@@ -22,13 +22,13 @@ fn () {
 	oneParam(42);
 
 	// Named fn whose body uses its own parameters in expressions
-	fn compute(int base, int exp) {
-		int result = base ^ exp;
+	fn compute(int base, int power) {
+		int result = base ^ power;
 		return result;
 	};
 
 	// Named fn with early returns via if/else
-	fn clamp(int val, int lo, int hi) {
+	fn limit(int val, int lo, int hi) {
 		if (val < lo) {
 			return lo;
 		}

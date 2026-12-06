@@ -16,7 +16,7 @@ use ty::{Symbol, Ty};
 
 use crate::{
     ast::AstNode,
-    doc::{Doc, DocMeta, LineIndex},
+    doc::{Doc, DocMeta, FileKey, LineIndex},
     game_data::{FnData, FormData, FormType, GlobalsDatabase, GlobalsDatabaseId},
     hir::*,
     tree_builder::parse_str,
@@ -161,13 +161,16 @@ impl Database {
         self.globals.insert(fold_name(&name), Symbol::Global(db, name));
     }
 
+    /// Adds a file, or gives the file that the URI names a new text. The URI
+    /// is the file's from then on, however it was spelled before.
     pub fn add_doc(&mut self, doc: TextDocumentItem) -> FileId {
-        if let Some(old_file_id) = self.find_file(&doc.uri) {
-            self.update_doc_text(old_file_id, doc.text);
+        let TextDocumentItem { uri, language_id, version, text } = doc;
+        if let Some(old_file_id) = self.find_file(&uri) {
+            self[old_file_id].meta.uri = uri;
+            self.update_doc_text(old_file_id, text);
 
             return old_file_id;
         }
-        let TextDocumentItem { uri, language_id, version, text } = doc;
 
         let mut meta = DocMeta::new(uri, language_id);
         meta.version = version;
@@ -375,8 +378,10 @@ impl Database {
         }
     }
 
+    /// The file that a URI names, in whatever way the URI is spelled.
     pub fn find_file(&self, uri: &Url) -> Option<FileId> {
-        Some(FileId(self.files.iter().enumerate().find(|(_, x)| x.meta.uri == *uri)?.0))
+        let key = FileKey::new(uri);
+        Some(FileId(self.files.iter().position(|x| x.meta.key == key)?))
     }
 
     pub fn doc(&self, file_id: FileId) -> Doc<'_> {
@@ -498,6 +503,43 @@ mod test {
             version: 0,
             text: text.into(),
         })
+    }
+
+    #[test]
+    fn a_file_is_found_by_every_spelling_of_its_uri() {
+        let uri = |x: &str| Url::parse(x).unwrap();
+        let doc = |x: &str, text: &str| TextDocumentItem {
+            uri: uri(x),
+            language_id: "NVSEScript".into(),
+            version: 0,
+            text: text.into(),
+        };
+        let mut db = Database::new();
+
+        // As the server spells the path of a file it finds, and then as VS
+        // Code spells it when it opens the file. The path is one on Windows
+        // and elsewhere.
+        let server = "file:///C:/ws%20(x86)/a.gek";
+        let client = "file:///C%3A/ws%20%28x86%29/a.gek";
+        let file_id = db.add_doc(doc(server, "name a;"));
+        assert_eq!(db.find_file(&uri(client)), Some(file_id));
+
+        assert_eq!(db.add_doc(doc(client, "name b;")), file_id);
+        assert_eq!(db.files.len(), 1);
+        assert_eq!(&*db[file_id].text, "name b;");
+        assert_eq!(db[file_id].meta.uri, uri(client));
+        assert_eq!(db.find_file(&uri(server)), Some(file_id));
+        // The letter of a drive is in either case, where there are drives.
+        let lower = db.find_file(&uri("file:///c%3A/ws%20%28x86%29/a.gek"));
+        assert_eq!(lower, cfg!(windows).then_some(file_id));
+
+        // Other files, and what isn't a file.
+        assert_eq!(db.find_file(&uri("file:///C:/ws%20(x86)/b.gek")), None);
+        assert_eq!(db.find_file(&uri("untitled:C:/ws%20(x86)/a.gek")), None);
+        let untitled = db.add_doc(doc("untitled:Untitled-1", "name c;"));
+        assert_ne!(untitled, file_id);
+        assert_eq!(db.find_file(&uri("untitled:Untitled-1")), Some(untitled));
+        assert_eq!(db.find_file(&uri("untitled:Untitled-2")), None);
     }
 
     #[test]

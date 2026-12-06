@@ -112,7 +112,7 @@ mod test {
 
         let before = &files[0][..files[0].find(MARKER).expect("no marker")];
         let line = before.matches('\n').count() as u32;
-        let character = before.rsplit('\n').next().unwrap().chars().count() as u32;
+        let character = before.rsplit('\n').next().unwrap().encode_utf16().count() as u32;
         let hover = db.doc(main).hover(Position { line, character }).expect("no hover");
         match hover.contents {
             HoverContents::Scalar(MarkedString::String(x)) => x,

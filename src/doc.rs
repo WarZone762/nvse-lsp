@@ -198,30 +198,54 @@ impl Doc<'_> {
 }
 
 /// Where the lines of a text start, which is what turns an offset into a
-/// position and back. Both count characters.
+/// position and back. An offset counts characters. The column of a position
+/// counts UTF-16 code units, as a client does unless it agrees to something
+/// else, and the server doesn't ask it to.
 #[derive(Debug)]
 pub struct LineIndex {
     starts: Vec<u32>,
+    /// The offsets of the characters that are two code units long, in order.
+    wide: Vec<u32>,
     len: u32,
 }
 
 impl LineIndex {
     pub fn new(text: &str) -> Self {
         let mut starts = vec![0];
+        let mut wide = vec![];
         let mut len = 0;
         for c in text.chars() {
+            if c.len_utf16() == 2 {
+                wide.push(len);
+            }
             len += 1;
             if c == '\n' {
                 starts.push(len);
             }
         }
-        Self { starts, len }
+        Self { starts, wide, len }
     }
 
     /// The offset of a position. A line past the last one starts where the
-    /// text ends.
+    /// text ends, a column past the end of its line is the end of the line,
+    /// and a column inside a character is the character.
     pub fn offset_at(&self, pos: Position) -> u32 {
-        self.starts.get(pos.line as usize).copied().unwrap_or(self.len) + pos.character
+        let line = pos.line as usize;
+        let Some(&start) = self.starts.get(line) else { return self.len };
+        // Before the `\n` of the line, which the last line doesn't have.
+        let end = self.starts.get(line + 1).map_or(self.len, |x| x - 1);
+
+        // Every wide character of the line that is before the column takes
+        // one unit more than it adds to the offset.
+        let mut offset = start.saturating_add(pos.character);
+        for wide in &self.wide[self.wide_before(start)..] {
+            if *wide >= offset.min(end) {
+                break;
+            }
+            offset -= 1;
+        }
+
+        offset.min(end)
     }
 
     /// The position of an offset, or of the end of the text for an offset
@@ -229,13 +253,29 @@ impl LineIndex {
     pub fn pos_at(&self, offset: u32) -> Position {
         let offset = offset.min(self.len);
         let line = self.starts.partition_point(|x| *x <= offset) - 1;
-        Position { line: line as u32, character: offset - self.starts[line] }
+        let start = self.starts[line];
+        let wide = self.wide_before(offset) - self.wide_before(start);
+
+        Position { line: line as u32, character: offset - start + wide as u32 }
+    }
+
+    /// The position of the end of the text.
+    pub fn end(&self) -> Position {
+        self.pos_at(self.len)
+    }
+
+    fn wide_before(&self, offset: u32) -> usize {
+        self.wide.partition_point(|x| *x < offset)
     }
 }
 
 #[derive(Debug)]
 pub struct DocMeta {
+    /// The URI as whoever has the file spells it: the client once it opens
+    /// the file, and the server until then.
     pub uri: Url,
+    /// What the file is found by, whatever its URI is spelled like.
+    pub key: FileKey,
     pub language_id: String,
     pub version: i32,
     pub diagnostics: Vec<tree_builder::Diagnostic>,
@@ -244,15 +284,47 @@ pub struct DocMeta {
 
 impl DocMeta {
     pub fn new(uri: Url, language_id: String) -> Self {
-        Self { uri, language_id, version: 0, diagnostics: vec![], modified: true }
+        let key = FileKey::new(&uri);
+        Self { uri, key, language_id, version: 0, diagnostics: vec![], modified: true }
     }
+}
+
+/// The file that a URI names. One file has more than one URI: VS Code
+/// escapes more of a path than the server does, as in `ws%20%28x86%29` for
+/// `ws%20(x86)`, and writes the drive `C:` as `c%3A`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileKey(Url);
+
+impl FileKey {
+    pub fn new(uri: &Url) -> Self {
+        // A path has one spelling as a URI, which is the server's. Nothing
+        // else than a file has a path.
+        let path = if uri.scheme() == "file" { uri.to_file_path().ok() } else { None };
+        #[cfg(windows)]
+        let path = path.map(|x| match x.into_os_string().into_string() {
+            Ok(path) => fold_drive(path).into(),
+            Err(path) => std::path::PathBuf::from(path),
+        });
+
+        Self(path.and_then(|x| Url::from_file_path(x).ok()).unwrap_or_else(|| uri.clone()))
+    }
+}
+
+/// A Windows path with the letter of its drive in upper case. A client is
+/// free to write it in either.
+#[cfg(any(windows, test))]
+fn fold_drive(mut path: String) -> String {
+    if path.as_bytes().get(1) == Some(&b':') {
+        path[..1].make_ascii_uppercase();
+    }
+    path
 }
 
 #[cfg(test)]
 mod test {
     use tower_lsp::lsp_types::{DiagnosticSeverity, Position, Range, TextDocumentItem, Url};
 
-    use super::LineIndex;
+    use super::{LineIndex, fold_drive};
     use crate::db::Database;
 
     #[test]
@@ -293,5 +365,62 @@ mod test {
         // Past the end of the text.
         assert_eq!(lines.pos_at(100), Position::new(3, 0));
         assert_eq!(lines.offset_at(Position::new(9, 0)), 11);
+        assert_eq!(lines.end(), Position::new(3, 0));
+    }
+
+    #[test]
+    fn the_letter_of_a_drive_is_in_one_case() {
+        assert_eq!(fold_drive(r"c:\ws\a.gek".into()), r"C:\ws\a.gek");
+        assert_eq!(fold_drive(r"C:\ws\a.gek".into()), r"C:\ws\a.gek");
+        // A share has no letter, and neither has a path of another system.
+        assert_eq!(fold_drive(r"\\server\share\a.gek".into()), r"\\server\share\a.gek");
+        assert_eq!(fold_drive("/ws/a.gek".into()), "/ws/a.gek");
+        assert_eq!(fold_drive("ы:".into()), "ы:");
+    }
+
+    #[test]
+    fn columns_count_utf16_code_units() {
+        // Each face is one character and two code units.
+        let text = "a😀b😀\n😀c\r\nd";
+        let lines = LineIndex::new(text);
+
+        let columns = |line: &str| {
+            let mut column = 0;
+            let columns = line.chars().map(move |c| {
+                column += c.len_utf16() as u32;
+                column - c.len_utf16() as u32
+            });
+            columns.collect::<Vec<_>>()
+        };
+        let mut offset = 0;
+        for (line, line_text) in text.split('\n').enumerate() {
+            for column in columns(line_text) {
+                let pos = Position::new(line as u32, column);
+                assert_eq!(lines.pos_at(offset), pos);
+                assert_eq!(lines.offset_at(pos), offset);
+                offset += 1;
+            }
+            // The end of the line, which its `\n` is at.
+            let end = Position::new(line as u32, line_text.encode_utf16().count() as u32);
+            assert_eq!(lines.pos_at(offset), end);
+            assert_eq!(lines.offset_at(end), offset);
+            offset += 1;
+        }
+        assert_eq!(lines.end(), Position::new(2, 1));
+
+        // The second half of a face is the face.
+        assert_eq!(lines.offset_at(Position::new(0, 2)), 1);
+        assert_eq!(lines.offset_at(Position::new(0, 5)), 3);
+        assert_eq!(lines.offset_at(Position::new(1, 1)), 5);
+    }
+
+    #[test]
+    fn a_column_past_its_line_is_the_end_of_the_line() {
+        let lines = LineIndex::new("ab\n😀\ncd");
+
+        assert_eq!(lines.offset_at(Position::new(0, 3)), 2);
+        assert_eq!(lines.offset_at(Position::new(0, u32::MAX)), 2);
+        assert_eq!(lines.offset_at(Position::new(1, 9)), 4);
+        assert_eq!(lines.offset_at(Position::new(2, 9)), 7);
     }
 }

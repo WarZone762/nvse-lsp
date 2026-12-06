@@ -343,7 +343,7 @@ mod test {
         for _ in db.analyze_workspace() {}
 
         let typed = &text[..text.find("При;").unwrap() + "При".len()];
-        let character = typed.chars().count() as u32;
+        let character = typed.encode_utf16().count() as u32;
         let completion = db.doc(file_id).completion(Position { line: 0, character });
         let Some(CompletionResponse::List(list)) = completion else { panic!("no completion") };
         let labels = list.items.iter().map(|x| x.label.as_str()).collect::<Vec<_>>();

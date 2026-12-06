@@ -2,7 +2,10 @@ use std::{
     borrow::Cow,
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time,
 };
 
@@ -14,6 +17,7 @@ use tower_lsp::{
     jsonrpc::{self, Result},
     lsp_types::{
         notification::{Notification, Progress},
+        request::WorkDoneProgressCreate,
         *,
     },
 };
@@ -29,42 +33,38 @@ use crate::{
 pub struct Backend {
     client: Client,
     root_path: Arc<RwLock<Option<PathBuf>>>,
+    /// Whether the client shows the progress of what the server does.
+    work_done_progress: AtomicBool,
     db: Arc<RwLock<Database>>,
 }
 
 impl Backend {
     pub fn new(client: Client) -> Self {
-        Self { client, root_path: Arc::new(None.into()), db: Arc::new(Database::new().into()) }
+        // What the game and its plugins declare is known to every script,
+        // whether or not the client opens a folder.
+        let mut db = Database::new();
+        db.load_json();
+
+        Self {
+            client,
+            root_path: Arc::new(None.into()),
+            work_done_progress: AtomicBool::new(false),
+            db: Arc::new(db.into()),
+        }
     }
 
     pub async fn load_folder(&self, path: impl AsRef<Path>) {
         let mut db = self.db.write().await;
-        db.load_json();
         let files = walkdir::WalkDir::new(path)
             .into_iter()
             .filter_map(|x| x.ok())
-            .filter(|x| {
-                let path = x.path();
-                path.is_file()
-                    && path.extension().is_some_and(|x| {
-                        let bytes = x.as_encoded_bytes();
-                        bytes.ends_with(b"gek")
-                            || bytes.ends_with(b"geck")
-                            || bytes.ends_with(b"txt")
-                    })
-            })
+            .filter(|x| x.path().is_file() && has_extension(x.path(), &SCRIPT_EXTENSIONS))
             .collect_vec();
 
         let total = files.len();
         let start = time::Instant::now();
-        let progress = ProgressReporter::start(
-            &self.client,
-            "loadWorkspace".into(),
-            "Loading Workspace".into(),
-            Some(format!("0 / {total}",)),
-            Some(0),
-        )
-        .await;
+        let progress =
+            self.progress("loadWorkspace", "Loading Workspace", Some(format!("0 / {total}"))).await;
 
         for (i, e) in files.iter().enumerate() {
             let path = e.path();
@@ -78,12 +78,7 @@ impl Backend {
 
             match fs::read_to_string(path) {
                 Ok(text) => {
-                    if text.starts_with("name")
-                        || text
-                            .get(0.."scriptname".len())
-                            .is_some_and(|x| x.to_lowercase() == "scriptname")
-                        || text.get(0.."scn".len()).is_some_and(|x| x.to_lowercase() == "scn")
-                    {
+                    if is_script(path, &text) {
                         db.add_doc(TextDocumentItem {
                             uri: Url::from_file_path(path).unwrap(),
                             language_id: "NVSEScript".into(),
@@ -108,14 +103,9 @@ impl Backend {
             .await;
 
         let start = time::Instant::now();
-        let progress = ProgressReporter::start(
-            &self.client,
-            "analyzeWorkspace".into(),
-            "Analyzing Workspace".into(),
-            Some(format!("0 / {total}")),
-            Some(0),
-        )
-        .await;
+        let progress = self
+            .progress("analyzeWorkspace", "Analyzing Workspace", Some(format!("0 / {total}")))
+            .await;
 
         let mut i = 0usize;
         for (total, _doc) in db.analyze_workspace() {
@@ -132,8 +122,26 @@ impl Backend {
         }
     }
 
+    async fn progress(
+        &self,
+        token: &str,
+        title: &str,
+        message: Option<String>,
+    ) -> ProgressReporter<'_> {
+        let shown = self.work_done_progress.load(Ordering::Relaxed);
+        ProgressReporter::start(&self.client, shown, token, title.into(), message, Some(0)).await
+    }
+
     pub async fn add_doc(&self, doc: TextDocumentItem) {
         let mut db = self.db.write().await;
+        // The file is the client's from here on, under the URI that the
+        // client has for it. What was published under another one stays with
+        // a client that doesn't take the two for the same file.
+        let old_uri = db.find_file(&doc.uri).map(|x| db[x].meta.uri.clone());
+        if let Some(old_uri) = old_uri.filter(|x| *x != doc.uri) {
+            self.client.publish_diagnostics(old_uri, vec![], None).await;
+        }
+
         let file_id = db.add_doc(doc);
         let analyzed = db.analyze_workspace().map(|x| x.1).collect::<Vec<_>>();
         for file_id in analyzed {
@@ -181,6 +189,10 @@ impl Backend {
 impl LanguageServer for Backend {
     async fn initialize(&self, params: InitializeParams) -> Result<InitializeResult> {
         *self.root_path.write().await = params.root_uri.and_then(|x| x.to_file_path().ok());
+
+        let window = params.capabilities.window;
+        let work_done_progress = window.and_then(|x| x.work_done_progress).unwrap_or(false);
+        self.work_done_progress.store(work_done_progress, Ordering::Relaxed);
 
         Ok(InitializeResult {
             capabilities: ServerCapabilities {
@@ -332,51 +344,88 @@ fn request_failed(msg: impl Into<Cow<'static, str>>) -> jsonrpc::Error {
     }
 }
 
+/// The extensions of the files that scripts are kept in.
+const SCRIPT_EXTENSIONS: [&str; 3] = ["gek", "geck", "txt"];
+
+fn has_extension(path: &Path, extensions: &[&str]) -> bool {
+    let extension = path.extension().and_then(|x| x.to_str());
+    extension.is_some_and(|x| extensions.iter().any(|y| x.eq_ignore_ascii_case(y)))
+}
+
+/// Whether a file that scripts are kept in has a script in the new syntax.
+/// xNVSE gives a script to the new compiler when its text starts with `name`,
+/// in any case and with nothing before it, which no script in the old syntax
+/// does. A `.txt` file can be anything, like a readme that starts with
+/// `Name: My Mod`, so it also has to go on as a script does: with a word and
+/// a `;`.
+fn is_script(path: &Path, text: &str) -> bool {
+    let Some((name, after_name)) = text.split_at_checked(4) else { return false };
+    if !name.eq_ignore_ascii_case("name") {
+        return false;
+    }
+    if !has_extension(path, &["txt"]) {
+        return true;
+    }
+
+    let word = after_name.trim_start();
+    let after_word = word.trim_start_matches(|x: char| x.is_alphanumeric() || x == '_');
+    word.len() < after_name.len()
+        && after_word.len() < word.len()
+        && after_word.trim_start().starts_with(';')
+}
+
+/// The progress of something the server does, as the client shows it.
 #[derive(Debug)]
 struct ProgressReporter<'a> {
-    token: String,
+    /// What the client knows the progress by, if it shows it.
+    token: Option<NumberOrString>,
     client: &'a Client,
 }
 
 impl<'a> ProgressReporter<'a> {
+    /// Starts a progress. A client shows it when it says that it shows any
+    /// (`shown`), and then makes room for this one when it is asked to.
     pub async fn start(
         client: &'a Client,
-        token: String,
+        shown: bool,
+        token: &str,
         title: String,
         message: Option<String>,
         percentage: Option<u32>,
     ) -> Self {
-        client
-            .send_notification::<Progress>(ProgressParams {
-                token: NumberOrString::String(token.clone()),
-                value: ProgressParamsValue::WorkDone(WorkDoneProgress::Begin(
-                    WorkDoneProgressBegin { title, cancellable: Some(false), message, percentage },
-                )),
-            })
-            .await;
-        Self { token, client }
+        let token = NumberOrString::String(token.into());
+        let params = WorkDoneProgressCreateParams { token: token.clone() };
+        let created = shown && client.send_request::<WorkDoneProgressCreate>(params).await.is_ok();
+
+        let this = Self { token: created.then_some(token), client };
+        this.send(WorkDoneProgress::Begin(WorkDoneProgressBegin {
+            title,
+            cancellable: Some(false),
+            message,
+            percentage,
+        }))
+        .await;
+
+        this
     }
 
     pub async fn report(&self, message: Option<String>, percentage: Option<u32>) {
-        self.client
-            .send_notification::<Progress>(ProgressParams {
-                token: NumberOrString::String(self.token.clone()),
-                value: ProgressParamsValue::WorkDone(WorkDoneProgress::Report(
-                    WorkDoneProgressReport { cancellable: Some(false), message, percentage },
-                )),
-            })
-            .await;
+        self.send(WorkDoneProgress::Report(WorkDoneProgressReport {
+            cancellable: Some(false),
+            message,
+            percentage,
+        }))
+        .await;
     }
 
     pub async fn end(self, message: Option<String>) {
-        self.client
-            .send_notification::<Progress>(ProgressParams {
-                token: NumberOrString::String(self.token),
-                value: ProgressParamsValue::WorkDone(WorkDoneProgress::End(WorkDoneProgressEnd {
-                    message,
-                })),
-            })
-            .await;
+        self.send(WorkDoneProgress::End(WorkDoneProgressEnd { message })).await;
+    }
+
+    async fn send(&self, value: WorkDoneProgress) {
+        let Some(token) = self.token.clone() else { return };
+        let value = ProgressParamsValue::WorkDone(value);
+        self.client.send_notification::<Progress>(ProgressParams { token, value }).await;
     }
 }
 
@@ -397,5 +446,43 @@ struct AstNotificationParams {
 impl AstNotificationParams {
     pub fn new(doc: &Doc<'_>) -> Self {
         Self { uri: doc.meta.uri.clone(), ast: doc.hir.node.syntax().tree_string(&doc.text) }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use std::path::Path;
+
+    use super::is_script;
+
+    #[test]
+    fn a_script_starts_with_name() {
+        for text in ["name a;\nfn () {}", "Name a;", "NAME a", "name"] {
+            assert!(is_script(Path::new("a.gek"), text), "{text:?}");
+            assert!(is_script(Path::new("a.GECK"), text), "{text:?}");
+        }
+
+        // The game gives every one of these to the old compiler.
+        let old = "scn a\nbegin GameMode\nend";
+        for text in ["", "nam", old, "ScriptName a", "// A header.\nname a;", "\nname a;"] {
+            assert!(!is_script(Path::new("a.gek"), text), "{text:?}");
+            assert!(!is_script(Path::new("a.txt"), text), "{text:?}");
+        }
+        assert!(!is_script(Path::new("a.gek"), "\u{feff}name a;"));
+    }
+
+    #[test]
+    fn a_text_file_goes_on_as_a_script_does() {
+        // A block type is as good a name as any to the game.
+        for text in ["name a;\nfn () {}", "Name a ;", "name\na;", "name OnSell;", "name счёт_2;"]
+        {
+            assert!(is_script(Path::new("a.txt"), text), "{text:?}");
+            assert!(is_script(Path::new("a.TXT"), text), "{text:?}");
+        }
+
+        let readmes = ["Name: My Mod", "name of the game: notes", "Names\n", "name—a;"];
+        for text in readmes.into_iter().chain(["names a;", "name a", "name;", "name ;", "name"]) {
+            assert!(!is_script(Path::new("a.txt"), text), "{text:?}");
+        }
     }
 }

@@ -64,7 +64,7 @@ impl Doc<'_> {
 
             for line_text in t.text(&self.text).split('\n') {
                 // The escapes of a string and what is between them, each a
-                // token. The positions count characters, and so do the
+                // token. The columns count UTF-16 code units, and so do the
                 // lengths.
                 let mut start = 0;
                 let mut len = 0;
@@ -73,7 +73,7 @@ impl Doc<'_> {
                     if c == '\\' && t.kind == TokenKind::STR_SHARD {
                         // The character it escapes is on the next line when
                         // the backslash ends this one.
-                        let escape = if chars.next().is_some() { 2 } else { 1 };
+                        let escape = 1 + chars.next().map_or(0, |x| x.len_utf16() as u32);
                         builder.push(&kind, None, line, pos + start, len - start);
                         builder.push(
                             &SemanticTokenTypeCustom::ESCAPE_SEQUENCE,
@@ -85,7 +85,7 @@ impl Doc<'_> {
                         len += escape;
                         start = len;
                     } else {
-                        len += 1;
+                        len += c.len_utf16() as u32;
                     }
                 }
                 builder.push(&kind, None, line, pos + start, len - start);
@@ -232,7 +232,7 @@ mod test {
     }
 
     #[test]
-    fn lengths_count_characters() {
+    fn lengths_count_utf16_code_units() {
         let text = "name a; fn () {\nMessage(\"Привет\" + /* мир */ other);\n}";
         assert_eq!(tokens(text, 1), [
             (0, 7, "function"),
@@ -245,6 +245,21 @@ mod test {
             (29, 5, "variable"),
             (34, 1, "punctuation"),
             (35, 1, "punctuation"),
+        ]);
+
+        // Each face is two code units, also the one that is escaped.
+        let text = "name a; fn () {\nx = \"😀😀\\😀\" + /* 😀 */ y;\n}";
+        assert_eq!(tokens(text, 1), [
+            (0, 1, "variable"),
+            (2, 1, "operator"),
+            (4, 1, "string"),
+            (5, 4, "string"),
+            (9, 3, "escapeSequence"),
+            (12, 1, "string"),
+            (14, 1, "operator"),
+            (16, 8, "comment"),
+            (25, 1, "variable"),
+            (26, 1, "punctuation"),
         ]);
     }
 }

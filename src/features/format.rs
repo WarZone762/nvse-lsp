@@ -44,14 +44,10 @@ impl Doc<'_> {
         }
 
         // The edit replaces the whole text, so its end has to be exact: a
-        // client counts in UTF-16, and would keep what a shorter range leaves.
-        let last_line = self.text.rsplit('\n').next().unwrap_or_default();
-        let end = Position::new(
-            self.text.matches('\n').count() as u32,
-            last_line.encode_utf16().count() as u32,
-        );
+        // client would keep what a shorter range leaves.
+        let range = Range::new(Position::new(0, 0), self.lines.end());
 
-        Ok(Some(TextEdit { range: Range::new(Position::new(0, 0), end), new_text: formatted }))
+        Ok(Some(TextEdit { range, new_text: formatted }))
     }
 }
 
