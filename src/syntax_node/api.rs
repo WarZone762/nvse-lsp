@@ -25,10 +25,6 @@ impl Node {
         Iter::new(self)
     }
 
-    pub fn ancestors(self: Arc<Self>) -> impl Iterator<Item = Arc<Node>> {
-        iter::successors(self.parent(), |x| x.parent())
-    }
-
     pub fn first_token(&self) -> Option<&Token> {
         let mut parent = self;
         loop {
@@ -55,10 +51,6 @@ impl Node {
 
     pub fn token_at_offset(&self, offset: u32) -> Option<&Token> {
         self.leaves().find(|x| x.offset <= offset && offset < x.offset + x.len)
-    }
-
-    pub fn nearest_token(&self, offset: u32) -> Option<&Token> {
-        self.leaves().take_while(|x| x.offset <= offset).last()
     }
 }
 

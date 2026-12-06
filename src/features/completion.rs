@@ -1,115 +1,290 @@
 use std::iter;
 
+use itertools::Itertools;
 use tower_lsp::lsp_types::{
     CompletionItem, CompletionItemKind, CompletionList, CompletionResponse, Position,
 };
 
 use crate::{
-    ast::AstNode,
+    ast::{self, AstNode},
     db::{Lookup, fold_name},
     doc::Doc,
     hir::{
-        HirNode,
         constraint::TyVar,
         ty::{Symbol, Ty},
     },
-    syntax_node::TokenKind,
+    syntax_node::{NodeKind, Token, TokenKind},
 };
+
+/// The most global names in a response. There are far more of them than a
+/// list has a use for, so the client is told to ask again as the name is
+/// typed.
+const MAX_GLOBALS: usize = 1000;
+
+/// Where a name goes in a list. The client shows the names in this order,
+/// and the global ones are cut in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Rank {
+    /// A variable in scope, or a field of what is left of a `.`.
+    Local,
+    /// A global name that is likely to be meant where the name is typed.
+    Likely,
+    /// The other global names.
+    Rest,
+}
 
 impl Doc<'_> {
     pub fn completion(&self, pos: Position) -> Option<CompletionResponse> {
-        let root = &self.hir;
         let offset = self.offset_at(pos);
-        let token = root.node.syntax().nearest_token(offset)?;
-        let hir_node = self.syntax_to_hir(token.parent()?)?;
+        // The token that the cursor is in or right after, which is where a
+        // name is typed.
+        let root = self.hir.node.syntax();
+        let token = offset.checked_sub(1).and_then(|x| root.token_at_offset(x));
 
-        let mut items = vec![];
+        let is_text = |x: &Token| {
+            matches!(x.kind, TokenKind::COMMENT | TokenKind::STR_SHARD | TokenKind::NUMBER)
+        };
+        if token.is_some_and(is_text) {
+            return None;
+        }
 
-        let offset = offset.saturating_sub(1);
-        let prev_token = root.node.syntax().token_at_offset(offset);
-        let prev_text = prev_token.filter(|x| x.kind == TokenKind::IDENT).map(|x| {
+        // What is typed of the name, which can be a keyword so far.
+        let word_token = token.filter(|x| is_word(x.kind));
+        let word = word_token.map(|x| {
             let text = x.text(&self.text);
             // The offsets count characters, which aren't all one byte long.
-            let typed = (offset - x.offset + 1) as usize;
+            let typed = (offset - x.offset) as usize;
             text.char_indices().nth(typed).map_or(text, |(end, _)| &text[..end])
         });
+        let prefix = fold_name(word.unwrap_or(""));
 
-        for (name, sym) in self.collect_visible_symbols(&hir_node, prev_text) {
-            let (ty, detail) = match sym {
-                Symbol::Local(file_id, x) => {
-                    let ty = x.type_(&self.db.doc(file_id));
-                    let detail = ty.to_string_with_name(&name);
-                    (ty, detail)
-                }
-                Symbol::Global(gdb_id, name) => {
-                    let gdb = &self.db[gdb_id];
-                    let ty = gdb.get(&name).unwrap_or_else(|| {
-                        self.db.solution.resolve(&Ty::Any, Some(&TyVar::global(&name))).ty
-                    });
-                    let detail = format!("{}\n\nFrom: {}", ty.to_string_with_name(&name), gdb.name);
-                    (ty, detail)
-                }
-            };
-            items.push(CompletionItem {
-                kind: Some(if ty.as_func().is_some() {
-                    CompletionItemKind::FUNCTION
-                } else if ty.is_form() {
-                    CompletionItemKind::CONSTANT
-                } else {
-                    CompletionItemKind::VARIABLE
-                }),
-                detail: Some(detail),
-                label: name,
-                ..Default::default()
-            })
-        }
+        // What the name follows, comments and whitespace aside.
+        let mut before = iter::successors(token, |x| x.prev_token())
+            .skip(usize::from(word.is_some()))
+            .filter(|x| !matches!(x.kind, TokenKind::WHITESPACE | TokenKind::COMMENT));
+        let prev = before.next();
 
-        Some(CompletionResponse::List(CompletionList { is_incomplete: false, items }))
+        let (mut items, (globals, is_incomplete)) = match prev.filter(|x| x.kind == TokenKind::DOT)
+        {
+            Some(dot) => {
+                // A `.` after a number is where its fraction starts.
+                if before.next().is_some_and(|x| x.kind == TokenKind::NUMBER) {
+                    return None;
+                }
+                // The name after a `.` is a field, or a command that is
+                // called on a reference. A variable is neither.
+                let fields = self.fields(dot, &prefix);
+                // The client selects one of the names of the best rank that
+                // has what is typed, which is the commands without a field.
+                let no_field = fields.iter().all(|x| x.preselect.is_none());
+                let (commands, _) = self.globals(&prefix, |x| self.command_rank(x), no_field);
+                // Which names those are changes with what is typed, so the
+                // client is to ask again however few names there are.
+                (fields, (commands, true))
+            }
+            // The whitespace that a script ends with isn't in anything that
+            // the script leaves open, unlike the token before it.
+            None => {
+                // There are more forms of plugins than of everything else.
+                let rank = |x: &Symbol| {
+                    Some(if self.is_plugin_form(x) { Rank::Rest } else { Rank::Likely })
+                };
+                (self.locals(word_token.or(prev)), self.globals(&prefix, rank, false))
+            }
+        };
+        items.extend(globals);
+
+        Some(CompletionResponse::List(CompletionList { is_incomplete, items }))
     }
 
-    fn collect_visible_symbols(
-        &self,
-        hir_node: &HirNode,
-        starts_with: Option<&str>,
-    ) -> Vec<(String, Symbol)> {
-        let script_db = &self.script_db;
+    /// The names that the scopes a token leaves open declare. A name hides
+    /// the ones that the scopes further out declare.
+    fn locals(&self, token: Option<&Token>) -> Vec<CompletionItem> {
+        let mut symbols: Vec<(&String, &Symbol)> = vec![];
+        let mut nodes = token.into_iter().flat_map(|x| x.ancestors()).peekable();
 
-        let mut symbols: Vec<(String, Symbol)> = vec![];
-
-        // The scopes around the node, from the innermost one, whose names
-        // hide the ones further out.
-        if let Some(ast_node) = hir_node.node(self.db, script_db) {
-            let syntax = ast_node.syntax().clone();
-            for node in iter::once(syntax.clone()).chain(syntax.ancestors()) {
-                let Some(scope) = script_db.scope(&node) else { continue };
-                let visible = scope.map.iter().filter(|x| symbols.iter().all(|y| y.0 != *x.0));
-                let visible = visible.map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>();
-                symbols.extend(visible);
-            }
+        // A `}` closes its block, and with it what the block is the body of.
+        if token.is_some_and(|x| x.kind == TokenKind::RBRACK)
+            && nodes.next_if(|x| x.kind == NodeKind::BLOCK_STMT).is_some()
+        {
+            nodes.next_if(|x| x.kind != NodeKind::BLOCK_STMT);
         }
 
-        let prefix = fold_name(starts_with.unwrap_or(""));
-        // The keys are folded, so the labels come from the symbols.
-        symbols.extend(self.db.globals.iter().filter(|x| x.0.starts_with(&prefix)).map(
-            |(k, v)| match v {
-                Symbol::Global(_, name) => (name.clone(), v.clone()),
+        for node in nodes {
+            let Some(scope) = self.script_db.scope(&node) else { continue };
+            let visible = scope.map.iter().filter(|x| symbols.iter().all(|y| y.0 != x.0));
+            symbols.extend(visible.collect_vec());
+        }
+
+        let items = symbols.into_iter().map(|(name, x)| self.item(name.clone(), x, Rank::Local));
+        items.collect()
+    }
+
+    /// The fields that the uses of what is left of a `.` say it has, apart
+    /// from the one that is being typed. The ones that start with what is
+    /// typed are for the client to select one of.
+    fn fields(&self, dot: &Token, typed: &str) -> Vec<CompletionItem> {
+        let lhs = dot.parent().and_then(ast::FieldExpr::cast).and_then(|x| x.lhs());
+        let lhs = lhs.and_then(|x| self.expr_to_hir(&x));
+        let base = lhs.and_then(|x| self.field_base(x, self.types.get(&x)?));
+        let fields = self.db.solution.fields(base.as_ref());
+
+        let fields = fields.into_iter().filter(|x| !x.0.eq_ignore_ascii_case(typed));
+        let items = fields.map(|(name, resolved)| CompletionItem {
+            kind: Some(CompletionItemKind::FIELD),
+            detail: Some(resolved.ty.to_string_with_name(&name)),
+            sort_text: Some(sort_text(Rank::Local, &name)),
+            preselect: fold_name(&name).starts_with(typed).then_some(true),
+            label: name,
+            ..Default::default()
+        });
+        items.collect()
+    }
+
+    /// The first of the global names that start with a prefix and have a
+    /// rank, and whether there are more of them. The ones of the best rank
+    /// there is can be for the client to select one of.
+    fn globals(
+        &self,
+        prefix: &str,
+        rank: impl Fn(&Symbol) -> Option<Rank>,
+        select_best: bool,
+    ) -> (Vec<CompletionItem>, bool) {
+        let globals = self.db.globals.iter().filter(|(key, symbol)| {
+            // A name that nothing declares is only known by its uses, and
+            // the one that is being typed is a use.
+            let is_typed = *key == prefix && self.is_unknown(symbol);
+            key.starts_with(prefix) && !is_typed
+        });
+        let ranked = globals.filter_map(|(key, symbol)| Some((rank(symbol)?, key, symbol)));
+        let first = ranked.k_smallest_by(MAX_GLOBALS + 1, |a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+        let mut globals = first.collect_vec();
+
+        let is_incomplete = globals.len() > MAX_GLOBALS;
+        globals.truncate(MAX_GLOBALS);
+        let best = globals.first().map(|x| x.0).filter(|_| select_best);
+
+        // The keys are folded, so the labels come from what the keys are of.
+        let items = globals.into_iter().map(|(rank, key, symbol)| {
+            let name = match symbol {
+                Symbol::Global(_, name) if name.eq_ignore_ascii_case(key) => name,
+                Symbol::Global(_, name) => self.db.aliases.get(key).unwrap_or(name),
                 Symbol::Local(file_id, _) => {
                     let file = &self.db[*file_id];
-                    let name = file.hir.name.map(|x| x.lookup(&file.script_db).name.clone());
-                    (name.unwrap_or_else(|| k.clone()), v.clone())
+                    file.hir.name.map_or(key, |x| &x.lookup(&file.script_db).name)
                 }
-            },
-        ));
+            };
+            let preselect = (Some(rank) == best).then_some(true);
+            CompletionItem { preselect, ..self.item(name.clone(), symbol, rank) }
+        });
 
-        symbols
+        (items.collect(), is_incomplete)
     }
+
+    fn item(&self, label: String, symbol: &Symbol, rank: Rank) -> CompletionItem {
+        let (ty, detail, is_variable) = match symbol {
+            Symbol::Local(file_id, x) => {
+                let ty = x.type_(&self.db.doc(*file_id));
+                let detail = ty.to_string_with_name(&label);
+                (ty, detail, self.db[*file_id].hir.name != Some(*x))
+            }
+            Symbol::Global(gdb_id, name) => {
+                let gdb = &self.db[*gdb_id];
+                let ty = gdb.get(name).unwrap_or_else(|| self.unknown_ty(name));
+                let alias_of = if label == *name { "" } else { &format!("Alias of: {name}\n") };
+                let from = &gdb.name;
+                let detail =
+                    format!("{}\n\n{alias_of}From: {from}", ty.to_string_with_name(&label));
+                (ty, detail, false)
+            }
+        };
+
+        CompletionItem {
+            kind: Some(if ty.as_func().is_some() {
+                CompletionItemKind::FUNCTION
+            // A variable isn't a form, even when it holds one.
+            } else if ty.is_form() && !is_variable {
+                CompletionItemKind::CONSTANT
+            } else {
+                CompletionItemKind::VARIABLE
+            }),
+            detail: Some(detail),
+            sort_text: Some(sort_text(rank, &label)),
+            label,
+            ..Default::default()
+        }
+    }
+
+    /// The rank of a global name among what a reference is called with, if
+    /// it is a command. The commands that need a reference come first, with
+    /// the names that nothing declares and something calls.
+    fn command_rank(&self, symbol: &Symbol) -> Option<Rank> {
+        let Symbol::Global(gdb_id, name) = symbol else { return None };
+        let gdb = &self.db[*gdb_id];
+        // Most names are forms of plugins, which are told apart without
+        // looking them up.
+        if gdb.from_plugin {
+            return None;
+        }
+
+        match gdb.fns.get(name) {
+            Some(decl) if decl.receiver.is_some() => Some(Rank::Likely),
+            Some(_) => Some(Rank::Rest),
+            None => {
+                let is_called = || self.unknown_ty(name).as_func().is_some();
+                (self.is_unknown(symbol) && is_called()).then_some(Rank::Likely)
+            }
+        }
+    }
+
+    /// Whether a global name is one that nothing declares.
+    fn is_unknown(&self, symbol: &Symbol) -> bool {
+        match symbol {
+            Symbol::Global(gdb_id, name) => !self.db[*gdb_id].type_map.contains_key(name),
+            Symbol::Local(..) => false,
+        }
+    }
+
+    fn is_plugin_form(&self, symbol: &Symbol) -> bool {
+        matches!(symbol, Symbol::Global(gdb_id, _) if self.db[*gdb_id].from_plugin)
+    }
+
+    /// The type that the uses of a name that nothing declares say it has.
+    fn unknown_ty(&self, name: &str) -> Ty {
+        self.db.solution.resolve(&Ty::Any, Some(&TyVar::global(name))).ty
+    }
+}
+
+/// Whether a token is a word, which is what a name is while it is typed.
+fn is_word(kind: TokenKind) -> bool {
+    matches!(kind, TokenKind::IDENT | TokenKind::BOOL) || kind.is_keyword() || kind.is_type()
+}
+
+/// What a client sorts a name by: its rank, then the name without case, as
+/// the global names are cut.
+fn sort_text(rank: Rank, label: &str) -> String {
+    format!("{}{}", rank as u8, fold_name(label))
 }
 
 #[cfg(test)]
 mod test {
-    use tower_lsp::lsp_types::{CompletionResponse, Position, TextDocumentItem, Url};
+    use std::collections::HashSet;
 
-    use crate::db::{Database, FileId};
+    use tower_lsp::lsp_types::{
+        CompletionItem, CompletionItemKind, CompletionList, CompletionResponse, Position,
+        TextDocumentItem, Url,
+    };
+
+    use super::MAX_GLOBALS;
+    use crate::{
+        db::{Database, FileId, fold_name},
+        features::test::open_files,
+        game_data::FormType,
+        hir::{
+            decl::{DeclSource, FnDecl, Overload, TyPat},
+            ty::{Symbol, Ty},
+        },
+    };
 
     fn add_doc(db: &mut Database, name: &str, text: &str) -> FileId {
         db.add_doc(TextDocumentItem {
@@ -174,5 +349,371 @@ mod test {
         let labels = list.items.iter().map(|x| x.label.as_str()).collect::<Vec<_>>();
         assert!(labels.contains(&"Привет"), "{labels:?}");
         assert!(!labels.contains(&"Other"), "{labels:?}");
+    }
+
+    /// What completes at the marker of the first of the files of a workspace
+    /// that knows the commands, and what it is set up to know besides.
+    fn completion(files: &[&str], set_up: impl FnOnce(&mut Database)) -> Option<CompletionList> {
+        let mut db = Database::new();
+        db.load_functions();
+        set_up(&mut db);
+        let (file_id, pos) = open_files(&mut db, files);
+
+        match db.doc(file_id).completion(pos)? {
+            CompletionResponse::List(list) => Some(list),
+            CompletionResponse::Array(_) => panic!("not a list"),
+        }
+    }
+
+    fn add_forms(db: &mut Database, forms: &[String]) {
+        let gdb = db.add_plugin_globals_db("Test.esm");
+        for form in forms {
+            db[gdb].add_global(form.clone(), Ty::form(FormType::ACHR));
+            db.globals.insert(fold_name(form), Symbol::Global(gdb, form.clone()));
+        }
+    }
+
+    /// A command, which needs a reference to be called on or doesn't.
+    fn command(name: &str, needs_ref: bool) -> FnDecl {
+        FnDecl {
+            name: name.into(),
+            overloads: vec![Overload { params: vec![], ret: TyPat::Ty(Ty::Any) }],
+            source: DeclSource::Override,
+            receiver: needs_ref.then(Ty::ref_),
+            callee: None,
+            guard: None,
+        }
+    }
+
+    /// The labels that complete in a workspace that knows some forms, and
+    /// whether there are more of them.
+    fn complete_in(files: &[&str], forms: &[String]) -> Option<(Vec<String>, bool)> {
+        let list = completion(files, |db| add_forms(db, forms))?;
+        Some((list.items.into_iter().map(|x| x.label).collect(), list.is_incomplete))
+    }
+
+    /// What completes at the marker in the statements of a function.
+    fn items(stmts: &str) -> CompletionList {
+        let text = format!("name a; fn () {{ {stmts} }}");
+        completion(&[&text], |_| ()).expect(stmts)
+    }
+
+    fn item<'a>(list: &'a CompletionList, label: &str) -> &'a CompletionItem {
+        let mut items = list.items.iter().filter(|x| x.label == label);
+        let item = items.next().unwrap_or_else(|| panic!("no `{label}`"));
+        assert!(items.next().is_none(), "`{label}` completes twice");
+        item
+    }
+
+    /// The labels that complete at the marker in the statements of a
+    /// function.
+    fn complete(stmts: &str) -> Option<Vec<String>> {
+        let text = format!("name a; fn () {{ {stmts} }}");
+        complete_in(&[&text], &[]).map(|x| x.0)
+    }
+
+    fn has(labels: &[String], name: &str) -> bool {
+        labels.iter().any(|x| x == name)
+    }
+
+    #[test]
+    fn names_complete_wherever_they_are_typed() {
+        for stmts in [
+            "foo(GetSe§);",
+            "foo(1, GetSe§);",
+            "foo(GetSe§",
+            "x = GetSe§;",
+            "x = 1 + GetSe§;",
+            "x = [1, GetSe§];",
+            "x = \"a ${GetSe§}\";",
+            "if (GetSe§) {}",
+            "return GetSe§;",
+            "GetSe§",
+        ] {
+            let labels = complete(&format!("int local; {stmts}")).expect(stmts);
+            assert!(has(&labels, "local") && has(&labels, "GetSelf"), "{stmts}: {labels:?}");
+            assert!(!has(&labels, "GetItemCount"), "{stmts}: {labels:?}");
+        }
+
+        // With nothing typed of the name yet.
+        for stmts in ["foo(§);", "foo(1, §);", "x = §;", "x = 1 + §;", "§"] {
+            let labels = complete(&format!("int local; {stmts}")).expect(stmts);
+            assert!(has(&labels, "local") && labels.len() > MAX_GLOBALS, "{stmts}: {labels:?}");
+        }
+    }
+
+    #[test]
+    fn a_keyword_is_the_start_of_a_name() {
+        let labels = complete("Ref§").unwrap();
+        assert!(has(&labels, "RefAddr") && !has(&labels, "GetSelf"), "{labels:?}");
+    }
+
+    #[test]
+    fn nothing_completes_in_text() {
+        for stmts in ["// Ge§", "/* Ge§ */", "x = \"Ge§\";", "x = 12§;", "x = 1.§;", "x = 1.§5;"]
+        {
+            assert_eq!(complete(stmts), None, "{stmts}");
+        }
+    }
+
+    #[test]
+    fn a_dot_is_followed_by_commands() {
+        let script = "name GetSelfHelper; fn () {}";
+        let forms = ["GetSelfMarker".to_string()];
+        let labels = |stmts: &str| {
+            let text = format!("name a; fn () {{ int GetSelfCount; {stmts} }}");
+            complete_in(&[&text, script], &forms).unwrap().0
+        };
+
+        for stmts in ["player.GetSe§;", "player.GetSe§", "player . GetSe§;", "foo(player.GetSe§);"]
+        {
+            let labels = labels(stmts);
+            assert!(has(&labels, "GetSelf"), "{stmts}: {labels:?}");
+            // A variable, a script and a form aren't called on a reference.
+            for name in ["GetSelfCount", "GetSelfHelper", "GetSelfMarker"] {
+                assert!(!has(&labels, name), "{stmts}: {labels:?}");
+            }
+        }
+        // They are named anywhere else.
+        let elsewhere = labels("GetSe§;");
+        for name in ["GetSelf", "GetSelfCount", "GetSelfHelper", "GetSelfMarker"] {
+            assert!(has(&elsewhere, name), "{elsewhere:?}");
+        }
+
+        // With nothing typed of the name yet.
+        for stmts in ["player.§;", "player.§", "player. §;", "foo(player.§);"] {
+            let labels = labels(stmts);
+            assert!(labels.len() == MAX_GLOBALS && !has(&labels, "GetSelfCount"), "{stmts}");
+        }
+    }
+
+    #[test]
+    fn a_dot_is_followed_by_names_that_are_called() {
+        let labels = complete("MyCommand(1); MyValue = 1; player.My§;").unwrap();
+        assert_eq!(labels, ["MyCommand"]);
+    }
+
+    #[test]
+    fn a_dot_is_followed_by_the_fields_that_are_used() {
+        let labels = complete("int local; q.count = 1; r.other = 1; q.§;").unwrap();
+        assert!(has(&labels, "count"), "{labels:?}");
+        assert!(!has(&labels, "other") && !has(&labels, "local"), "{labels:?}");
+
+        // The field that is being typed isn't one to complete it with.
+        let labels = complete("q.count = 1; q.cou§;").unwrap();
+        assert!(has(&labels, "count") && !has(&labels, "cou"), "{labels:?}");
+    }
+
+    #[test]
+    fn fields_are_known_of_what_has_no_type_variable() {
+        // A form is what it is declared to be, whatever its uses say.
+        let text = "name a; fn () { SomeQuest.stage = 1; SomeQuest.§; }";
+        let labels = complete_in(&[text], &["SomeQuest".to_string()]).unwrap().0;
+        assert!(has(&labels, "stage"), "{labels:?}");
+
+        // As is a variable where a guard narrows it.
+        let labels = complete("ref q; q.count = 1; if (IsReference(q)) { q.§; }").unwrap();
+        assert!(has(&labels, "count"), "{labels:?}");
+    }
+
+    #[test]
+    fn names_complete_at_the_end_of_an_unfinished_script() {
+        for end in ["", "x = ", "foo(1, ", "if (c) { int inner; } ", "for (int inner in a) { } "] {
+            let text = format!("name a; fn () {{ int local; {end}§");
+            let labels = complete_in(&[&text], &[]).expect(end).0;
+            assert!(has(&labels, "local") && !has(&labels, "inner"), "{end}: {labels:?}");
+        }
+    }
+
+    #[test]
+    fn names_of_a_closed_scope_do_not_complete() {
+        for stmts in [
+            "{ int inner; } §",
+            "if (c) { int inner; } §",
+            "for (int inner = 0;;) { } §",
+            "for ([int inner, _] in a) { } §",
+            "match (v) { int inner -> { } } §",
+            "fn f(int inner) { } §",
+            "ref g = fn (int inner) { } §;",
+        ] {
+            let labels = complete(&format!("int local; {stmts}")).expect(stmts);
+            assert!(has(&labels, "local") && !has(&labels, "inner"), "{stmts}: {labels:?}");
+        }
+        // A map isn't a block.
+        let labels = complete("ref g = fn (int inner) -> {1::inner} §;").unwrap();
+        assert!(has(&labels, "inner"), "{labels:?}");
+    }
+
+    #[test]
+    fn a_name_that_is_being_typed_is_not_a_global() {
+        let labels = complete("MyGlobal = 1; MyGl§;").unwrap();
+        assert_eq!(labels, ["MyGlobal"]);
+    }
+
+    #[test]
+    fn the_globals_of_a_response_are_capped() {
+        let forms = (0..MAX_GLOBALS + 5).map(|x| format!("Zed{x:04}")).collect::<Vec<_>>();
+        let script = "name ZedScript; fn () {}";
+        let complete = |stmts: &str| {
+            let text = format!("name a; fn () {{ int local; ZedUnknown = 1; {stmts} }}");
+            complete_in(&[&text, script], &forms).unwrap()
+        };
+
+        let (labels, is_incomplete) = complete("Zed§;");
+        assert!(is_incomplete);
+        // The variables in scope are all there, whatever is typed.
+        assert!(has(&labels, "local"), "{labels:?}");
+        assert_eq!(labels.len(), 1 + MAX_GLOBALS);
+        // The forms of plugins come after everything else, in the order of
+        // their names.
+        assert!(has(&labels, "ZedScript") && has(&labels, "ZedUnknown"), "{labels:?}");
+        assert!(has(&labels, "Zed0000") && has(&labels, &forms[MAX_GLOBALS - 3]), "{labels:?}");
+        assert!(!has(&labels, &forms[MAX_GLOBALS - 2]), "{labels:?}");
+
+        let (labels, is_incomplete) = complete("Zed000§;");
+        assert!(!is_incomplete);
+        assert_eq!(labels.len(), 1 + 10, "{labels:?}");
+    }
+
+    #[test]
+    fn a_field_completes_as_it_is_spelled() {
+        let labels = complete("q.iStage = 1; q.ISTAGE = 2; q.§;").unwrap();
+        assert!(has(&labels, "iStage"), "{labels:?}");
+        assert!(!has(&labels, "istage") && !has(&labels, "ISTAGE"), "{labels:?}");
+
+        // Whatever the case of what is typed of it.
+        let labels = complete("q.iStage = 1; q.IST§;").unwrap();
+        assert!(has(&labels, "iStage") && !has(&labels, "IST"), "{labels:?}");
+    }
+
+    #[test]
+    fn an_alias_completes_as_it_is_spelled() {
+        let list = items("GetA§;");
+        let alias = item(&list, "GetAV");
+        let detail = alias.detail.as_deref().unwrap();
+        assert!(detail.starts_with("fn GetAV("), "{detail}");
+        assert!(detail.contains("Alias of: GetActorValue\n"), "{detail}");
+
+        let command = item(&list, "GetActorValue");
+        assert!(!command.detail.as_deref().unwrap().contains("Alias of"));
+
+        // A command and its alias are two names, not the same one twice.
+        let labels = list.items.iter().map(|x| &x.label).collect::<HashSet<_>>();
+        assert_eq!(labels.len(), list.items.len());
+    }
+
+    #[test]
+    fn a_variable_is_one_whatever_it_holds() {
+        let text = "name a; fn () { ref MyRef; int MyInt; fn MyFn() {}; MyUnknown = 1; My§; }";
+        let scripts = ["name MyScript;", "name MyCallable; fn () {}"];
+        let forms = ["MyForm".to_string()];
+        let list = completion(&[text, scripts[0], scripts[1]], |db| add_forms(db, &forms)).unwrap();
+
+        for (label, kind) in [
+            ("MyRef", CompletionItemKind::VARIABLE),
+            ("MyInt", CompletionItemKind::VARIABLE),
+            ("MyUnknown", CompletionItemKind::VARIABLE),
+            ("MyFn", CompletionItemKind::FUNCTION),
+            ("MyCallable", CompletionItemKind::FUNCTION),
+            ("MyScript", CompletionItemKind::CONSTANT),
+            ("MyForm", CompletionItemKind::CONSTANT),
+        ] {
+            assert_eq!(item(&list, label).kind, Some(kind), "{label}");
+        }
+    }
+
+    #[test]
+    fn names_are_sorted_by_where_they_are_from() {
+        let text = "name a; fn () { int ZedLocal; ZedUnknown = 1; Zed§; }";
+        let script = "name ZedScript; fn () {}";
+        let list = completion(&[text, script], |db| {
+            add_forms(db, &["ZedForm".to_string()]);
+            let gdb = db.add_globals_db("Test");
+            db.add_test_fn(gdb, command("ZedCommand", false));
+        });
+        let list = list.unwrap();
+
+        for (label, sort_text) in [
+            ("ZedLocal", "0zedlocal"),
+            ("ZedCommand", "1zedcommand"),
+            ("ZedScript", "1zedscript"),
+            ("ZedUnknown", "1zedunknown"),
+            ("ZedForm", "2zedform"),
+        ] {
+            assert_eq!(item(&list, label).sort_text.as_deref(), Some(sort_text));
+        }
+    }
+
+    #[test]
+    fn commands_that_need_a_reference_come_first_after_a_dot() {
+        let text = "name a; fn () { q.zedField = 1; ZedCalled(1); q.Zed§; }";
+        let list = completion(&[text], |db| {
+            let gdb = db.add_globals_db("Test");
+            for i in 0..MAX_GLOBALS + 5 {
+                db.add_test_fn(gdb, command(&format!("Zed{i:04}"), false));
+            }
+            db.add_test_fn(gdb, command("ZedOnRef", true));
+        });
+        let list = list.unwrap();
+
+        for (label, sort_text) in [
+            ("zedField", "0zedfield"),
+            // A name that nothing declares is called for a reason.
+            ("ZedCalled", "1zedcalled"),
+            ("ZedOnRef", "1zedonref"),
+            ("Zed0000", "2zed0000"),
+        ] {
+            assert_eq!(item(&list, label).sort_text.as_deref(), Some(sort_text));
+        }
+
+        // The cut is in the same order.
+        assert!(list.is_incomplete);
+        assert_eq!(list.items.len(), 1 + MAX_GLOBALS);
+        let labels = list.items.iter().map(|x| x.label.clone()).collect::<Vec<_>>();
+        assert!(has(&labels, &format!("Zed{:04}", MAX_GLOBALS - 3)), "{labels:?}");
+        assert!(!has(&labels, &format!("Zed{:04}", MAX_GLOBALS - 2)), "{labels:?}");
+    }
+
+    /// The labels of what a client is to select one of.
+    fn selected(list: &CompletionList) -> Vec<&str> {
+        let selected = list.items.iter().filter(|x| x.preselect == Some(true));
+        selected.map(|x| x.label.as_str()).collect()
+    }
+
+    #[test]
+    fn a_client_selects_from_the_best_rank_after_a_dot() {
+        let complete = |stmts: &str| {
+            let text = format!("name a; fn () {{ int Zed; q.zedField = 1; q.other = 1; {stmts} }}");
+            let list = completion(&[&text], |db| {
+                let gdb = db.add_globals_db("Test");
+                db.add_test_fn(gdb, command("ZedOnRef", true));
+                db.add_test_fn(gdb, command("ZedOnRefToo", true));
+                db.add_test_fn(gdb, command("ZedFree", false));
+            });
+            list.unwrap()
+        };
+
+        // The fields, if any are known.
+        assert_eq!(selected(&complete("q.§;")), ["other", "zedField"]);
+        assert_eq!(selected(&complete("q.Zed§;")), ["zedField"]);
+        // Then the commands that need a reference, without a field that
+        // starts with what is typed.
+        assert_eq!(selected(&complete("q.ZedO§;")), ["ZedOnRef", "ZedOnRefToo"]);
+        assert_eq!(selected(&complete("player.Zed§;")), ["ZedOnRef", "ZedOnRefToo"]);
+        // Then the other commands.
+        assert_eq!(selected(&complete("player.ZedF§;")), ["ZedFree"]);
+
+        // Anywhere else a name is typed without one that is selected, so
+        // that ending the line doesn't complete it.
+        assert_eq!(selected(&complete("Zed§;")), [] as [&str; 0]);
+        assert_eq!(selected(&complete("§;")), [] as [&str; 0]);
+
+        // A client asks again as the name after a `.` is typed, or it would
+        // filter the names it has, and keep what was selected from before
+        // the field stopped being what is typed.
+        for stmts in ["q.z§;", "q.ZedO§;", "player.ZedF§;"] {
+            assert!(complete(stmts).is_incomplete, "{stmts}");
+        }
+        assert!(!complete("Zed§;").is_incomplete);
     }
 }

@@ -26,6 +26,14 @@ mod test {
     pub fn workspace(files: &[&str]) -> (Database, FileId, Position) {
         let mut db = Database::new();
         db.load_functions();
+        let (file_id, pos) = open_files(&mut db, files);
+
+        (db, file_id, pos)
+    }
+
+    /// Opens the files of a workspace in a database that has what the
+    /// workspace knows.
+    pub fn open_files(db: &mut Database, files: &[&str]) -> (FileId, Position) {
         let mut marker = None;
 
         for (file, name) in files.iter().zip('a'..) {
@@ -44,8 +52,7 @@ mod test {
         }
         for _ in db.analyze_workspace() {}
 
-        let (file_id, pos) = marker.expect("no marker");
-        (db, file_id, pos)
+        marker.expect("no marker")
     }
 
     /// Opens a script and asks for everything a client asks for, at the end

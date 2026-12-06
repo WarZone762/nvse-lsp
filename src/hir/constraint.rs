@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use super::{ExprId, FileId, NameId, ty::Ty};
+use super::{
+    ExprId, FileId, NameId,
+    ty::{Caseless, Ty},
+};
 use crate::hir::decl::DeclSource;
 
 pub const MAX_TV_DEPTH: usize = 4;
@@ -22,7 +25,7 @@ pub enum TvRoot {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TvProj {
     Elem,
-    Field(Arc<str>),
+    Field(Caseless),
     Param(u8),
     Ret,
 }
@@ -52,7 +55,7 @@ impl TyVar {
     }
 
     pub fn field(&self, name: &str) -> Option<Self> {
-        self.project(TvProj::Field(name.to_ascii_lowercase().into()))
+        self.project(TvProj::Field(name.into()))
     }
 
     pub fn param(&self, index: usize) -> Option<Self> {

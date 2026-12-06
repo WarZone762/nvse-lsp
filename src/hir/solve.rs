@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::{
     constraint::{Constraint, TvProj, TyVar},
-    ty::{FunctionSignature, Ty},
+    ty::{Caseless, FunctionSignature, Ty},
 };
 use crate::game_data::FormType;
 
@@ -312,6 +312,7 @@ impl Solution {
         FunctionSignature { ret: ret.unwrap_or(Ty::void()), params }
     }
 
+    /// The fields of a type variable, each as its first use spells it.
     pub fn fields(&self, tv: Option<&TyVar>) -> Vec<(String, ResolvedTy)> {
         let Some(node) = tv.and_then(|x| self.ids.get(x)).map(|x| &self.nodes[*x]) else {
             return vec![];
@@ -320,14 +321,15 @@ impl Solution {
             .children
             .iter()
             .filter_map(|(proj, child)| match proj {
-                TvProj::Field(name) => {
-                    Some((name.to_string(), self.resolve_node(&Ty::Any, *child)))
-                }
+                TvProj::Field(name) => Some((name, *child)),
                 _ => None,
             })
             .collect::<Vec<_>>();
-        fields.sort_by(|a, b| a.0.cmp(&b.0));
-        fields
+        fields.sort();
+
+        let resolved =
+            |(name, child): (&Caseless, _)| (name.to_string(), self.resolve_node(&Ty::Any, child));
+        fields.into_iter().map(resolved).collect()
     }
 }
 
@@ -505,5 +507,21 @@ mod test {
         let resolved = solve(constraints.iter()).resolve(&Ty::ref_(), Some(&a));
         assert_eq!(resolved.ty, Ty::forms(form_sets::ACTOR));
         assert!(resolved.inferred);
+    }
+
+    #[test]
+    fn fields_go_by_name_without_case_and_keep_their_first_spelling() {
+        let q = tv("q");
+        let constraints = [
+            lower_bound(Ty::number(), &q.field("Beta").unwrap()),
+            lower_bound(Ty::number(), &q.field("alpha").unwrap()),
+            lower_bound(Ty::string(), &q.field("BETA").unwrap()),
+        ];
+        let solution = solve(constraints.iter());
+
+        let fields = solution.fields(Some(&q));
+        assert_eq!(fields.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["alpha", "Beta"]);
+        assert_eq!(fields[1].1.ty, Ty::number().union(&Ty::string()));
+        assert_eq!(resolve(&constraints, &q.field("beta").unwrap()).ty, fields[1].1.ty);
     }
 }

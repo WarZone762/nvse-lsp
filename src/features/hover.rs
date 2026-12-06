@@ -208,6 +208,14 @@ mod test {
     }
 
     #[test]
+    fn fields_are_spelled_as_they_are_first_used() {
+        assert_eq!(
+            hover("name a; fn () { §q.iStage = 1; q.ISTAGE = \"\"; }"),
+            "ref q (inferred)\n.number | string iStage (inferred)"
+        );
+    }
+
+    #[test]
     fn inference_crosses_files_in_any_order() {
         let main = "name a; fn () { §foo; }";
         let writer = "name b; fn () { foo = 1; }";

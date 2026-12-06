@@ -1060,23 +1060,11 @@ impl<'a> InferCtx<'a> {
             return ExprTy::any();
         };
 
-        let base = self.field_base(node.lhs, &lhs);
+        let base = self.doc.field_base(node.lhs, &lhs);
         let expr_ty = ExprTy::new(Ty::Any, base.and_then(|x| x.field(&name.name)));
         self.inferred.insert(node.field, expr_ty.clone());
 
         expr_ty
-    }
-
-    /// The type variable a field hangs off. A narrowed variable still uses
-    /// its own, as a guard says nothing about its fields.
-    fn field_base(&mut self, lhs: ExprId, expr_ty: &ExprTy) -> Option<TyVar> {
-        match lhs.lookup(self.script_db) {
-            Expr::NameRef(x) if expr_ty.tv.is_none() => Some(match x.decl {
-                Some(name) => TyVar::new(TvRoot::Local(self.file_id, name)),
-                None => TyVar::global(&x.name),
-            }),
-            _ => expr_ty.tv.clone(),
-        }
     }
 
     fn expr_subscript(&mut self, node: &SubscriptExpr) -> ExprTy {
@@ -1562,6 +1550,18 @@ fn fn_decl_ty(node: &FnDeclItem, script_db: &ScriptDatabase) -> Ty {
 }
 
 impl Doc<'_> {
+    /// The type variable a field hangs off. A narrowed variable still uses
+    /// its own, as a guard says nothing about its fields.
+    pub fn field_base(&self, lhs: ExprId, expr_ty: &ExprTy) -> Option<TyVar> {
+        match lhs.lookup(&self.script_db) {
+            Expr::NameRef(x) if expr_ty.tv.is_none() => Some(match x.decl {
+                Some(name) => TyVar::new(TvRoot::Local(self.file_id, name)),
+                None => TyVar::global(&x.name),
+            }),
+            _ => expr_ty.tv.clone(),
+        }
+    }
+
     pub fn script_decl(&self) -> Option<(String, Ty)> {
         let name = self.hir.name?.lookup(&self.script_db).name.as_str();
         Some((fold_name(name), self.script_ty()))

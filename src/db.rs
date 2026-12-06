@@ -26,6 +26,9 @@ use crate::{
 pub struct Database {
     pub files: Vec<FileData>,
     pub globals: HashMap<String, Symbol>,
+    /// The aliases of commands as they are spelled, by their keys in
+    /// `globals`, where the symbols have the names of the commands.
+    pub aliases: HashMap<String, String>,
     pub globals_dbs: Arena<GlobalsDatabase>,
     pub globals_db_name_map: HashMap<String, GlobalsDatabaseId>,
     unknown_uses: HashMap<String, usize>,
@@ -39,6 +42,7 @@ impl Database {
         let mut this = Self {
             files: vec![],
             globals: HashMap::new(),
+            aliases: HashMap::new(),
             globals_dbs: Arena::new(),
             globals_db_name_map: HashMap::new(),
             unknown_uses: HashMap::new(),
@@ -107,6 +111,7 @@ impl Database {
                     let name = f.name.clone();
                     if let Some(alias) = &f.alias {
                         self.globals.insert(fold_name(alias), Symbol::Global(db, name.clone()));
+                        self.aliases.insert(fold_name(alias), alias.clone());
                     }
                     self[db].add_fn(f.into());
                     self.globals.insert(fold_name(&name), Symbol::Global(db, name));

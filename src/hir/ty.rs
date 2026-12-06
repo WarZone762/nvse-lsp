@@ -99,7 +99,7 @@ impl Ty {
     }
 
     pub fn string_lit(value: &str) -> Self {
-        Self::lit(Lit::Str(Caseless(value.into())))
+        Self::lit(Lit::Str(value.into()))
     }
 
     pub fn arrays(kinds: ArrayKinds, elem: Ty) -> Self {
@@ -363,6 +363,12 @@ pub struct Caseless(Box<str>);
 impl Caseless {
     fn folded(&self) -> impl Iterator<Item = u8> + '_ {
         self.0.bytes().map(|x| x.to_ascii_lowercase())
+    }
+}
+
+impl From<&str> for Caseless {
+    fn from(value: &str) -> Self {
+        Self(value.into())
     }
 }
 
