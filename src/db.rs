@@ -15,7 +15,7 @@ use solve::Solution;
 use ty::{Symbol, Ty};
 
 use crate::{
-    doc::{Doc, DocMeta},
+    doc::{Doc, DocMeta, LineIndex},
     game_data::{FnData, FormData, FormType, GlobalsDatabase, GlobalsDatabaseId},
     hir::*,
     tree_builder::parse_str,
@@ -176,6 +176,7 @@ impl Database {
 
         let file_data = FileData {
             meta,
+            lines: LineIndex::new(&text),
             text: text.into_boxed_str(),
             hir,
             script_db,
@@ -229,6 +230,7 @@ impl Database {
 
         self[file_id].meta.diagnostics = diagnostics;
         self[file_id].meta.modified = true;
+        self[file_id].lines = LineIndex::new(&new_text);
         self[file_id].text = new_text.into_boxed_str();
         self[file_id].hir = hir;
         self[file_id].script_db = script_db;
@@ -408,6 +410,7 @@ impl IndexMut<GlobalsDatabaseId> for Database {
 pub struct FileData {
     pub meta: DocMeta,
     pub text: Box<str>,
+    pub lines: LineIndex,
     pub hir: Script,
     pub script_db: ScriptDatabase,
     pub types: HashMap<ExprId, ExprTy>,

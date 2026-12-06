@@ -159,34 +159,48 @@ impl Doc<'_> {
         self.script_db.syntax_to_hir(&node)
     }
 
-    pub fn offset_at(&self, mut pos: Position) -> u32 {
-        let mut offset = 0;
-        let mut chars = self.text.chars();
-        while let Some(c) = chars.next()
-            && pos.line != 0
-        {
-            offset += 1;
-            if c == '\n' {
-                pos.line -= 1;
-            }
-        }
-
-        offset + pos.character
+    pub fn offset_at(&self, pos: Position) -> u32 {
+        self.lines.offset_at(pos)
     }
 
     pub fn pos_at(&self, offset: u32) -> Position {
-        let (mut line, mut character) = (0, 0);
+        self.lines.pos_at(offset)
+    }
+}
 
-        for (_, c) in self.text.chars().enumerate().take_while(|(i, _)| (*i as u32) < offset) {
+/// Where the lines of a text start, which is what turns an offset into a
+/// position and back. Both count characters.
+#[derive(Debug)]
+pub struct LineIndex {
+    starts: Vec<u32>,
+    len: u32,
+}
+
+impl LineIndex {
+    pub fn new(text: &str) -> Self {
+        let mut starts = vec![0];
+        let mut len = 0;
+        for c in text.chars() {
+            len += 1;
             if c == '\n' {
-                character = 0;
-                line += 1;
-            } else {
-                character += 1;
+                starts.push(len);
             }
         }
+        Self { starts, len }
+    }
 
-        Position { line, character }
+    /// The offset of a position. A line past the last one starts where the
+    /// text ends.
+    pub fn offset_at(&self, pos: Position) -> u32 {
+        self.starts.get(pos.line as usize).copied().unwrap_or(self.len) + pos.character
+    }
+
+    /// The position of an offset, or of the end of the text for an offset
+    /// past it.
+    pub fn pos_at(&self, offset: u32) -> Position {
+        let offset = offset.min(self.len);
+        let line = self.starts.partition_point(|x| *x <= offset) - 1;
+        Position { line: line as u32, character: offset - self.starts[line] }
     }
 }
 
@@ -202,5 +216,30 @@ pub struct DocMeta {
 impl DocMeta {
     pub fn new(uri: Url, language_id: String) -> Self {
         Self { uri, language_id, version: 0, diagnostics: vec![], modified: true }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use tower_lsp::lsp_types::Position;
+
+    use super::LineIndex;
+
+    #[test]
+    fn positions_and_offsets_turn_into_each_other() {
+        let text = "ab\n\nпривет\n";
+        let lines = LineIndex::new(text);
+
+        assert_eq!(lines.pos_at(2), Position::new(0, 2));
+        assert_eq!(lines.pos_at(3), Position::new(1, 0));
+        assert_eq!(lines.pos_at(10), Position::new(2, 6));
+        assert_eq!(lines.pos_at(11), Position::new(3, 0));
+        for offset in 0..=text.chars().count() as u32 {
+            assert_eq!(lines.offset_at(lines.pos_at(offset)), offset);
+        }
+
+        // Past the end of the text.
+        assert_eq!(lines.pos_at(100), Position::new(3, 0));
+        assert_eq!(lines.offset_at(Position::new(9, 0)), 11);
     }
 }

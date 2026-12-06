@@ -26,13 +26,21 @@ pub struct Parser {
     pos: usize,
     events: Vec<Event>,
     steps: Cell<usize>,
+    /// The height of the tallest child of each node that is still open.
+    open: Vec<usize>,
+    /// Whether the tree got too deep, and the rest of the input was skipped.
+    gave_up: bool,
 }
 
 impl Parser {
+    /// How deep the tree gets, give or take the few nodes a rule opens between
+    /// two checks. Whatever walks the tree recurses once per level, so this
+    /// bounds the stack that takes: see [`crate::STACK_SIZE`].
+    pub const MAX_DEPTH: usize = 256;
     const STEP_LIMIT: usize = 15_000_000;
 
     pub fn new(input: Input) -> Self {
-        Self { input, pos: 0, events: vec![], steps: 0.into() }
+        Self { input, pos: 0, events: vec![], steps: 0.into(), open: vec![], gave_up: false }
     }
 
     pub fn finish(self) -> Vec<Event> {
@@ -78,7 +86,43 @@ impl Parser {
     pub fn start(&mut self) -> Marker {
         let pos = self.events.len();
         self.push_event(Event::Start(NodeKind::TOMBSTONE, None));
-        Marker::new(pos)
+        self.open.push(0);
+        Marker::new(pos, self.open.len() - 1)
+    }
+
+    /// Whether a node can go here. It can't where the tree is as deep as it
+    /// gets, and then the rest of the input ends up in an error node. Every
+    /// rule that can contain itself asks before it starts.
+    pub fn can_nest(&mut self) -> bool {
+        self.has_room(0)
+    }
+
+    /// Whether a node can go here with children `height` levels tall.
+    fn has_room(&mut self, height: usize) -> bool {
+        if self.open.len() + height < Self::MAX_DEPTH {
+            return true;
+        }
+        self.give_up();
+        false
+    }
+
+    fn give_up(&mut self) {
+        if self.gave_up {
+            return;
+        }
+
+        let m = self.start();
+        self.err(&format!(
+            "nested deeper than {} levels, the rest of the file is skipped",
+            Self::MAX_DEPTH
+        ));
+        while self.more() {
+            self.next_any();
+        }
+        m.complete(self, NodeKind::ERROR);
+        // The rules that are still running find the end of the file where
+        // they expect a token, which isn't worth an error from each of them.
+        self.gave_up = true;
     }
 
     /// Assert the current token is `kind` and advance
@@ -106,6 +150,9 @@ impl Parser {
     }
 
     pub fn err(&mut self, msg: &str) {
+        if self.gave_up {
+            return;
+        }
         self.push_event(Event::Diagnostic(
             format!("parsing error: {msg}"),
             DiagnosticSeverity::ERROR,
@@ -142,22 +189,29 @@ impl Parser {
 pub struct CompletedMarker {
     pos: usize,
     kind: NodeKind,
+    /// How many levels of nodes it has, counting itself.
+    height: usize,
 }
 
 impl CompletedMarker {
-    pub fn new(pos: usize, kind: NodeKind) -> Self {
-        Self { pos, kind }
+    pub fn new(pos: usize, kind: NodeKind, height: usize) -> Self {
+        Self { pos, kind, height }
     }
 
-    /// Create a [`Marker`] before `self`
-    pub fn precede(&self, p: &mut Parser) -> Marker {
+    /// Create a [`Marker`] before `self`, unless a node around `self` would
+    /// make the tree too deep, see [`Parser::can_nest`]
+    pub fn precede(&self, p: &mut Parser) -> Option<Marker> {
+        if !p.has_room(self.height) {
+            return None;
+        }
         let new_pos = p.start();
+        p.open[new_pos.depth] = self.height;
 
         let Event::Start(_, forward_parent) = &mut p.events[self.pos] else {
             panic!("tried to precede a non-start Marker")
         };
         *forward_parent = Some(new_pos.pos - self.pos);
-        new_pos
+        Some(new_pos)
     }
 
     /// Extend `self` to the left until `m`
@@ -173,11 +227,13 @@ impl CompletedMarker {
 #[derive(Debug, Clone, Copy)]
 pub struct Marker {
     pos: usize,
+    /// How many nodes were open when it started.
+    depth: usize,
 }
 
 impl Marker {
-    pub fn new(pos: usize) -> Self {
-        Self { pos }
+    pub fn new(pos: usize, depth: usize) -> Self {
+        Self { pos, depth }
     }
 
     pub fn complete(self, p: &mut Parser, kind: NodeKind) -> CompletedMarker {
@@ -188,7 +244,14 @@ impl Marker {
         *node_kind = kind;
         p.push_event(Event::Finish);
 
-        CompletedMarker::new(self.pos, kind)
+        // A marker that started inside this one and never completed makes no
+        // node, so what it contains is this node's.
+        let height = 1 + p.open.drain(self.depth..).max().unwrap_or(0);
+        if let Some(parent) = p.open.last_mut() {
+            *parent = height.max(*parent);
+        }
+
+        CompletedMarker::new(self.pos, kind, height)
     }
 
     pub fn abandon(self, p: &mut Parser) {
@@ -196,6 +259,7 @@ impl Marker {
             let Event::Start(NodeKind::TOMBSTONE, None) = p.events.pop().unwrap() else {
                 panic!("tried to abandon a valid marker");
             };
+            p.open.truncate(self.depth);
         }
     }
 }
@@ -220,8 +284,10 @@ pub struct Input {
 }
 
 impl Input {
+    /// The kind of the `n`th token, which past the last one is `EOF`: the
+    /// rules look ahead without checking how much input is left.
     pub fn kind(&self, n: usize) -> TokenKind {
-        self.tokens[n]
+        self.tokens.get(n).copied().unwrap_or(TokenKind::EOF)
     }
 }
 
@@ -237,9 +303,10 @@ impl FromIterator<TokenKind> for Input {
 }
 
 #[cfg(test)]
-mod test {
+pub mod test {
     use std::{fs, path::Path};
 
+    use super::Parser;
     use crate::{
         ast::AstNode,
         syntax_node::{Node, NodeKind, NodeOrToken, TokenKind},
@@ -308,6 +375,106 @@ mod test {
             return Some(node);
         }
         node.children.iter().filter_map(|x| x.node()).find_map(|x| find(x, kind))
+    }
+
+    /// A script for every way a rule contains itself, each nested `n` times.
+    pub fn nested_scripts(n: usize) -> Vec<String> {
+        let nest = |open: &str, inner: &str, close: &str| {
+            format!("{}{inner}{}", open.repeat(n), close.repeat(n))
+        };
+        let exprs = [
+            nest("(", "1", ")"),
+            nest("!", "1", ""),
+            nest("", "1", " + 1"),
+            nest("y = ", "1", ""),
+            nest("", "a", " ? 1 : 2"),
+            nest("a ? 1 : (", "2", ")"),
+            nest("", "f", "()"),
+            nest("", "f", ".a"),
+            nest("", "f", "[0]"),
+            nest("", "f", "++"),
+            nest("f(", "1", ")"),
+            nest("[", "1", "]"),
+            nest("{1::", "2", "}"),
+            nest("fn () -> ", "1", ""),
+            nest("fn () { return ", "1", "; }"),
+            nest("\"${", "1", "}\""),
+        ];
+        let stmts = [
+            nest("{", "", "}"),
+            nest("if (x) {", "", "}"),
+            nest("if (x) {} else ", "{}", ""),
+            nest("while (x) {", "", "}"),
+            format!("for ({} in x) {{}}", nest("[", "int a", "]")),
+        ];
+
+        let exprs = exprs.iter().map(|x| format!("x = {x};"));
+        exprs.chain(stmts).map(|x| format!("name a; fn () {{ {x} }}")).collect()
+    }
+
+    fn depth(node: &Node) -> usize {
+        1 + node.children.iter().filter_map(|x| x.node()).map(|x| depth(x)).max().unwrap_or(0)
+    }
+
+    #[test]
+    fn a_tree_is_only_so_deep() {
+        for text in nested_scripts(Parser::MAX_DEPTH / 4) {
+            let (_, diagnostics) = parse_str(&text);
+            assert!(diagnostics.is_empty(), "{text}: {diagnostics:?}");
+        }
+
+        for text in nested_scripts(10 * Parser::MAX_DEPTH) {
+            let start = &text[..40];
+            let (script, diagnostics) = parse_str(&text);
+            // A rule opens a few nodes between two checks, and what is cut
+            // off is in a node as well.
+            assert!(depth(script.syntax()) <= Parser::MAX_DEPTH + 4, "{start}");
+            assert_eq!(diagnostics.len(), 1, "{start}: {diagnostics:?}");
+            assert!(diagnostics[0].msg.contains("nested deeper"), "{start}: {diagnostics:?}");
+
+            let tokens = script.syntax().leafs().map(|x| x.text(&text)).collect::<String>();
+            assert_eq!(tokens, text);
+        }
+    }
+
+    #[test]
+    fn rules_look_past_the_end_of_the_file() {
+        // `for` looks two tokens ahead for an `in`.
+        let (_, diagnostics) = parse_str("name a; fn () { for (int");
+        assert!(!diagnostics.is_empty());
+    }
+
+    #[test]
+    fn an_interpolation_ends_at_its_brace() {
+        for string in ["\"${a b}\"", "\"${a b + \"c\"} d\"", "\"${a {1::2}} ${b}\""] {
+            let text = format!("name a; fn () {{ x = {string}; y = 1; }} fn () {{}}");
+            let (script, diagnostics) = parse_str(&text);
+            let node = find(script.syntax(), NodeKind::STR_EXPR).expect("no string");
+            assert_eq!(&text[node.offset as usize..node.end() as usize], string);
+            // What the expression is missing, and nothing after it.
+            assert_eq!(diagnostics.len(), 1, "{string}: {diagnostics:?}");
+        }
+    }
+
+    #[test]
+    fn an_open_interpolation_leaves_the_statements_after_it() {
+        // The lexer ends the interpolation at the `}` of a block.
+        for stmts in ["foo(1); if (c) { bar(); }", "if (c) { bar(); } foo(1);"] {
+            let text = format!("name a; fn () {{ x = \"${{a\n{stmts} }}");
+            let (script, _) = parse_str(&text);
+            assert!(find(script.syntax(), NodeKind::IF_STMT).is_some(), "{stmts}");
+            let call = find(script.syntax(), NodeKind::CALL_EXPR).expect("no call");
+            assert!(find(call, NodeKind::ERROR).is_none(), "{stmts}");
+        }
+    }
+
+    #[test]
+    fn an_empty_node_ends_where_it_starts() {
+        let text = "name a; fn () { x = 1 +";
+        let (script, _) = parse_str(text);
+        let operand = find(script.syntax(), NodeKind::ERROR).expect("no error node");
+        assert!(operand.children.is_empty());
+        assert_eq!((operand.offset, operand.end()), (text.len() as u32, text.len() as u32));
     }
 
     fn group(node: &Node, text: &str, buf: &mut String) {

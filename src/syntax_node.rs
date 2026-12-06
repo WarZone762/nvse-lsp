@@ -210,8 +210,9 @@ impl Node {
         Some(self.parent.as_ref()?.upgrade().unwrap())
     }
 
+    /// Where the node ends, which is where it starts when it is empty.
     pub fn end(&self) -> u32 {
-        self.children.last().map(|x| x.end()).unwrap_or(0)
+        self.children.last().map(|x| x.end()).unwrap_or(self.offset)
     }
 }
 

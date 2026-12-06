@@ -73,24 +73,32 @@ impl Doc<'_> {
             let Position { mut line, character: mut pos } = self.pos_at(t.offset);
 
             for line_text in t.text(&self.text).split('\n') {
-                builder.push(&kind, None, line, pos, line_text.len() as _);
-                if t.kind == TokenKind::STR_SHARD {
-                    for (i, c) in line_text.chars().enumerate() {
-                        let i = i as u32;
-                        if t.text(&self.text).chars().nth(i.saturating_sub(1) as _) == Some('\\') {
-                            continue;
-                        }
-                        if c == '\\' {
-                            builder.push(
-                                &SemanticTokenTypeCustom::ESCAPE_SEQUENCE,
-                                None,
-                                line,
-                                i + pos,
-                                2,
-                            );
-                        }
+                // The escapes of a string and what is between them, each a
+                // token. The positions count characters, and so do the
+                // lengths.
+                let mut start = 0;
+                let mut len = 0;
+                let mut chars = line_text.chars();
+                while let Some(c) = chars.next() {
+                    if c == '\\' && t.kind == TokenKind::STR_SHARD {
+                        // The character it escapes is on the next line when
+                        // the backslash ends this one.
+                        let escape = if chars.next().is_some() { 2 } else { 1 };
+                        builder.push(&kind, None, line, pos + start, len - start);
+                        builder.push(
+                            &SemanticTokenTypeCustom::ESCAPE_SEQUENCE,
+                            None,
+                            line,
+                            pos + len,
+                            escape,
+                        );
+                        len += escape;
+                        start = len;
+                    } else {
+                        len += 1;
                     }
                 }
+                builder.push(&kind, None, line, pos + start, len - start);
                 line += 1;
                 pos = 0;
             }
@@ -140,6 +148,7 @@ impl SemanticTokenBuilder {
         Self { last_line: 0, last_pos: 0, semantic_tokens: vec![] }
     }
 
+    /// Adds a token, which is after the last one. An empty one is left out.
     pub fn push(
         &mut self,
         token_type: &SemanticTokenType,
@@ -148,43 +157,13 @@ impl SemanticTokenBuilder {
         pos: u32,
         len: u32,
     ) {
+        if len == 0 {
+            return;
+        }
         let token_type = semantic_token_type_index(token_type);
 
         let delta_line = line - self.last_line;
         let delta_start = if delta_line == 0 { pos - self.last_pos } else { pos };
-
-        if let Some(last) = self.semantic_tokens.last()
-            && delta_line == 0
-            && delta_start < last.length
-        {
-            let last = self.semantic_tokens.pop().unwrap();
-            self.semantic_tokens.push(SemanticToken {
-                delta_line: last.delta_line,
-                delta_start: last.delta_start,
-                length: delta_start,
-                token_type: last.token_type,
-                token_modifiers_bitset: last.token_modifiers_bitset,
-            });
-            self.semantic_tokens.push(SemanticToken {
-                delta_line: 0,
-                delta_start,
-                length: len,
-                token_type,
-                token_modifiers_bitset: 0,
-            });
-
-            self.last_line = line;
-            self.last_pos = pos + len;
-
-            self.semantic_tokens.push(SemanticToken {
-                delta_line: 0,
-                delta_start: len,
-                length: last.length - delta_start - len,
-                token_type: last.token_type,
-                token_modifiers_bitset: last.token_modifiers_bitset,
-            });
-            return;
-        }
 
         self.last_line = line;
         self.last_pos = pos;
@@ -200,5 +179,82 @@ impl SemanticTokenBuilder {
 
     pub fn finish(self) -> Vec<SemanticToken> {
         self.semantic_tokens
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use tower_lsp::lsp_types::{TextDocumentItem, Url};
+
+    use super::LEGEND;
+    use crate::db::Database;
+
+    /// The tokens on a line of a script, each as its column, length and type.
+    fn tokens(text: &str, line: u32) -> Vec<(u32, u32, &'static str)> {
+        let mut db = Database::new();
+        let file_id = db.add_doc(TextDocumentItem {
+            uri: Url::parse("file:///a").unwrap(),
+            language_id: "NVSEScript".into(),
+            version: 0,
+            text: text.into(),
+        });
+        for _ in db.analyze_workspace() {}
+
+        let (mut token_line, mut column) = (0, 0);
+        let mut tokens = vec![];
+        for token in db.doc(file_id).semantic_tokens() {
+            token_line += token.delta_line;
+            column =
+                if token.delta_line == 0 { column + token.delta_start } else { token.delta_start };
+            if token_line == line {
+                tokens.push((column, token.length, LEGEND[token.token_type as usize].as_str()));
+            }
+        }
+        tokens
+    }
+
+    #[test]
+    fn a_backslash_ends_a_line() {
+        let line = [(0, 1, "variable"), (2, 1, "operator"), (4, 1, "string"), (5, 3, "string")];
+        let escape = (8, 1, "escapeSequence");
+
+        let text = "name a; fn () {\nx = \"abc\\\ndef\";\n}";
+        assert_eq!(tokens(text, 1), [&line[..], &[escape]].concat());
+        assert_eq!(tokens(text, 2), [(0, 3, "string"), (3, 1, "string"), (4, 1, "punctuation")]);
+
+        // The same line while it is being typed.
+        assert_eq!(tokens("name a; fn () {\nx = \"abc\\", 1), [&line[..], &[escape]].concat());
+    }
+
+    #[test]
+    fn every_escape_is_marked() {
+        let text = "name a; fn () {\nx = \"\\n a\\\\\\tb\";\n}";
+        assert_eq!(tokens(text, 1)[2..], [
+            (4, 1, "string"),
+            (5, 2, "escapeSequence"),
+            (7, 2, "string"),
+            (9, 2, "escapeSequence"),
+            (11, 2, "escapeSequence"),
+            (13, 1, "string"),
+            (14, 1, "string"),
+            (15, 1, "punctuation"),
+        ]);
+    }
+
+    #[test]
+    fn lengths_count_characters() {
+        let text = "name a; fn () {\nMessage(\"Привет\" + /* мир */ other);\n}";
+        assert_eq!(tokens(text, 1), [
+            (0, 7, "function"),
+            (7, 1, "punctuation"),
+            (8, 1, "string"),
+            (9, 6, "string"),
+            (15, 1, "string"),
+            (17, 1, "operator"),
+            (19, 9, "comment"),
+            (29, 5, "variable"),
+            (34, 1, "punctuation"),
+            (35, 1, "punctuation"),
+        ]);
     }
 }

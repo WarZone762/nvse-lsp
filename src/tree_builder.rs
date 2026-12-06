@@ -89,13 +89,12 @@ impl TreeBuilder {
             .pop()
             .expect("called TreeBuilder::finish_node more times than TreeBuilder::start_node");
         let mut node = Arc::new(node);
-        let n = self.children.len() - first_child;
-        for _ in 0..n {
-            let mut child = self.children.pop().unwrap();
-            unsafe {
+        let mut children = self.children.split_off(first_child);
+        unsafe {
+            for child in &mut children {
                 *child.parent_mut() = Some(Arc::downgrade(&node));
-                Arc::get_mut_unchecked(&mut node).children.insert(0, child);
             }
+            Arc::get_mut_unchecked(&mut node).children = children;
         }
         self.children.push(node.into());
     }

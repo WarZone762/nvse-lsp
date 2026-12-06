@@ -46,6 +46,9 @@ struct InferCtx<'a> {
 }
 
 const MAX_LOOP_ITERATIONS: usize = 8;
+/// How many loops a loop can be inside of and still be iterated until it is
+/// stable. Each of the loops around it goes over it again, more than once.
+const MAX_LOOP_NESTING: usize = 12;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Env {
@@ -360,11 +363,15 @@ impl<'a> InferCtx<'a> {
         let entry = self.env.clone();
         let mut head = entry.clone();
 
+        // A loop that is too deep in other loops is one that never gets stable.
+        let iterations = if self.loops.len() < MAX_LOOP_NESTING { MAX_LOOP_ITERATIONS } else { 0 };
+
         self.quiet += 1;
         let mut stable = false;
-        for _ in 0..MAX_LOOP_ITERATIONS {
+        let mut exit = Env::default();
+        for _ in 0..iterations {
             self.env = head.clone();
-            iteration(self);
+            exit = iteration(self);
             let next = self.join(&entry, &self.env.clone(), &entry);
 
             stable = next == head;
@@ -375,6 +382,14 @@ impl<'a> InferCtx<'a> {
             head = next;
         }
         self.quiet -= 1;
+
+        // A loop around this one is still looking for its own stable state.
+        // Nothing is reported until it has one, and the last iteration left
+        // what another one would.
+        if stable && self.quiet > 0 {
+            self.env = exit;
+            return;
+        }
 
         self.env = if stable { head } else { Env { vars: HashMap::new(), dead: entry.dead } };
         self.env = iteration(self);
@@ -1964,6 +1979,44 @@ mod test {
     }
 
     #[test]
+    fn loops_in_loops_iterate_until_stable() {
+        let probes = probes(&body(
+            "ref x = fn () -> 1; while (c) { probe(x); while (c) { probe(x); x = GetFoo(); } } \
+             probe(x);",
+        ));
+        assert_eq!(probes[0].0, Ty::ref_());
+        assert_eq!(probes[1].0, Ty::ref_());
+        assert_eq!(probes[2].0, Ty::ref_());
+    }
+
+    #[test]
+    fn loops_deep_in_loops_start_from_the_declared_types() {
+        let nested = |n: usize, stmts: &str| {
+            let (open, close) = ("while (c) {".repeat(n), "}".repeat(n));
+            body(&format!("ref x = fn () -> 1; string s = \"a\"; {open} {stmts} {close}"))
+        };
+
+        assert_eq!(probes(&nested(MAX_LOOP_NESTING, "probe(x);"))[0].0, lambda());
+        assert_eq!(probes(&nested(MAX_LOOP_NESTING + 1, "probe(x);"))[0].0, Ty::ref_());
+
+        // The declared types are right as well, and say less.
+        for n in [1, MAX_LOOP_NESTING + 1] {
+            assert_eq!(diagnostics(&nested(n, "int i = x(); s = s + \"b\";")), []);
+            assert_eq!(diagnostics(&nested(n, "int i = s;")).len(), 1);
+        }
+    }
+
+    #[test]
+    fn loops_in_loops_dont_multiply_the_work() {
+        // A counter is a literal the first time around, so every loop starts
+        // the ones inside it twice with something else.
+        let n = MAX_LOOP_NESTING + 8;
+        let (open, close) = ("for (int i = 0; i < 3; i++) {".repeat(n), "}".repeat(n));
+        let probes = probes(&body(&format!("{open} probe(i); {close}")));
+        assert_eq!(probes[0].0, Ty::number());
+    }
+
+    #[test]
     fn breaks_reach_the_end_of_the_loop() {
         let probes = probes(&body(
             "ref x = fn () -> 1; for (;;) { if (c) { x = GetFoo(); break; } } probe(x);",
@@ -1973,10 +2026,13 @@ mod test {
 
     #[test]
     fn loops_emit_constraints_once() {
-        let once = constraints(&body("while (c) { x = 1; }"));
-        let lowers =
-            once.iter().filter(|x| matches!(x, Constraint::Lower(ty, _) if *ty == Ty::number()));
-        assert_eq!(lowers.count(), 1);
+        for stmts in ["while (c) { x = 1; }", "while (c) { for (;;) { while (c) { x = 1; } } }"] {
+            let once = constraints(&body(stmts));
+            let lowers = once
+                .iter()
+                .filter(|x| matches!(x, Constraint::Lower(ty, _) if *ty == Ty::number()));
+            assert_eq!(lowers.count(), 1, "{stmts}");
+        }
     }
 
     #[test]

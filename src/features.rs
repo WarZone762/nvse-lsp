@@ -4,3 +4,81 @@ pub mod goto;
 pub mod hover;
 pub mod rename;
 pub mod semantic_tokens;
+
+#[cfg(test)]
+mod test {
+    use std::thread;
+
+    use tower_lsp::lsp_types::{FormattingOptions, Position, TextDocumentItem, Url};
+
+    use crate::{
+        STACK_SIZE,
+        db::Database,
+        parser::{Parser, test::nested_scripts},
+    };
+
+    /// Opens a script and asks for everything a client asks for, at the end
+    /// of the script and on its last character.
+    fn open(text: &str) {
+        let mut db = Database::new();
+        let file_id = db.add_doc(TextDocumentItem {
+            uri: Url::parse("file:///a").unwrap(),
+            language_id: "NVSEScript".into(),
+            version: 0,
+            text: text.into(),
+        });
+        for _ in db.analyze_workspace() {}
+        let doc = db.doc(file_id);
+
+        let _ = doc.diagnostics().count();
+        let _ = doc.semantic_tokens();
+        let _ = doc.format(&FormattingOptions {
+            tab_size: 4,
+            insert_spaces: true,
+            ..Default::default()
+        });
+
+        let end = doc.pos_at(text.chars().count() as u32);
+        for character in [end.character, end.character.saturating_sub(1)] {
+            let pos = Position { character, ..end };
+            let _ = doc.completion(pos);
+            let _ = doc.hover(pos);
+            let _ = doc.goto_def(pos);
+            let _ = doc.refs(pos, true);
+            let _ = doc.rename(pos, "renamed".into());
+        }
+    }
+
+    #[test]
+    fn a_script_can_be_typed() {
+        let text = r#"name Скрипт;
+int count = 0;
+fn helper(int a, array arr) {
+    for (int i = 0; i < a; i++) { count += arr[i] * -2; }
+    for ([int k, _] in arr) { if (k in [1, 2] && !-$k) { continue; } else if (k not in arr) { break; } }
+    match (a) { 1 -> { return "a\tb ${count + 1} мир\
+"; } _ -> {} }
+    счёт = count ? {1::2} : player.GetAV("Health");
+    ref f = fn (string s) -> s + "привет" + player; // конец
+    while (count) { count--; }
+}
+GameMode { helper(1, [2]); /* ок */ }
+"#;
+        for (end, _) in text.char_indices() {
+            open(&text[..end]);
+        }
+        open(text);
+    }
+
+    #[test]
+    fn the_deepest_script_fits_the_stack() {
+        let scripts = nested_scripts(2 * Parser::MAX_DEPTH);
+        // Half of what the server has.
+        let thread = thread::Builder::new().stack_size(STACK_SIZE / 2).spawn(move || {
+            for text in scripts {
+                open(&text);
+            }
+        });
+        thread.unwrap().join().unwrap();
+    }
+}

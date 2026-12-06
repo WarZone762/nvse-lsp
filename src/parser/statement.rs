@@ -2,6 +2,11 @@ use super::*;
 use crate::syntax_node::{NodeKind, TokenKind};
 
 pub fn stmt(p: &mut Parser) {
+    // Every way a statement contains another one goes through here.
+    if !p.can_nest() {
+        return;
+    }
+
     match p.cur() {
         TokenKind::FOR_KW => stmt_for(p),
         TokenKind::IF_KW => stmt_if(p),
@@ -80,7 +85,7 @@ pub fn stmt_if(p: &mut Parser) {
     stmt_block(p);
     if p.opt(TokenKind::ELSE_KW) {
         if p.at(TokenKind::IF_KW) {
-            stmt_if(p);
+            stmt(p);
         } else {
             stmt_block(p);
         }

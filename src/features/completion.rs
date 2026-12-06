@@ -25,9 +25,12 @@ impl Doc<'_> {
 
         let offset = offset.saturating_sub(1);
         let prev_token = root.node.syntax().token_at_offset(offset);
-        let prev_text = prev_token
-            .filter(|x| x.kind == TokenKind::IDENT)
-            .map(|x| &x.text(&self.text)[..(offset - x.offset + 1) as usize]);
+        let prev_text = prev_token.filter(|x| x.kind == TokenKind::IDENT).map(|x| {
+            let text = x.text(&self.text);
+            // The offsets count characters, which aren't all one byte long.
+            let typed = (offset - x.offset + 1) as usize;
+            text.char_indices().nth(typed).map_or(text, |(end, _)| &text[..end])
+        });
 
         for (name, sym) in self.collect_visible_symbols(&hir_node, prev_text) {
             let (ty, detail) = match sym {
@@ -137,5 +140,21 @@ mod test {
         let labels = list.items.iter().map(|x| x.label.as_str()).collect::<Vec<_>>();
         assert!(labels.contains(&"MyGlobal"), "{labels:?}");
         assert!(labels.contains(&"MyScript"), "{labels:?}");
+    }
+
+    #[test]
+    fn names_outside_ascii_complete() {
+        let mut db = Database::new();
+        let text = "name a; fn () { Привет = 1; Other = 2; При; }";
+        let file_id = add_doc(&mut db, "a", text);
+        for _ in db.analyze_workspace() {}
+
+        let typed = &text[..text.find("При;").unwrap() + "При".len()];
+        let character = typed.chars().count() as u32;
+        let completion = db.doc(file_id).completion(Position { line: 0, character });
+        let Some(CompletionResponse::List(list)) = completion else { panic!("no completion") };
+        let labels = list.items.iter().map(|x| x.label.as_str()).collect::<Vec<_>>();
+        assert!(labels.contains(&"Привет"), "{labels:?}");
+        assert!(!labels.contains(&"Other"), "{labels:?}");
     }
 }

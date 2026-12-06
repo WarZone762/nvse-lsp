@@ -75,6 +75,10 @@ pub fn param_list(p: &mut Parser) {
 }
 
 pub fn pat(p: &mut Parser) {
+    if !p.can_nest() {
+        return;
+    }
+
     match p.cur() {
         x if x.is_type() => var_decl(p),
         x if x.is_literal() => {

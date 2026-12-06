@@ -18,7 +18,7 @@ pub fn expr_bp(p: &mut Parser, min_bp: u8) -> Option<CompletedMarker> {
             if bp < min_bp || bp > max_bp {
                 break;
             }
-            let m = lhs.precede(p);
+            let Some(m) = lhs.precede(p) else { break };
             p.next_any();
             // Neither branch takes another ternary without parentheses, and
             // `cond ?: other` leaves the true one out.
@@ -37,7 +37,7 @@ pub fn expr_bp(p: &mut Parser, min_bp: u8) -> Option<CompletedMarker> {
         if bp < min_bp || bp > max_bp {
             break;
         }
-        let m = lhs.precede(p);
+        let Some(m) = lhs.precede(p) else { break };
         let is_in = matches!(p.cur(), TokenKind::IN_KW | TokenKind::NOT_KW);
         // Assignments group to the right, and every other operator to the left.
         let rhs_bp = if bin_op_bp(p.cur()) == bin_op_bp(TokenKind::EQ) { bp } else { bp + 1 };
@@ -73,6 +73,11 @@ pub fn expr_bp(p: &mut Parser, min_bp: u8) -> Option<CompletedMarker> {
 }
 
 pub fn expr_lhs(p: &mut Parser) -> Option<CompletedMarker> {
+    // Every way an expression contains another one goes through here.
+    if !p.can_nest() {
+        return None;
+    }
+
     Some(if p.cur().is_unary_op() {
         let m = p.start();
         p.next_any();
@@ -87,21 +92,25 @@ pub fn expr_lhs(p: &mut Parser) -> Option<CompletedMarker> {
 pub fn expr_postfix(p: &mut Parser, mut lhs: CompletedMarker) -> CompletedMarker {
     loop {
         lhs = match p.cur() {
-            TokenKind::LPAREN => expr_call(p, lhs),
+            TokenKind::LPAREN => {
+                let Some(m) = lhs.precede(p) else { break };
+                arg_list(p);
+                m.complete(p, NodeKind::CALL_EXPR)
+            }
             TokenKind::LSQ_BRACK => {
-                let m = lhs.precede(p);
+                let Some(m) = lhs.precede(p) else { break };
                 p.next_any();
                 expr(p);
                 p.expect(TokenKind::RSQ_BRACK);
                 m.complete(p, NodeKind::SUBSCRIPT_EXPR)
             }
             TokenKind::PLUS_2 | TokenKind::MINUS_2 => {
-                let m = lhs.precede(p);
+                let Some(m) = lhs.precede(p) else { break };
                 p.next_any();
                 m.complete(p, NodeKind::POSTFIX_EXPR)
             }
             TokenKind::DOT => {
-                let m = lhs.precede(p);
+                let Some(m) = lhs.precede(p) else { break };
                 p.next_any();
                 name_ref(p);
                 m.complete(p, NodeKind::FIELD_EXPR)
@@ -110,12 +119,6 @@ pub fn expr_postfix(p: &mut Parser, mut lhs: CompletedMarker) -> CompletedMarker
         };
     }
     lhs
-}
-
-pub fn expr_call(p: &mut Parser, lhs: CompletedMarker) -> CompletedMarker {
-    let m = lhs.precede(p);
-    arg_list(p);
-    m.complete(p, NodeKind::CALL_EXPR)
 }
 
 pub fn expr_primary(p: &mut Parser) -> Option<CompletedMarker> {
@@ -169,8 +172,11 @@ pub fn expr_str(p: &mut Parser) -> CompletedMarker {
                 let shard_m = p.start();
                 p.next_any();
                 expr(p);
-                p.expect(TokenKind::RBRACK);
+                let closed = p.expect(TokenKind::RBRACK) || interpolation_rest(p);
                 shard_m.complete(p, NodeKind::STR_SHARD_EXPR);
+                if !closed {
+                    break;
+                }
             }
             TokenKind::STR_SHARD => {
                 let shard_m = p.start();
@@ -178,14 +184,53 @@ pub fn expr_str(p: &mut Parser) -> CompletedMarker {
                 shard_m.complete(p, NodeKind::STR_SHARD_LITERAL);
             }
             _ => {
-                let m = p.start();
+                // The lexer isn't in the string anymore, and what follows
+                // says more as what it is.
+                let error_m = p.start();
                 p.err_and_next("expected a string or '}'");
-                return m.complete(p, NodeKind::ERROR);
+                error_m.complete(p, NodeKind::ERROR);
+                break;
             }
         }
     }
     p.expect(TokenKind::QUOTE_DOUBLE);
     m.complete(p, NodeKind::STR_EXPR)
+}
+
+/// Skips what an interpolation has between its expression and its `}`, and
+/// the `}`. Returns whether the string goes on after it.
+///
+/// The lexer ends an interpolation at the next `}` without a `{`. For one that
+/// is still being typed that is the end of a block, and the statements up to
+/// it would be skipped. So when a `;` comes first, the interpolation is taken
+/// to have no `}`, and nothing is skipped.
+fn interpolation_rest(p: &mut Parser) -> bool {
+    // Only a string has these, so the expression took the `}` with it.
+    if matches!(p.cur(), TokenKind::STR_SHARD | TokenKind::DOLLAR_LBRACK) {
+        return true;
+    }
+
+    let mut len = 0;
+    let mut depth = 0;
+    loop {
+        match p.nth(len) {
+            TokenKind::LBRACK | TokenKind::DOLLAR_LBRACK => depth += 1,
+            TokenKind::RBRACK if depth == 0 => break,
+            TokenKind::RBRACK => depth -= 1,
+            TokenKind::SEMICOLON if depth == 0 => return false,
+            TokenKind::EOF => return false,
+            _ => (),
+        }
+        len += 1;
+    }
+
+    let m = p.start();
+    for _ in 0..len {
+        p.next_any();
+    }
+    m.complete(p, NodeKind::ERROR);
+    p.next(TokenKind::RBRACK);
+    true
 }
 
 pub fn literal(p: &mut Parser) -> CompletedMarker {
