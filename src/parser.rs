@@ -141,21 +141,40 @@ impl Parser {
     }
 
     pub fn warn_and_next(&mut self, msg: &str) {
-        self.warn(msg);
+        self.push_event(Event::Diagnostic(
+            msg.into(),
+            DiagnosticSeverity::WARNING,
+            DiagnosticAt::Token,
+        ));
         self.next_any();
     }
 
     pub fn warn(&mut self, msg: &str) {
-        self.push_event(Event::Diagnostic(msg.into(), DiagnosticSeverity::WARNING));
+        self.push_event(Event::Diagnostic(
+            msg.into(),
+            DiagnosticSeverity::WARNING,
+            DiagnosticAt::Gap,
+        ));
     }
 
+    /// An error for what is missing where the parser is.
     pub fn err(&mut self, msg: &str) {
+        self.report(msg, DiagnosticAt::Gap);
+    }
+
+    /// An error for the current token, which doesn't belong where it is.
+    pub fn unexpected(&mut self, msg: &str) {
+        self.report(msg, DiagnosticAt::Token);
+    }
+
+    fn report(&mut self, msg: &str, at: DiagnosticAt) {
         if self.gave_up {
             return;
         }
         self.push_event(Event::Diagnostic(
             format!("parsing error: {msg}"),
             DiagnosticSeverity::ERROR,
+            at,
         ));
     }
 
@@ -169,8 +188,9 @@ impl Parser {
         false
     }
 
+    /// An error for the current token, which is skipped.
     pub fn err_and_next(&mut self, msg: &str) {
-        self.err(msg);
+        self.unexpected(msg);
         self.next_any();
     }
 
@@ -267,9 +287,18 @@ impl Marker {
 #[derive(Debug, Clone)]
 pub enum Event {
     Start(NodeKind, Option<usize>),
-    Diagnostic(String, DiagnosticSeverity),
+    Diagnostic(String, DiagnosticSeverity, DiagnosticAt),
     Token(TokenKind),
     Finish,
+}
+
+/// What a diagnostic is about, which is where it is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiagnosticAt {
+    /// The place that the parser is at, after the last token it took.
+    Gap,
+    /// The next token.
+    Token,
 }
 
 impl Event {
@@ -309,8 +338,9 @@ pub mod test {
     use super::Parser;
     use crate::{
         ast::AstNode,
+        doc::LineIndex,
         syntax_node::{Node, NodeKind, NodeOrToken, TokenKind},
-        tree_builder::{generate_ast, parse_str},
+        tree_builder::{Diagnostic, generate_ast, parse_str},
     };
 
     test_each_file::test_each_path! { in "./test_data/new_compiler/cases" => test_new }
@@ -336,6 +366,17 @@ pub mod test {
         let ast = ast_dir.join(relative_path).join(format!("{test_name}.ast"));
 
         let text = fs::read_to_string(&case).expect("failed to read test file");
+
+        // The tests of the formatter and of the type checker pass over a
+        // fixture that doesn't parse, so every one of them has to.
+        let diagnostics = parse_str(&text).1;
+        if !diagnostics.is_empty() {
+            let lines = LineIndex::new(&text);
+            let line = |x: &Diagnostic| lines.pos_at(x.offset).line + 1;
+            let errors = diagnostics.iter().map(|x| format!("{}: {}", line(x), x.msg));
+            panic!("{case:?} doesn't parse:\n{}", errors.collect::<Vec<_>>().join("\n"));
+        }
+
         let tree = generate_ast(&text);
         #[cfg(target_os = "windows")]
         let tree = strip_range(&tree.replace("\\r\\n", "\\n").replace("\r\n", "\n"));
@@ -439,6 +480,35 @@ pub mod test {
 
     fn messages(text: &str) -> Vec<String> {
         parse_str(text).1.into_iter().map(|x| x.msg).collect()
+    }
+
+    /// What each syntax error covers of the text.
+    fn covered(text: &str) -> Vec<String> {
+        let cover = |x: Diagnostic| text.chars().skip(x.offset as usize).take(x.len as usize);
+        parse_str(text).1.into_iter().map(|x| cover(x).collect()).collect()
+    }
+
+    #[test]
+    fn an_error_for_a_token_covers_the_token() {
+        assert_eq!(covered("name a; garbage fn () {}"), ["garbage"]);
+        assert_eq!(covered("name a; fn   helper() {}"), ["helper"]);
+        assert_eq!(covered("name a; fn () { x = /* c */ ]; }"), ["]"]);
+        assert_eq!(covered("name a; fn () { int   5; }"), ["5"]);
+        assert_eq!(covered("name a; fn () { for ([int k,   +] in a) {} }"), ["+"]);
+        // Offsets count characters.
+        assert_eq!(covered("name a; // привет\n  привет fn () {}"), ["привет"]);
+    }
+
+    #[test]
+    fn an_error_for_what_is_missing_is_where_it_would_be() {
+        assert_eq!(covered("name a; fn () { x = 1   }"), [" "]);
+        assert_eq!(covered("name a; fn () { x = (1; }"), [";"]);
+        assert_eq!(covered("name a; fn () { fn   (int x) {}; }"), [" "]);
+
+        // The end of the file has no token to cover.
+        let text = "name a; fn () { x = ";
+        let end = text.trim_end().len() as u32;
+        assert!(parse_str(text).1.iter().all(|x| x.offset >= end && x.len == 1));
     }
 
     #[test]

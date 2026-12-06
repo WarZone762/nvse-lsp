@@ -138,7 +138,7 @@ pub fn expr_primary(p: &mut Parser) -> Option<CompletedMarker> {
         TokenKind::FN_KW => expr_lambda(p),
         _ => {
             let m = p.start();
-            p.err("expected expression");
+            p.unexpected("expected expression");
             // if p.at(TokenKind::RBRACK) {
             //     m.abandon(p);
             //     return None;

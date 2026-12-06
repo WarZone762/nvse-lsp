@@ -6,7 +6,7 @@ use tower_lsp::lsp_types::DiagnosticSeverity;
 use crate::{
     ast::{self, AstNode},
     lexer::Lexer,
-    parser::{Event, parse},
+    parser::{DiagnosticAt, Event, parse},
     syntax_node::{Node, NodeKind, NodeOrToken, Token, TokenKind},
 };
 
@@ -123,7 +123,7 @@ impl TriviaBuilder {
         for e in events {
             match e {
                 Event::Start(kind, _) => self.start_node(kind),
-                Event::Diagnostic(msg, severity) => self.diagnostic(msg, severity),
+                Event::Diagnostic(msg, severity, at) => self.diagnostic(msg, severity, at),
                 Event::Token(_) => self.token(),
                 Event::Finish => self.finish_node(false),
             }
@@ -151,21 +151,28 @@ impl TriviaBuilder {
         }
     }
 
-    fn diagnostic(&mut self, msg: String, severity: DiagnosticSeverity) {
-        let offset = self
-            .tokens
-            .get(self.token_pos)
-            .or_else(|| self.tokens.last())
-            .map(|x| x.offset)
-            .unwrap_or(0);
+    fn diagnostic(&mut self, msg: String, severity: DiagnosticSeverity, at: DiagnosticAt) {
+        let rest = self.tokens.get(self.token_pos..).unwrap_or_default();
+        // The token that the parser is at comes after the trivia that isn't
+        // in the tree yet. The end of the file has none, and a diagnostic for
+        // it is where one for a gap is.
+        let token = match at {
+            DiagnosticAt::Token => {
+                rest.iter().find(|x| !is_trivia(x.kind)).filter(|x| x.kind != TokenKind::EOF)
+            }
+            DiagnosticAt::Gap => None,
+        };
+        let (offset, len) = match token {
+            Some(token) => (token.offset, token.len),
+            None => (rest.first().or(self.tokens.last()).map_or(0, |x| x.offset), 1),
+        };
 
-        self.diagnostics.push(Diagnostic { msg, severity, offset, len: 1 });
+        self.diagnostics.push(Diagnostic { msg, severity, offset, len });
     }
 
     fn attach_trivia(&mut self) {
         while self.token_pos < self.tokens.len() {
-            let kind = self.tokens[self.token_pos].kind;
-            if !matches!(kind, TokenKind::WHITESPACE | TokenKind::COMMENT) {
+            if !is_trivia(self.tokens[self.token_pos].kind) {
                 break;
             }
             self.do_token();
@@ -182,6 +189,10 @@ impl TriviaBuilder {
 
         (self.tree_builder.finish(), self.diagnostics)
     }
+}
+
+fn is_trivia(kind: TokenKind) -> bool {
+    matches!(kind, TokenKind::WHITESPACE | TokenKind::COMMENT)
 }
 
 #[derive(Debug)]
