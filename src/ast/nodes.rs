@@ -486,6 +486,11 @@ impl FieldExpr {
                 _ => None,
             })
     }
+
+    /// Whether the field is called, as in `a.b()`.
+    pub fn is_callee(&self) -> bool {
+        self.syntax_node.parent().is_some_and(|x| x.kind == NodeKind::CALL_EXPR)
+    }
 }
 
 node! {
@@ -621,6 +626,16 @@ node! {
     NameRef,
     NodeKind::NAME_REF,
     token!(ident, TokenKind::IDENT);
+}
+
+impl NameRef {
+    /// The field expression that the name is the field of, as the `b` of
+    /// `a.b`.
+    pub fn field_of(&self) -> Option<FieldExpr> {
+        let parent = FieldExpr::cast(self.syntax_node.parent()?)?;
+        let field = parent.field()?;
+        Arc::ptr_eq(field.syntax(), &self.syntax_node).then_some(parent)
+    }
 }
 
 node! {

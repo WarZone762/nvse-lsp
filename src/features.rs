@@ -13,10 +13,40 @@ mod test {
 
     use crate::{
         STACK_SIZE,
-        db::Database,
+        db::{Database, FileId},
         parser::{Parser, test::nested_scripts},
         tree_builder::parse_str,
     };
+
+    const MARKER: char = '§';
+
+    /// A workspace of the files, named `a`, `b` and so on, that knows the
+    /// commands. One of the files has a marker, whose position comes with
+    /// its file.
+    pub fn workspace(files: &[&str]) -> (Database, FileId, Position) {
+        let mut db = Database::new();
+        db.load_functions();
+        let mut marker = None;
+
+        for (file, name) in files.iter().zip('a'..) {
+            let file_id = db.add_doc(TextDocumentItem {
+                uri: Url::parse(&format!("file:///{name}")).unwrap(),
+                language_id: "NVSEScript".into(),
+                version: 0,
+                text: file.replace(MARKER, ""),
+            });
+
+            if let Some((before, _)) = file.split_once(MARKER) {
+                let line = before.matches('\n').count() as u32;
+                let character = before.rsplit('\n').next().unwrap().chars().count() as u32;
+                marker = Some((file_id, Position { line, character }));
+            }
+        }
+        for _ in db.analyze_workspace() {}
+
+        let (file_id, pos) = marker.expect("no marker");
+        (db, file_id, pos)
+    }
 
     /// Opens a script and asks for everything a client asks for, at the end
     /// of the script and on its last character.
@@ -46,6 +76,7 @@ mod test {
             let _ = doc.hover(pos);
             let _ = doc.goto_def(pos);
             let _ = doc.refs(pos, true);
+            let _ = doc.prepare_rename(pos);
             let _ = doc.rename(pos, "renamed".into());
         }
     }

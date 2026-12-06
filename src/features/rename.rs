@@ -1,81 +1,114 @@
-use std::collections::HashMap;
+use std::fmt;
 
 use tower_lsp::lsp_types::*;
 
-use crate::{
-    ast::AstNode,
-    db::Lookup,
-    doc::Doc,
-    hir::{Expr, HirNode},
-};
+use crate::{doc::Doc, hir::ty::Symbol, lexer::Lexer, syntax_node::TokenKind};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RenameError {
+    /// The game or a plugin declares the name, and keeps it whatever the
+    /// scripts call it.
+    Declared(String),
+    /// The new name isn't an identifier.
+    InvalidName(String),
+}
+
+impl fmt::Display for RenameError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Declared(name) => {
+                write!(f, "{name} is declared by the game or a plugin, and can't be renamed")
+            }
+            Self::InvalidName(name) => write!(f, "`{name}` is not a valid name"),
+        }
+    }
+}
 
 impl Doc<'_> {
-    pub fn rename(&self, pos: Position, new_name: String) -> Option<WorkspaceEdit> {
-        let node = self.syntax_to_hir(
-            self.hir.node.syntax().token_at_offset(self.offset_at(pos))?.parent()?,
-        )?;
+    /// The range of the name at a position, if there is one to rename.
+    pub fn prepare_rename(&self, pos: Position) -> Result<Option<Range>, RenameError> {
+        Ok(self.renamed_symbol(pos)?.map(|x| x.1))
+    }
 
-        let sym = self.resolve(node)?;
-
-        let script_db = &self.script_db;
-
-        let mut changes = HashMap::new();
-        let mut edits = vec![];
-
-        for e in self.references(sym).filter_map(|x| match x {
-            HirNode::Expr(x) => match x.lookup(script_db) {
-                Expr::NameRef(x) => Some(x.node.syntax()),
-                _ => None,
-            },
-            HirNode::Name(x) => Some(x.lookup(script_db).node.syntax()),
-            _ => None,
-        }) {
-            let start = self.pos_at(e.offset);
-            let end = self.pos_at(e.end());
-            edits.push(TextEdit { range: Range::new(start, end), new_text: new_name.clone() })
+    /// The edit that renames what is at a position, in every file that names
+    /// it.
+    pub fn rename(
+        &self,
+        pos: Position,
+        new_name: String,
+    ) -> Result<Option<WorkspaceEdit>, RenameError> {
+        let Some((symbol, _)) = self.renamed_symbol(pos)? else { return Ok(None) };
+        if !Lexer::new(&new_name).map(|x| x.kind).eq([TokenKind::IDENT, TokenKind::EOF]) {
+            return Err(RenameError::InvalidName(new_name));
         }
 
-        changes.insert(self.meta.uri.clone(), edits);
+        let references = self.db.references(&symbol);
+        let changes = references.chunk_by(|a, b| a.file_id == b.file_id).map(|references| {
+            let edits = references.iter();
+            let edits = edits.map(|x| TextEdit { range: x.range, new_text: new_name.clone() });
+            (self.db[references[0].file_id].meta.uri.clone(), edits.collect())
+        });
 
-        Some(WorkspaceEdit {
-            changes: Some(changes),
-            document_changes: None,
-            change_annotations: None,
-        })
+        Ok(Some(WorkspaceEdit { changes: Some(changes.collect()), ..Default::default() }))
+    }
+
+    fn renamed_symbol(&self, pos: Position) -> Result<Option<(Symbol, Range)>, RenameError> {
+        let Some((symbol, range)) = self.symbol_at(pos) else { return Ok(None) };
+
+        // A name that nothing declares is all in its uses, which the
+        // workspace has.
+        if let Symbol::Global(gdb_id, name) = &symbol
+            && self.db[*gdb_id].get(name).is_some()
+        {
+            return Err(RenameError::Declared(name.clone()));
+        }
+
+        Ok(Some((symbol, range)))
     }
 }
 
 #[cfg(test)]
 mod test {
-    use tower_lsp::lsp_types::{Position, TextDocumentItem, Url};
+    use tower_lsp::lsp_types::Range;
 
-    use crate::db::Database;
+    use super::RenameError;
+    use crate::features::test::workspace;
 
-    const MARKER: char = '§';
+    /// The files after the name at the marker is renamed.
+    fn renamed_to(files: &[&str], new_name: &str) -> Result<Vec<String>, RenameError> {
+        let (db, file_id, pos) = workspace(files);
+        let doc = db.doc(file_id);
+        let mut texts = db.files.iter().map(|x| x.text.to_string()).collect::<Vec<_>>();
 
-    /// A line of ASCII after the name at the marker is renamed to `new`.
-    fn renamed(text: &str) -> String {
-        let mut renamed = text.replace(MARKER, "");
-        let mut db = Database::new();
-        let file_id = db.add_doc(TextDocumentItem {
-            uri: Url::parse("file://a").unwrap(),
-            language_id: "NVSEScript".into(),
-            version: 0,
-            text: renamed.clone(),
-        });
-        for _ in db.analyze_workspace() {}
+        // A client asks for the name before it asks for another one.
+        let name = doc.prepare_rename(pos)?.expect("no name to rename");
+        assert!(name.start <= pos && pos <= name.end, "{name:?}");
 
-        let character = text.find(MARKER).expect("no marker") as u32;
-        let edit = db.doc(file_id).rename(Position { line: 0, character }, "new".into());
-        let mut edits = edit.and_then(|x| x.changes).expect("no rename").into_values().flatten();
-        let mut edits = edits.by_ref().collect::<Vec<_>>();
-        edits.sort_by_key(|x| x.range.start);
-        for edit in edits.iter().rev() {
-            let range = edit.range.start.character as usize..edit.range.end.character as usize;
-            renamed.replace_range(range, &edit.new_text);
+        let edit = doc.rename(pos, new_name.into())?.expect("no rename");
+        for (uri, mut edits) in edit.changes.expect("no changes") {
+            let file = &db[db.find_file(&uri).expect("no file")];
+            let text = &mut texts[db.find_file(&uri).unwrap().0];
+            let offset = |text: &str, offset| {
+                text.char_indices().nth(offset as usize).map_or(text.len(), |x| x.0)
+            };
+
+            edits.sort_by_key(|x| x.range.start);
+            for edit in edits.iter().rev() {
+                let Range { start, end } = edit.range;
+                let (start, end) = (file.lines.offset_at(start), file.lines.offset_at(end));
+                text.replace_range(offset(text, start)..offset(text, end), &edit.new_text);
+            }
         }
 
-        renamed
+        Ok(texts)
+    }
+
+    fn renamed_files(files: &[&str]) -> Vec<String> {
+        renamed_to(files, "new").unwrap()
+    }
+
+    fn renamed(text: &str) -> String {
+        renamed_files(&[text]).remove(0)
     }
 
     #[test]
@@ -113,5 +146,85 @@ mod test {
             renamed("name a; fn () { int §x; r.x; x; }"),
             "name a; fn () { int new; r.x; new; }"
         );
+        assert_eq!(renamed_files(&["name a; fn () { §lib(); r.lib; r.lib(); }", "name lib;"]), [
+            "name a; fn () { new(); r.lib; r.lib(); }",
+            "name new;"
+        ]);
+    }
+
+    #[test]
+    fn a_script_is_renamed_in_every_file() {
+        let lib = "// A header.\n\nname lib;\nfn (int x) { lib; }";
+        let renamed_lib = "// A header.\n\nname new;\nfn (int x) { new; }";
+        let user = "name c;\nfn () {\n  LIB(2);\n  привет = lib;\n}";
+        let renamed_user = "name c;\nfn () {\n  new(2);\n  привет = new;\n}";
+
+        assert_eq!(renamed_files(&["name a;\nfn () { §lib(1); }", lib, user]), [
+            "name a;\nfn () { new(1); }",
+            renamed_lib,
+            renamed_user
+        ]);
+        // From its declaration, in a file that doesn't use it.
+        assert_eq!(
+            renamed_files(&["name a;\nfn () {}", &lib.replace("name lib", "name §lib"), user]),
+            ["name a;\nfn () {}", renamed_lib, renamed_user]
+        );
+    }
+
+    #[test]
+    fn variables_of_other_scripts_keep_their_name() {
+        assert_eq!(
+            renamed_files(&["name a;\nint x;\nfn () { §x; }", "name b;\nint x;\nfn () { x; }"]),
+            ["name a;\nint new;\nfn () { new; }", "name b;\nint x;\nfn () { x; }"]
+        );
+    }
+
+    #[test]
+    fn a_name_that_nothing_declares_is_renamed_where_it_is_used() {
+        assert_eq!(
+            renamed_files(&[
+                "name a; fn () { §MyQuest = 1; r.MyQuest; }",
+                "name b; fn () { myquest; r.MyQuest(); }"
+            ]),
+            ["name a; fn () { new = 1; r.MyQuest; }", "name b; fn () { new; r.new(); }"]
+        );
+    }
+
+    #[test]
+    fn what_the_game_declares_keeps_its_name() {
+        let declared = RenameError::Declared("GetSelf".into());
+        assert_eq!(
+            declared.to_string(),
+            "GetSelf is declared by the game or a plugin, and can't be renamed"
+        );
+        assert_eq!(renamed_to(&["name a; fn () { §GetSelf; }"], "new"), Err(declared.clone()));
+        assert_eq!(renamed_to(&["name a; fn () { r.§getself(); }"], "new"), Err(declared));
+    }
+
+    #[test]
+    fn a_new_name_is_an_identifier() {
+        let rename = |new_name: &str| renamed_to(&["name a; fn () { int §x; }"], new_name);
+
+        for new_name in ["", "two words", "1st", "int", "x;", "x // y", "a.b"] {
+            assert_eq!(rename(new_name), Err(RenameError::InvalidName(new_name.into())));
+        }
+        assert_eq!(rename("счёт_2").unwrap(), ["name a; fn () { int счёт_2; }"]);
+    }
+
+    #[test]
+    fn a_cursor_after_a_name_renames_it() {
+        assert_eq!(renamed("name a; fn () { int x§; x; }"), "name a; fn () { int new; new; }");
+        assert_eq!(renamed_files(&["name a; fn () { lib§(1); }", "name lib;"]), [
+            "name a; fn () { new(1); }",
+            "name new;"
+        ]);
+    }
+
+    #[test]
+    fn only_names_are_renamed() {
+        let (db, file_id, pos) = workspace(&["name a; §fn () { 1 + 2; }"]);
+        let doc = db.doc(file_id);
+        assert_eq!(doc.prepare_rename(pos), Ok(None));
+        assert_eq!(doc.rename(pos, "new".into()), Ok(None));
     }
 }

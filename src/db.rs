@@ -6,7 +6,7 @@ use std::{
 };
 
 use la_arena::Arena;
-use tower_lsp::lsp_types::{TextDocumentItem, Url};
+use tower_lsp::lsp_types::{Range, TextDocumentItem, Url};
 mod script;
 
 use constraint::{Constraint, ExprTy};
@@ -15,6 +15,7 @@ use solve::Solution;
 use ty::{Symbol, Ty};
 
 use crate::{
+    ast::AstNode,
     doc::{Doc, DocMeta, LineIndex},
     game_data::{FnData, FormData, FormType, GlobalsDatabase, GlobalsDatabaseId},
     hir::*,
@@ -376,6 +377,51 @@ impl Database {
     pub fn doc(&self, file_id: FileId) -> Doc<'_> {
         Doc { file_id, db: self }
     }
+
+    /// The names that are bound to a symbol, in the order of the files and
+    /// of their text: its uses, and its declaration if a file has one.
+    pub fn references(&self, symbol: &Symbol) -> Vec<Reference> {
+        // A variable is only known to its own script. A script is known to
+        // all of them, like the names that no file declares.
+        let files = match symbol {
+            Symbol::Local(file_id, name) if self[*file_id].hir.name != Some(*name) => {
+                file_id.0..file_id.0 + 1
+            }
+            _ => 0..self.files.len(),
+        };
+
+        let mut references = vec![];
+        for file_id in files.map(FileId) {
+            let doc = self.doc(file_id);
+            let script_db = &doc.script_db;
+
+            for node in HirNode::Script(file_id).dfs(self, script_db) {
+                let (name, is_decl) = match node {
+                    HirNode::Name(x) => (x.lookup(script_db).node.syntax(), true),
+                    HirNode::Expr(x) => match x.lookup(script_db) {
+                        Expr::NameRef(x) => (x.node.syntax(), false),
+                        _ => continue,
+                    },
+                    _ => continue,
+                };
+                if doc.resolve(node).as_ref() == Some(symbol) {
+                    references.push(Reference { file_id, range: doc.range_of(name), is_decl });
+                }
+            }
+        }
+        references.sort_by_key(|x| (x.file_id.0, x.range.start));
+
+        references
+    }
+}
+
+/// A name in a file that is bound to a symbol.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reference {
+    pub file_id: FileId,
+    pub range: Range,
+    /// Whether the name declares the symbol, rather than uses it.
+    pub is_decl: bool,
 }
 
 impl Index<FileId> for Database {

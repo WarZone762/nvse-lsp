@@ -1123,7 +1123,12 @@ impl<'a> InferCtx<'a> {
                 let (target, source) = target.unwrap_or((Ty::ref_(), DeclSource::User));
                 self.check(x.lhs, &receiver, &target, Target::Value, source);
 
-                let callee = self.binding_ty(&binding, name);
+                // Only a command is called on a reference, so a script of
+                // the name isn't what the call runs.
+                let callee = match binding {
+                    NameBinding::Script(_) => ExprTy::any(),
+                    _ => self.binding_ty(&binding, name),
+                };
                 self.inferred.insert(x.field, callee.clone());
                 self.inferred.insert(node.lhs, callee.clone());
 
@@ -2170,6 +2175,15 @@ mod test {
 
     fn errors(stmts: &str) -> Vec<(String, DeclSource)> {
         diagnostics(&body(stmts))
+    }
+
+    #[test]
+    fn a_script_is_not_called_on_a_reference() {
+        let script = |call: &str| format!("name lib; fn (int x) {{ ref r; {call} }}");
+        assert_eq!(diagnostics(&script("lib(\"s\");")).len(), 1);
+        // Only a command is, so the parameters of the script say nothing of
+        // the call.
+        assert_eq!(diagnostics(&script("r.lib(\"s\");")), []);
     }
 
     #[test]

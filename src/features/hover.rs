@@ -225,6 +225,13 @@ mod test {
     }
 
     #[test]
+    fn fields_are_not_scripts() {
+        let script = "name b; fn (int x) { return x; }";
+        assert_eq!(hover_files(&["name a; fn () { ref r; r.§b(1); }", script]), "any b");
+        assert_eq!(hover_files(&["name a; fn () { ref r; r.§b; }", script]), "any b");
+    }
+
+    #[test]
     fn editing_a_file_replaces_its_inference() {
         let mut db = Database::new();
         let main = "name a; fn () { §foo; }";

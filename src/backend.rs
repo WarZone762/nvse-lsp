@@ -197,7 +197,10 @@ impl LanguageServer for Backend {
                 document_formatting_provider: Some(OneOf::Left(true)),
                 hover_provider: Some(HoverProviderCapability::Simple(true)),
                 references_provider: Some(OneOf::Left(true)),
-                rename_provider: Some(OneOf::Left(true)),
+                rename_provider: Some(OneOf::Right(RenameOptions {
+                    prepare_provider: Some(true),
+                    work_done_progress_options: Default::default(),
+                })),
                 semantic_tokens_provider: Some(semantic_tokens::capabilities()),
                 ..Default::default()
             },
@@ -283,11 +286,23 @@ impl LanguageServer for Backend {
         Ok(doc.refs(params.text_document_position.position, params.context.include_declaration))
     }
 
+    async fn prepare_rename(
+        &self,
+        params: TextDocumentPositionParams,
+    ) -> Result<Option<PrepareRenameResponse>> {
+        let db = self.db.read().await;
+        let doc = db.doc(Self::find_file(&db, &params.text_document.uri)?);
+
+        let range = doc.prepare_rename(params.position);
+        Ok(range.map_err(|x| request_failed(x.to_string()))?.map(PrepareRenameResponse::Range))
+    }
+
     async fn rename(&self, params: RenameParams) -> Result<Option<WorkspaceEdit>> {
         let db = self.db.read().await;
         let doc = db.doc(Self::find_file(&db, &params.text_document_position.text_document.uri)?);
 
-        Ok(doc.rename(params.text_document_position.position, params.new_name))
+        let edit = doc.rename(params.text_document_position.position, params.new_name);
+        edit.map_err(|x| request_failed(x.to_string()))
     }
 
     async fn semantic_tokens_full(

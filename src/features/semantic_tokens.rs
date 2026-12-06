@@ -29,20 +29,10 @@ impl Doc<'_> {
                 .is_some_and(|x| x)
             {
                 SemanticTokenType::FUNCTION
-            } else if t
-                .parent()
-                .and_then(|x| {
-                    Some(
-                        x.kind == NodeKind::NAME_REF
-                            && ast::FieldExpr::cast(x.parent()?)?.field()?.syntax() == &x,
-                    )
-                })
-                .is_some_and(|x| x)
+            } else if let Some(field) =
+                t.parent().and_then(ast::NameRef::cast).and_then(|x| x.field_of())
             {
-                if t.parent()
-                    .and_then(|x| x.parent()?.parent())
-                    .is_some_and(|x| x.kind == NodeKind::CALL_EXPR)
-                {
+                if field.is_callee() {
                     SemanticTokenType::METHOD
                 } else {
                     SemanticTokenType::PROPERTY

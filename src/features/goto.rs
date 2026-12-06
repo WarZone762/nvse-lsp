@@ -1,74 +1,140 @@
 use tower_lsp::lsp_types::*;
 
-use crate::{
-    ast::AstNode,
-    db::Lookup,
-    doc::Doc,
-    hir::{Expr, HirNode, ty::Symbol},
-};
+use crate::{ast::AstNode, db::Lookup, doc::Doc, hir::ty::Symbol};
 
 impl Doc<'_> {
     pub fn goto_def(&self, pos: Position) -> Option<GotoDefinitionResponse> {
-        let node = self.syntax_to_hir(
-            self.hir.node.syntax().token_at_offset(self.offset_at(pos))?.parent()?,
-        )?;
-
-        let (doc, name) = match self.resolve(node)? {
-            Symbol::Local(file_id, x) => (self.db.doc(file_id), x),
+        let (file_id, name) = match self.symbol_at(pos)?.0 {
+            Symbol::Local(file_id, x) => (file_id, x),
             Symbol::Global(..) => return None,
         };
-        let script_db = &self.script_db;
-        let name_node = name.lookup(script_db).node.syntax();
+        // The name belongs to the file that declares it, which is another one
+        // for a script.
+        let doc = self.db.doc(file_id);
+        let range = doc.range_of(name.lookup(&doc.script_db).node.syntax());
 
-        let start = doc.pos_at(name_node.offset);
-        let end = doc.pos_at(name_node.end());
-        let res = vec![Location { uri: doc.meta.uri.clone(), range: Range::new(start, end) }];
-
-        Some(GotoDefinitionResponse::Array(res))
+        Some(GotoDefinitionResponse::Array(vec![Location { uri: doc.meta.uri.clone(), range }]))
     }
 
+    /// Where the workspace names what is at a position. A name that no file
+    /// declares still has its uses.
     pub fn refs(&self, pos: Position, incl_def: bool) -> Option<Vec<Location>> {
-        let node = self.syntax_to_hir(
-            self.hir.node.syntax().token_at_offset(self.offset_at(pos))?.parent()?,
-        )?;
+        let (symbol, _) = self.symbol_at(pos)?;
+        let references = self.db.references(&symbol).into_iter();
 
-        let sym = self.resolve(node)?;
+        Some(
+            references
+                .filter(|x| incl_def || !x.is_decl)
+                .map(|x| Location { uri: self.db[x.file_id].meta.uri.clone(), range: x.range })
+                .collect(),
+        )
+    }
+}
 
-        let script_db = &self.script_db;
-        let (doc, name) = match sym {
-            Symbol::Local(file_id, x) => (self.db.doc(file_id), x),
-            Symbol::Global(..) => return None,
-        };
+#[cfg(test)]
+mod test {
+    use tower_lsp::lsp_types::{GotoDefinitionResponse, Location};
 
-        let uri = doc.meta.uri.clone();
-        let mut res = vec![];
+    use crate::features::test::workspace;
 
-        for e in doc.references(sym) {
-            if let HirNode::Name(e) = e
-                && e == name
-                && incl_def
-            {
-                let name = e.lookup(script_db).node.syntax();
-                let start = doc.pos_at(name.offset);
-                let end = doc.pos_at(name.end());
-                res.push(Location { uri: uri.clone(), range: Range::new(start, end) });
-            } else {
-                let name_ref = match e {
-                    HirNode::Expr(x) => match x.lookup(script_db) {
-                        Expr::NameRef(x) => x,
-                        _ => continue,
-                    },
-                    _ => continue,
-                }
-                .node
-                .syntax();
+    /// `file line:start-end` of a location.
+    fn show(location: &Location) -> String {
+        let (start, end) = (location.range.start, location.range.end);
+        assert_eq!(start.line, end.line);
+        let file = location.uri.path().trim_start_matches('/');
+        format!("{file} {}:{}-{}", start.line, start.character, end.character)
+    }
 
-                let start = doc.pos_at(name_ref.offset);
-                let end = doc.pos_at(name_ref.end());
-                res.push(Location { uri: uri.clone(), range: Range::new(start, end) });
-            }
+    fn goto_def(files: &[&str]) -> Option<String> {
+        let (db, file_id, pos) = workspace(files);
+        match db.doc(file_id).goto_def(pos)? {
+            GotoDefinitionResponse::Array(x) => Some(x.iter().map(show).collect()),
+            x => panic!("{x:?}"),
         }
+    }
 
-        Some(res)
+    fn refs(files: &[&str], incl_def: bool) -> Vec<String> {
+        let (db, file_id, pos) = workspace(files);
+        db.doc(file_id).refs(pos, incl_def).unwrap_or_default().iter().map(show).collect()
+    }
+
+    const LIB: &str = "// A header.\n\nname lib;\nfn (int x) { lib; }";
+
+    #[test]
+    fn a_script_is_defined_in_its_file() {
+        assert_eq!(goto_def(&["name a;\nfn () { §lib(1); }", LIB]).unwrap(), "b 2:5-8");
+        // The other file has fewer names than this one, and no line 9.
+        assert_eq!(
+            goto_def(&["name b;", "name a;\n\n\n\n\n\n\n\n\nfn (int x, int y) { §y; }"]).unwrap(),
+            "b 9:15-16"
+        );
+    }
+
+    #[test]
+    fn a_cursor_after_a_name_is_at_the_name() {
+        assert_eq!(goto_def(&["name a;\nfn () { lib§(1); }", LIB]).unwrap(), "b 2:5-8");
+        assert_eq!(refs(&["name a;\nfn () { int x; x§ + 1; }"], true), ["a 1:12-13", "a 1:15-16"]);
+        // At the end of the file, too.
+        assert_eq!(goto_def(&["name a;\nfn () { int x; x§"]).unwrap(), "a 1:12-13");
+
+        assert_eq!(goto_def(&["name a;\nfn () { r.lib§; }", "name lib;"]), None);
+        assert_eq!(goto_def(&["name a;\nfn () { int x; x §+ 1; }"]), None);
+    }
+
+    #[test]
+    fn names_without_a_file_have_no_definition() {
+        assert_eq!(goto_def(&["name a;\nfn () { §GetSelf; }"]), None);
+        assert_eq!(goto_def(&["name a;\nfn () { §unknown; }"]), None);
+    }
+
+    #[test]
+    fn a_script_is_referenced_from_every_file() {
+        let files = ["name a;\nfn () { §lib(1); lib; }", LIB, "name c;\nfn () {\n  LIB(2);\n}"];
+        assert_eq!(refs(&files, true), [
+            "a 1:8-11",
+            "a 1:16-19",
+            "b 2:5-8",
+            "b 3:13-16",
+            "c 2:2-5"
+        ]);
+        assert_eq!(refs(&files, false), ["a 1:8-11", "a 1:16-19", "b 3:13-16", "c 2:2-5"]);
+
+        // From its declaration, too.
+        let files = ["name a;\nfn () { lib(1); }", "name §lib;\nfn (int x) {}"];
+        assert_eq!(refs(&files, true), ["a 1:8-11", "b 0:5-8"]);
+    }
+
+    #[test]
+    fn a_variable_is_referenced_from_its_file() {
+        let files = ["name a;\nint x;\nfn () { §x; }", "name b;\nint x;\nfn () { x; a.x; }"];
+        assert_eq!(refs(&files, true), ["a 1:4-5", "a 2:8-9"]);
+    }
+
+    #[test]
+    fn a_script_that_lost_its_name_has_no_uses() {
+        let files = ["name §lib;", "name lib;", "name c;\nfn () { lib(); }"];
+        assert_eq!(refs(&files, true), ["a 0:5-8"]);
+    }
+
+    #[test]
+    fn names_without_a_file_are_referenced_by_their_uses() {
+        let files = ["name a;\nfn () { §GetSelf; }", "name b;\nfn () { r.getself(); GetSelf(); }"];
+        assert_eq!(refs(&files, true), ["a 1:8-15", "b 1:10-17", "b 1:21-28"]);
+
+        let files = ["name a;\nfn () { §quest = 1; }", "name b;\nfn () { Quest; }"];
+        assert_eq!(refs(&files, true), ["a 1:8-13", "b 1:8-13"]);
+    }
+
+    #[test]
+    fn fields_are_not_globals() {
+        // A field is a variable of another script, whatever shares its name.
+        let files = ["name a;\nfn () { §lib; r.lib; r.lib(); }", "name lib;"];
+        assert_eq!(refs(&files, false), ["a 1:8-11"]);
+        let files = ["name a;\nfn () { §unk; r.unk; r.unk(); }"];
+        assert_eq!(refs(&files, false), ["a 1:8-11", "a 1:22-25"]);
+        let files = ["name a;\nfn () { §GetSelf; r.GetSelf; r.GetSelf(); }"];
+        assert_eq!(refs(&files, false), ["a 1:8-15", "a 1:30-37"]);
+
+        assert_eq!(goto_def(&["name a;\nfn () { r.§lib; }", "name lib;"]), None);
     }
 }

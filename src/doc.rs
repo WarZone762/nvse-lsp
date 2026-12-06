@@ -83,18 +83,45 @@ impl Doc<'_> {
     }
 
     pub fn resolve_name_ref(&self, name_ref: &hir::NameRef) -> Option<Symbol> {
-        match name_ref.decl {
-            Some(name) => Some(Symbol::Local(self.file_id, name)),
-            None => self.db.globals.get(&fold_name(&name_ref.name)).cloned(),
+        if let Some(name) = name_ref.decl {
+            return Some(Symbol::Local(self.file_id, name));
         }
+        let symbol = self.db.globals.get(&fold_name(&name_ref.name))?;
+
+        // The name after a `.` is a variable of the script on the left, which
+        // has nothing to do with a global of the same name. Unless it is
+        // called: only a command is called on a reference, and a name that
+        // nothing declares might be one.
+        let is_bound = match name_ref.node.field_of() {
+            None => true,
+            Some(field) => match symbol {
+                Symbol::Global(gdb_id, name) if field.is_callee() => {
+                    let gdb = &self.db[*gdb_id];
+                    gdb.fns.contains_key(name) || gdb.get(name).is_none()
+                }
+                _ => false,
+            },
+        };
+
+        is_bound.then(|| symbol.clone())
     }
 
-    pub fn references(&self, sym: Symbol) -> impl Iterator<Item = HirNode> {
-        let script_db = &self.script_db;
+    /// The symbol that the name at a position is bound to, and the range of
+    /// the name. A cursor that is right after a name is at it, as that is
+    /// where typing the name leaves it.
+    pub fn symbol_at(&self, pos: Position) -> Option<(Symbol, Range)> {
+        let offset = self.offset_at(pos);
 
-        HirNode::Script(self.file_id)
-            .dfs(self.db, script_db)
-            .filter(move |x| self.resolve(*x).as_ref() == Some(&sym))
+        [Some(offset), offset.checked_sub(1)].into_iter().flatten().find_map(|offset| {
+            let node = self.hir.node.syntax().token_at_offset(offset)?.parent()?;
+            let symbol = self.resolve(self.syntax_to_hir(node.clone())?)?;
+
+            Some((symbol, self.range_of(&node)))
+        })
+    }
+
+    pub fn range_of(&self, node: &Node) -> Range {
+        Range::new(self.pos_at(node.offset), self.pos_at(node.end()))
     }
 
     pub fn script_to_hir(&self, node: &ast::Script) -> Option<FileId> {
