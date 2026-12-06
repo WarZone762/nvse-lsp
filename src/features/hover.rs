@@ -1,4 +1,4 @@
-use tower_lsp::lsp_types::*;
+use tower_lsp_server::gen_lsp_types::*;
 
 use crate::{
     ast::AstNode,
@@ -30,7 +30,10 @@ impl Doc<'_> {
         }
 
         Some(Hover {
-            contents: HoverContents::Scalar(MarkedString::String(string)),
+            contents: Contents::MarkupContent(MarkupContent {
+                kind: MarkupKind::Markdown,
+                value: code_block(&string),
+            }),
             range: Some(Range::new(
                 self.pos_at(token.offset),
                 self.pos_at(token.offset + token.len),
@@ -69,20 +72,40 @@ impl Doc<'_> {
     }
 }
 
+/// The language of a script as the editors know it, which is what they
+/// color a block of code by.
+const LANGUAGE: &str = "nvsescript";
+
+/// A text as a block of code in markdown, which a client shows as it is
+/// written. On its own, the `<number>` of `array<number>` reads as a tag,
+/// which VS Code leaves out, and the lines of a text run into one.
+fn code_block(text: &str) -> String {
+    // The fence is longer than every run of backticks in what it holds.
+    let backticks = text.split(|x| x != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(backticks.max(2) + 1);
+
+    format!("{fence}{LANGUAGE}\n{text}\n{fence}")
+}
+
+/// What there is to say of a type besides what it is, as a comment of the
+/// script's language: a client colors the text as a script, where a word
+/// before a parenthesis would be a function that is called.
 fn label(resolved: &ResolvedTy) -> &'static str {
     match (resolved.inferred, resolved.conflict) {
-        (_, true) => " (inferred, conflicting uses)",
-        (true, false) => " (inferred)",
+        (_, true) => " // inferred, conflicting uses",
+        (true, false) => " // inferred",
         (false, false) => "",
     }
 }
 
 #[cfg(test)]
 mod test {
-    use tower_lsp::lsp_types::{HoverContents, MarkedString, Position, TextDocumentItem, Url};
+    use tower_lsp_server::gen_lsp_types::{Contents, MarkupKind, Position, TextDocumentItem, Uri};
 
+    use super::code_block;
     use crate::{
         db::{Database, FileId},
+        features::test::workspace,
         game_data::FormType,
         hir::ty::{Symbol, Ty},
     };
@@ -91,7 +114,7 @@ mod test {
 
     fn add_doc(db: &mut Database, name: usize, text: &str) -> FileId {
         db.add_doc(TextDocumentItem {
-            uri: Url::parse(&format!("file://f{name}")).unwrap(),
+            uri: Uri::parse(&format!("file://f{name}")).unwrap(),
             language_id: "NVSEScript".into(),
             version: 0,
             text: text.into(),
@@ -114,10 +137,15 @@ mod test {
         let line = before.matches('\n').count() as u32;
         let character = before.rsplit('\n').next().unwrap().encode_utf16().count() as u32;
         let hover = db.doc(main).hover(Position { line, character }).expect("no hover");
-        match hover.contents {
-            HoverContents::Scalar(MarkedString::String(x)) => x,
-            x => panic!("unexpected hover {x:?}"),
-        }
+        let Contents::MarkupContent(content) = hover.contents else {
+            panic!("unexpected hover {:?}", hover.contents)
+        };
+        assert_eq!(content.kind, MarkupKind::Markdown);
+
+        // The text is all there is in the block of code.
+        let text =
+            content.value.strip_prefix("```nvsescript\n").and_then(|x| x.strip_suffix("\n```"));
+        text.unwrap_or_else(|| panic!("not a block of code: {:?}", content.value)).into()
     }
 
     fn hover(text: &str) -> String {
@@ -125,20 +153,34 @@ mod test {
     }
 
     #[test]
+    fn a_hover_is_a_block_of_code() {
+        assert_eq!(code_block("array<number> x"), "```nvsescript\narray<number> x\n```");
+        assert_eq!(code_block("ref r\n.x number"), "```nvsescript\nref r\n.x number\n```");
+        // The backticks of a text don't end the block.
+        assert_eq!(code_block("\"a```b`\" s"), "````nvsescript\n\"a```b`\" s\n````");
+
+        let (db, file_id, pos) = workspace(&["name a; fn () { array §xs = [1]; }"]);
+        let hover = db.doc(file_id).hover(pos).expect("no hover");
+        let Contents::MarkupContent(content) = hover.contents else { panic!("{hover:?}") };
+        assert_eq!(content.kind, MarkupKind::Markdown);
+        assert_eq!(content.value, "```nvsescript\narray<number> xs // inferred\n```");
+    }
+
+    #[test]
     fn undeclared_global() {
-        assert_eq!(hover("name a; fn () { §foo = 1; foo = 2; }"), "number foo (inferred)");
+        assert_eq!(hover("name a; fn () { §foo = 1; foo = 2; }"), "number foo // inferred");
     }
 
     #[test]
     fn declared_variable_narrows_by_use() {
-        assert_eq!(hover("name a; fn () { §x = 1; int y = x; }"), "number x (inferred)");
+        assert_eq!(hover("name a; fn () { §x = 1; int y = x; }"), "number x // inferred");
     }
 
     #[test]
     fn unknown_function_signature() {
         assert_eq!(
             hover("name a; fn () { int x = §Foo(\"s\", 1); }"),
-            "fn Foo(string, number) -> number (inferred)"
+            "fn Foo(string, number) -> number // inferred"
         );
     }
 
@@ -146,7 +188,7 @@ mod test {
     fn array_elements() {
         assert_eq!(
             hover("name a; fn () { §b = Foo(); b[0] = \"\"; }"),
-            "array<string> b (inferred)"
+            "array<string> b // inferred"
         );
     }
 
@@ -154,7 +196,7 @@ mod test {
     fn aliased_array_elements() {
         assert_eq!(
             hover("name a; fn () { array b; array §c = b; b[0] = \"\"; }"),
-            "array<string> c (inferred)"
+            "array<string> c // inferred"
         );
     }
 
@@ -162,7 +204,7 @@ mod test {
     fn lambda_params_and_returns() {
         assert_eq!(
             hover("name a; fn () { ref §f = fn (ref x) -> 1; }"),
-            "fn f(ref) -> number (inferred)"
+            "fn f(ref) -> number // inferred"
         );
     }
 
@@ -172,9 +214,9 @@ mod test {
         assert_eq!(hover("name s; fn () { ref §a; ref b; b = a; b = fn () -> 1; }"), "ref a");
         assert_eq!(
             hover("name s; fn () { ref a; ref §b; b = a; b = fn () -> 1; }"),
-            "fn b() -> number (inferred)"
+            "fn b() -> number // inferred"
         );
-        assert_eq!(hover("name s; fn () { §a; b = a; b(1); }"), "fn a(number) (inferred)");
+        assert_eq!(hover("name s; fn () { §a; b = a; b(1); }"), "fn a(number) // inferred");
     }
 
     #[test]
@@ -187,7 +229,7 @@ mod test {
     fn functions_are_one_of_the_values_a_variable_holds() {
         assert_eq!(
             hover("name s; fn () { §foo = fn () -> 1; foo = \"s\"; }"),
-            "string | (fn() -> number) foo (inferred)"
+            "string | (fn() -> number) foo // inferred"
         );
     }
 
@@ -195,7 +237,7 @@ mod test {
     fn conflicting_inference() {
         assert_eq!(
             hover("name a; fn () { §b = 1; string s = b; }"),
-            "number b (inferred, conflicting uses)"
+            "number b // inferred, conflicting uses"
         );
     }
 
@@ -203,7 +245,7 @@ mod test {
     fn fields() {
         assert_eq!(
             hover("name a; fn () { §q.count = 1; }"),
-            "ref q (inferred)\n.number count (inferred)"
+            "ref q // inferred\n.number count // inferred"
         );
     }
 
@@ -211,7 +253,7 @@ mod test {
     fn fields_are_spelled_as_they_are_first_used() {
         assert_eq!(
             hover("name a; fn () { §q.iStage = 1; q.ISTAGE = \"\"; }"),
-            "ref q (inferred)\n.number | string iStage (inferred)"
+            "ref q // inferred\n.number | string iStage // inferred"
         );
     }
 
@@ -221,14 +263,14 @@ mod test {
         let writer = "name b; fn () { foo = 1; }";
         let reader = "name c; fn () { string s = foo; }";
         assert_eq!(hover_files(&[main, writer, reader]), hover_files(&[main, reader, writer]));
-        assert_eq!(hover_files(&[main, writer]), "number foo (inferred)");
+        assert_eq!(hover_files(&[main, writer]), "number foo // inferred");
     }
 
     #[test]
     fn user_functions_across_files() {
         assert_eq!(
             hover_files(&["name a; fn () { §b(1); }", "name b; fn (int x) { return x; }"]),
-            "fn b(number) -> number (inferred)"
+            "fn b(number) -> number // inferred"
         );
     }
 
@@ -245,11 +287,11 @@ mod test {
         let main = "name a; fn () { §foo; }";
         assert_eq!(
             hover_db(&mut db, &[main, "name b; fn () { foo = 1; }"]),
-            "number foo (inferred)"
+            "number foo // inferred"
         );
         assert_eq!(
             hover_db(&mut db, &[main, "name b; fn () { foo = \"\"; }"]),
-            "string foo (inferred)"
+            "string foo // inferred"
         );
     }
 
@@ -263,7 +305,7 @@ mod test {
     fn generics_carry_bounds_through_declarations() {
         assert_eq!(
             hover_fns("name a; fn () { array §b = ar_Construct(\"array\"); ar_Append(b, \"\"); }"),
-            "array<string> b (inferred)"
+            "array<string> b // inferred"
         );
     }
 
@@ -271,11 +313,11 @@ mod test {
     fn ar_construct_shows_the_kind_it_makes() {
         assert_eq!(
             hover_fns("name a; fn () { array §b = ar_Construct(\"map\"); b[1] = \"\"; }"),
-            "map<number, string> b (inferred)"
+            "map<number, string> b // inferred"
         );
         assert_eq!(
             hover_fns("name a; fn () { array §b = ar_Construct(\"StringMap\"); b[\"k\"] = 1; }"),
-            "map<string, number> b (inferred)"
+            "map<string, number> b // inferred"
         );
         assert_eq!(
             hover_fns("name a; fn () { array b = ar_Construct(\"map\"); §b; }"),
@@ -292,7 +334,7 @@ mod test {
     fn string_keys_prove_a_map() {
         assert_eq!(
             hover("name a; fn () { §b = Foo(); b[\"k\"] = 1; }"),
-            "map<string, number> b (inferred)"
+            "map<string, number> b // inferred"
         );
     }
 
@@ -300,22 +342,22 @@ mod test {
     fn conflicting_kinds_are_conflicting_uses() {
         assert_eq!(
             hover_fns("name a; fn () { array b = ar_Construct(\"stringmap\"); §b; b[0] = 1; }"),
-            "map<string, number> b (inferred, conflicting uses)"
+            "map<string, number> b // inferred, conflicting uses"
         );
     }
 
     #[test]
     fn literals_show_on_values_but_not_inferred_types() {
         assert_eq!(hover("name a; fn () { string s = \"x\"; §s; }"), "\"x\" s");
-        assert_eq!(hover("name a; fn () { §foo = \"x\"; foo = \"y\"; }"), "string foo (inferred)");
+        assert_eq!(hover("name a; fn () { §foo = \"x\"; foo = \"y\"; }"), "string foo // inferred");
     }
 
     #[test]
     fn pairs_are_one_of_the_values_a_variable_holds() {
-        assert_eq!(hover("name a; fn () { §foo = 1::2; }"), "pair<number, number> foo (inferred)");
+        assert_eq!(hover("name a; fn () { §foo = 1::2; }"), "pair<number, number> foo // inferred");
         assert_eq!(
             hover("name a; fn () { §foo = 1::2; foo = \"s\"; }"),
-            "string | pair<number, number> foo (inferred)"
+            "string | pair<number, number> foo // inferred"
         );
     }
 
@@ -329,8 +371,11 @@ mod test {
     fn arrays_need_proof() {
         // `a` only goes where an array also goes.
         assert_eq!(hover("name s; fn () { §a; b = a; b = [1]; }"), "any a");
-        assert_eq!(hover("name s; fn () { a; §b; b = a; b = [1]; }"), "array<number> b (inferred)");
-        assert_eq!(hover("name s; fn () { §a; b = a; b[0] = 1; }"), "array<number> a (inferred)");
+        assert_eq!(
+            hover("name s; fn () { a; §b; b = a; b = [1]; }"),
+            "array<number> b // inferred"
+        );
+        assert_eq!(hover("name s; fn () { §a; b = a; b[0] = 1; }"), "array<number> a // inferred");
     }
 
     #[test]
@@ -343,7 +388,7 @@ mod test {
 
     #[test]
     fn arguments_to_overloads_are_bounded() {
-        assert_eq!(hover_fns("name a; fn () { §x; ar_Construct(x); }"), "string x (inferred)");
+        assert_eq!(hover_fns("name a; fn () { §x; ar_Construct(x); }"), "string x // inferred");
     }
 
     #[test]
@@ -359,7 +404,7 @@ mod test {
     fn generic_returns_read_their_argument() {
         assert_eq!(
             hover_fns("name a; fn () { array b; b[0] = \"\"; §c = ar_Copy(b); }"),
-            "array<string> c (inferred)"
+            "array<string> c // inferred"
         );
     }
 
@@ -370,7 +415,7 @@ mod test {
                 "name a; fn () { array b; b[0] = \"\"; ar_ForEach(b, fn (array iter) { §x = \
                  *iter; }); }"
             ),
-            "string x (inferred)"
+            "string x // inferred"
         );
     }
 
@@ -383,9 +428,9 @@ mod test {
     fn call_connects_arguments_to_the_callee() {
         assert_eq!(
             hover_fns("name a; fn () { ref §f = fn (int x) -> \"\"; call(f, 2); }"),
-            "fn f(number) -> string (inferred)"
+            "fn f(number) -> string // inferred"
         );
-        assert_eq!(hover_fns("name a; fn () { §g; call(g, 2); }"), "fn g(number) (inferred)");
+        assert_eq!(hover_fns("name a; fn () { §g; call(g, 2); }"), "fn g(number) // inferred");
     }
 
     #[test]
@@ -396,7 +441,7 @@ mod test {
 
     #[test]
     fn method_receivers_are_bounded() {
-        assert_eq!(hover_fns("name a; fn () { §x.GetDead(); }"), "Actor x (inferred)");
+        assert_eq!(hover_fns("name a; fn () { §x.GetDead(); }"), "Actor x // inferred");
     }
 
     #[test]
@@ -410,6 +455,6 @@ mod test {
 
     #[test]
     fn same_named_unknowns_share_bounds_case_insensitively() {
-        assert_eq!(hover("name a; fn () { §Foo; foo = 1; }"), "number Foo (inferred)");
+        assert_eq!(hover("name a; fn () { §Foo; foo = 1; }"), "number Foo // inferred");
     }
 }

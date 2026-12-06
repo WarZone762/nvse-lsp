@@ -1,7 +1,7 @@
 use std::iter;
 
 use itertools::Itertools;
-use tower_lsp::lsp_types::{
+use tower_lsp_server::gen_lsp_types::{
     CompletionItem, CompletionItemKind, CompletionList, CompletionResponse, Position,
 };
 
@@ -94,7 +94,8 @@ impl Doc<'_> {
         };
         items.extend(globals);
 
-        Some(CompletionResponse::List(CompletionList { is_incomplete, items }))
+        let list = CompletionList { is_incomplete, items, ..Default::default() };
+        Some(CompletionResponse::CompletionList(list))
     }
 
     /// The names that the scopes a token leaves open declare. A name hides
@@ -131,7 +132,7 @@ impl Doc<'_> {
 
         let fields = fields.into_iter().filter(|x| !x.0.eq_ignore_ascii_case(typed));
         let items = fields.map(|(name, resolved)| CompletionItem {
-            kind: Some(CompletionItemKind::FIELD),
+            kind: Some(CompletionItemKind::Field),
             detail: Some(resolved.ty.to_string_with_name(&name)),
             sort_text: Some(sort_text(Rank::Local, &name)),
             preselect: fold_name(&name).starts_with(typed).then_some(true),
@@ -201,12 +202,12 @@ impl Doc<'_> {
 
         CompletionItem {
             kind: Some(if ty.as_func().is_some() {
-                CompletionItemKind::FUNCTION
+                CompletionItemKind::Function
             // A variable isn't a form, even when it holds one.
             } else if ty.is_form() && !is_variable {
-                CompletionItemKind::CONSTANT
+                CompletionItemKind::Constant
             } else {
-                CompletionItemKind::VARIABLE
+                CompletionItemKind::Variable
             }),
             detail: Some(detail),
             sort_text: Some(sort_text(rank, &label)),
@@ -270,9 +271,9 @@ fn sort_text(rank: Rank, label: &str) -> String {
 mod test {
     use std::collections::HashSet;
 
-    use tower_lsp::lsp_types::{
+    use tower_lsp_server::gen_lsp_types::{
         CompletionItem, CompletionItemKind, CompletionList, CompletionResponse, Position,
-        TextDocumentItem, Url,
+        TextDocumentItem, Uri,
     };
 
     use super::MAX_GLOBALS;
@@ -288,7 +289,7 @@ mod test {
 
     fn add_doc(db: &mut Database, name: &str, text: &str) -> FileId {
         db.add_doc(TextDocumentItem {
-            uri: Url::parse(&format!("file://{name}")).unwrap(),
+            uri: Uri::parse(&format!("file://{name}")).unwrap(),
             language_id: "NVSEScript".into(),
             version: 0,
             text: text.into(),
@@ -305,7 +306,9 @@ mod test {
 
         let character = text.find("My;").unwrap() as u32 + 2;
         let completion = db.doc(file_id).completion(Position { line: 0, character });
-        let Some(CompletionResponse::List(list)) = completion else { panic!("no completion") };
+        let Some(CompletionResponse::CompletionList(list)) = completion else {
+            panic!("no completion")
+        };
         let labels = list.items.iter().map(|x| x.label.as_str()).collect::<Vec<_>>();
         assert!(labels.contains(&"MyGlobal"), "{labels:?}");
         assert!(labels.contains(&"MyScript"), "{labels:?}");
@@ -321,7 +324,9 @@ mod test {
         let labels = |nth: usize| {
             let character = text.match_indices("My;").nth(nth).unwrap().0 as u32 + 2;
             let completion = db.doc(file_id).completion(Position { line: 0, character });
-            let Some(CompletionResponse::List(list)) = completion else { panic!("no completion") };
+            let Some(CompletionResponse::CompletionList(list)) = completion else {
+                panic!("no completion")
+            };
             list.items.into_iter().map(|x| x.label).collect::<Vec<_>>()
         };
         let has = |labels: &[String], name: &str| labels.iter().any(|x| x == name);
@@ -345,7 +350,9 @@ mod test {
         let typed = &text[..text.find("При;").unwrap() + "При".len()];
         let character = typed.encode_utf16().count() as u32;
         let completion = db.doc(file_id).completion(Position { line: 0, character });
-        let Some(CompletionResponse::List(list)) = completion else { panic!("no completion") };
+        let Some(CompletionResponse::CompletionList(list)) = completion else {
+            panic!("no completion")
+        };
         let labels = list.items.iter().map(|x| x.label.as_str()).collect::<Vec<_>>();
         assert!(labels.contains(&"Привет"), "{labels:?}");
         assert!(!labels.contains(&"Other"), "{labels:?}");
@@ -360,8 +367,8 @@ mod test {
         let (file_id, pos) = open_files(&mut db, files);
 
         match db.doc(file_id).completion(pos)? {
-            CompletionResponse::List(list) => Some(list),
-            CompletionResponse::Array(_) => panic!("not a list"),
+            CompletionResponse::CompletionList(list) => Some(list),
+            CompletionResponse::CompletionItemList(_) => panic!("not a list"),
         }
     }
 
@@ -610,13 +617,13 @@ mod test {
         let list = completion(&[text, scripts[0], scripts[1]], |db| add_forms(db, &forms)).unwrap();
 
         for (label, kind) in [
-            ("MyRef", CompletionItemKind::VARIABLE),
-            ("MyInt", CompletionItemKind::VARIABLE),
-            ("MyUnknown", CompletionItemKind::VARIABLE),
-            ("MyFn", CompletionItemKind::FUNCTION),
-            ("MyCallable", CompletionItemKind::FUNCTION),
-            ("MyScript", CompletionItemKind::CONSTANT),
-            ("MyForm", CompletionItemKind::CONSTANT),
+            ("MyRef", CompletionItemKind::Variable),
+            ("MyInt", CompletionItemKind::Variable),
+            ("MyUnknown", CompletionItemKind::Variable),
+            ("MyFn", CompletionItemKind::Function),
+            ("MyCallable", CompletionItemKind::Function),
+            ("MyScript", CompletionItemKind::Constant),
+            ("MyForm", CompletionItemKind::Constant),
         ] {
             assert_eq!(item(&list, label).kind, Some(kind), "{label}");
         }

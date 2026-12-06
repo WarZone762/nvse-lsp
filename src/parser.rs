@@ -1,6 +1,6 @@
 use std::{cell::Cell, mem};
 
-use tower_lsp::lsp_types::DiagnosticSeverity;
+use tower_lsp_server::gen_lsp_types::DiagnosticSeverity;
 
 use self::other::script;
 use crate::syntax_node::{NodeKind, TokenKind};
@@ -143,7 +143,7 @@ impl Parser {
     pub fn warn_and_next(&mut self, msg: &str) {
         self.push_event(Event::Diagnostic(
             msg.into(),
-            DiagnosticSeverity::WARNING,
+            DiagnosticSeverity::Warning,
             DiagnosticAt::Token,
         ));
         self.next_any();
@@ -152,7 +152,7 @@ impl Parser {
     pub fn warn(&mut self, msg: &str) {
         self.push_event(Event::Diagnostic(
             msg.into(),
-            DiagnosticSeverity::WARNING,
+            DiagnosticSeverity::Warning,
             DiagnosticAt::Gap,
         ));
     }
@@ -173,7 +173,7 @@ impl Parser {
         }
         self.push_event(Event::Diagnostic(
             format!("parsing error: {msg}"),
-            DiagnosticSeverity::ERROR,
+            DiagnosticSeverity::Error,
             at,
         ));
     }

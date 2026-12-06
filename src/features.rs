@@ -9,7 +9,7 @@ pub mod semantic_tokens;
 mod test {
     use std::thread;
 
-    use tower_lsp::lsp_types::{FormattingOptions, Position, TextDocumentItem, Url};
+    use tower_lsp_server::gen_lsp_types::{FormattingOptions, Position, TextDocumentItem, Uri};
 
     use crate::{
         STACK_SIZE,
@@ -38,7 +38,7 @@ mod test {
 
         for (file, name) in files.iter().zip('a'..) {
             let file_id = db.add_doc(TextDocumentItem {
-                uri: Url::parse(&format!("file:///{name}")).unwrap(),
+                uri: Uri::parse(&format!("file:///{name}")).unwrap(),
                 language_id: "NVSEScript".into(),
                 version: 0,
                 text: file.replace(MARKER, ""),
@@ -60,7 +60,7 @@ mod test {
     fn open(text: &str) {
         let mut db = Database::new();
         let file_id = db.add_doc(TextDocumentItem {
-            uri: Url::parse("file:///a").unwrap(),
+            uri: Uri::parse("file:///a").unwrap(),
             language_id: "NVSEScript".into(),
             version: 0,
             text: text.into(),

@@ -1,6 +1,6 @@
 use std::fmt;
 
-use tower_lsp::lsp_types::*;
+use tower_lsp_server::gen_lsp_types::*;
 
 use crate::{doc::Doc, hir::ty::Symbol, lexer::Lexer, syntax_node::TokenKind};
 
@@ -69,7 +69,7 @@ impl Doc<'_> {
 
 #[cfg(test)]
 mod test {
-    use tower_lsp::lsp_types::Range;
+    use tower_lsp_server::gen_lsp_types::Range;
 
     use super::RenameError;
     use crate::features::test::workspace;

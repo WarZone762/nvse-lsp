@@ -6,7 +6,7 @@ use std::{
 };
 
 use la_arena::Arena;
-use tower_lsp::lsp_types::{Range, TextDocumentItem, Url};
+use tower_lsp_server::gen_lsp_types::{Range, TextDocumentItem, Uri};
 mod script;
 
 use constraint::{Constraint, ExprTy};
@@ -379,7 +379,7 @@ impl Database {
     }
 
     /// The file that a URI names, in whatever way the URI is spelled.
-    pub fn find_file(&self, uri: &Url) -> Option<FileId> {
+    pub fn find_file(&self, uri: &Uri) -> Option<FileId> {
         let key = FileKey::new(uri);
         Some(FileId(self.files.iter().position(|x| x.meta.key == key)?))
     }
@@ -498,7 +498,7 @@ mod test {
 
     fn add_doc(db: &mut Database, name: &str, text: &str) -> FileId {
         db.add_doc(TextDocumentItem {
-            uri: Url::parse(&format!("file://{name}")).unwrap(),
+            uri: Uri::parse(&format!("file://{name}")).unwrap(),
             language_id: "NVSEScript".into(),
             version: 0,
             text: text.into(),
@@ -507,7 +507,7 @@ mod test {
 
     #[test]
     fn a_file_is_found_by_every_spelling_of_its_uri() {
-        let uri = |x: &str| Url::parse(x).unwrap();
+        let uri = |x: &str| Uri::parse(x).unwrap();
         let doc = |x: &str, text: &str| TextDocumentItem {
             uri: uri(x),
             language_id: "NVSEScript".into(),

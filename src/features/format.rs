@@ -1,6 +1,8 @@
 use std::fmt;
 
-use tower_lsp::lsp_types::{DiagnosticSeverity, FormattingOptions, Position, Range, TextEdit};
+use tower_lsp_server::gen_lsp_types::{
+    DiagnosticSeverity, FormattingOptions, Position, Range, TextEdit,
+};
 
 use crate::{
     ast::AstNode,
@@ -31,7 +33,7 @@ impl fmt::Display for FormatError {
 impl Doc<'_> {
     /// The edit that formats the file, which a formatted file has none of.
     pub fn format(&self, opts: &FormattingOptions) -> Result<Option<TextEdit>, FormatError> {
-        if self.meta.diagnostics.iter().any(|x| x.severity == DiagnosticSeverity::ERROR) {
+        if self.meta.diagnostics.iter().any(|x| x.severity == DiagnosticSeverity::Error) {
             return Err(FormatError::SyntaxErrors);
         }
 
@@ -343,7 +345,7 @@ impl Tok<'_> {
 
 #[cfg(test)]
 mod test {
-    use tower_lsp::lsp_types::{FormattingOptions, TextDocumentItem, Url};
+    use tower_lsp_server::gen_lsp_types::{FormattingOptions, TextDocumentItem, Uri};
 
     use super::*;
     use crate::{db::Database, tree_builder::parse_str};
@@ -351,7 +353,7 @@ mod test {
     fn try_format(text: &str) -> Result<String, FormatError> {
         let mut db = Database::new();
         let file_id = db.add_doc(TextDocumentItem {
-            uri: Url::parse("file://test").unwrap(),
+            uri: Uri::parse("file://test").unwrap(),
             language_id: "NVSEScript".into(),
             version: 0,
             text: text.into(),
@@ -603,7 +605,7 @@ mod test {
     fn formatted_files_need_no_edit() {
         let mut db = Database::new();
         let file_id = db.add_doc(TextDocumentItem {
-            uri: Url::parse("file://test").unwrap(),
+            uri: Uri::parse("file://test").unwrap(),
             language_id: "NVSEScript".into(),
             version: 0,
             text: "name a;\n\nfn () {\n\tfoo();\n}\n".into(),
@@ -620,7 +622,7 @@ mod test {
     fn the_edit_covers_the_whole_text() {
         let mut db = Database::new();
         let file_id = db.add_doc(TextDocumentItem {
-            uri: Url::parse("file://test").unwrap(),
+            uri: Uri::parse("file://test").unwrap(),
             language_id: "NVSEScript".into(),
             version: 0,
             text: "name a;\r\nfn () {}   // 🙂!".into(),

@@ -1,9 +1,9 @@
-use tower_lsp::lsp_types::*;
+use tower_lsp_server::gen_lsp_types::*;
 
 use crate::{ast::AstNode, db::Lookup, doc::Doc, hir::ty::Symbol};
 
 impl Doc<'_> {
-    pub fn goto_def(&self, pos: Position) -> Option<GotoDefinitionResponse> {
+    pub fn goto_def(&self, pos: Position) -> Option<DefinitionResponse> {
         let (file_id, name) = match self.symbol_at(pos)?.0 {
             Symbol::Local(file_id, x) => (file_id, x),
             Symbol::Global(..) => return None,
@@ -13,7 +13,8 @@ impl Doc<'_> {
         let doc = self.db.doc(file_id);
         let range = doc.range_of(name.lookup(&doc.script_db).node.syntax());
 
-        Some(GotoDefinitionResponse::Array(vec![Location { uri: doc.meta.uri.clone(), range }]))
+        let locations = vec![Location { uri: doc.meta.uri.clone(), range }];
+        Some(DefinitionResponse::Definition(Definition::LocationList(locations)))
     }
 
     /// Where the workspace names what is at a position. A name that no file
@@ -33,7 +34,7 @@ impl Doc<'_> {
 
 #[cfg(test)]
 mod test {
-    use tower_lsp::lsp_types::{GotoDefinitionResponse, Location};
+    use tower_lsp_server::gen_lsp_types::{Definition, DefinitionResponse, Location};
 
     use crate::features::test::workspace;
 
@@ -48,7 +49,9 @@ mod test {
     fn goto_def(files: &[&str]) -> Option<String> {
         let (db, file_id, pos) = workspace(files);
         match db.doc(file_id).goto_def(pos)? {
-            GotoDefinitionResponse::Array(x) => Some(x.iter().map(show).collect()),
+            DefinitionResponse::Definition(Definition::LocationList(x)) => {
+                Some(x.iter().map(show).collect())
+            }
             x => panic!("{x:?}"),
         }
     }

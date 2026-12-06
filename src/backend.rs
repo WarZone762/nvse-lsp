@@ -6,20 +6,16 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time,
+    time::{self, Duration},
 };
 
 use itertools::Itertools;
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
-use tower_lsp::{
-    Client, LanguageServer,
+use tower_lsp_server::{
+    Bounded, Client, LanguageServer, NotCancellable, OngoingProgress,
+    gen_lsp_types::*,
     jsonrpc::{self, Result},
-    lsp_types::{
-        notification::{Notification, Progress},
-        request::WorkDoneProgressCreate,
-        *,
-    },
 };
 
 use crate::{
@@ -32,14 +28,18 @@ use crate::{
 #[derive(Debug)]
 pub struct Backend {
     client: Client,
-    root_path: Arc<RwLock<Option<PathBuf>>>,
+    /// The folders that the client has open, which are the workspace.
+    folders: Arc<RwLock<Vec<PathBuf>>>,
     /// Whether the client shows the progress of what the server does.
     work_done_progress: AtomicBool,
+    /// Whether the server shut down when the client asked it to, which
+    /// whoever runs the server wants to know when it ends.
+    shut_down: Arc<AtomicBool>,
     db: Arc<RwLock<Database>>,
 }
 
 impl Backend {
-    pub fn new(client: Client) -> Self {
+    pub fn new(client: Client, shut_down: Arc<AtomicBool>) -> Self {
         // What the game and its plugins declare is known to every script,
         // whether or not the client opens a folder.
         let mut db = Database::new();
@@ -47,40 +47,41 @@ impl Backend {
 
         Self {
             client,
-            root_path: Arc::new(None.into()),
+            folders: Arc::new(vec![].into()),
             work_done_progress: AtomicBool::new(false),
+            shut_down,
             db: Arc::new(db.into()),
         }
     }
 
-    pub async fn load_folder(&self, path: impl AsRef<Path>) {
+    pub async fn load_folders(&self, paths: &[PathBuf]) {
         let mut db = self.db.write().await;
-        let files = walkdir::WalkDir::new(path)
-            .into_iter()
+        // A folder can be inside another one, and its files are in both.
+        let files = paths
+            .iter()
+            .flat_map(walkdir::WalkDir::new)
             .filter_map(|x| x.ok())
             .filter(|x| x.path().is_file() && has_extension(x.path(), &SCRIPT_EXTENSIONS))
+            .unique_by(|x| x.path().to_owned())
             .collect_vec();
 
         let total = files.len();
         let start = time::Instant::now();
         let progress =
-            self.progress("loadWorkspace", "Loading Workspace", Some(format!("0 / {total}"))).await;
+            self.progress("loadWorkspace", "Loading Workspace", format!("0 / {total}")).await;
 
         for (i, e) in files.iter().enumerate() {
             let path = e.path();
 
             progress
-                .report(
-                    Some(format!("{}: {i} / {total}", path.display())),
-                    Some((i * 100 / total) as u32),
-                )
+                .report(format!("{}: {i} / {total}", path.display()), (i * 100 / total) as u32)
                 .await;
 
             match fs::read_to_string(path) {
                 Ok(text) => {
                     if is_script(path, &text) {
                         db.add_doc(TextDocumentItem {
-                            uri: Url::from_file_path(path).unwrap(),
+                            uri: Uri::from_file_path(path).unwrap(),
                             language_id: "NVSEScript".into(),
                             version: 0,
                             text,
@@ -90,7 +91,7 @@ impl Backend {
                 Err(err) => {
                     self.client
                         .log_message(
-                            MessageType::ERROR,
+                            MessageType::Error,
                             format!("failed to load '{}': {err}", path.display()),
                         )
                         .await;
@@ -99,22 +100,21 @@ impl Backend {
         }
 
         progress
-            .end(Some(format!("Finished loading workspace {} ms", start.elapsed().as_millis())))
+            .end(format!("Finished loading workspace {} ms", start.elapsed().as_millis()))
             .await;
 
         let start = time::Instant::now();
-        let progress = self
-            .progress("analyzeWorkspace", "Analyzing Workspace", Some(format!("0 / {total}")))
-            .await;
+        let progress =
+            self.progress("analyzeWorkspace", "Analyzing Workspace", format!("0 / {total}")).await;
 
         let mut i = 0usize;
         for (total, _doc) in db.analyze_workspace() {
             i += 1;
-            progress.report(Some(format!("{i} / {total}")), Some((i * 100 / total) as _)).await;
+            progress.report(format!("{i} / {total}"), (i * 100 / total) as _).await;
         }
 
         progress
-            .end(Some(format!("Finished analyzing workspace {} ms", start.elapsed().as_millis())))
+            .end(format!("Finished analyzing workspace {} ms", start.elapsed().as_millis()))
             .await;
 
         for (i, _) in db.files.iter().enumerate() {
@@ -122,14 +122,27 @@ impl Backend {
         }
     }
 
-    async fn progress(
-        &self,
-        token: &str,
-        title: &str,
-        message: Option<String>,
-    ) -> ProgressReporter<'_> {
-        let shown = self.work_done_progress.load(Ordering::Relaxed);
-        ProgressReporter::start(&self.client, shown, token, title.into(), message, Some(0)).await
+    /// Starts a progress. A client shows it when it says that it shows any,
+    /// and then makes room for this one when it is asked to.
+    async fn progress(&self, token: &str, title: &str, message: String) -> ProgressReporter {
+        if !self.work_done_progress.load(Ordering::Relaxed) {
+            return ProgressReporter(None);
+        }
+
+        let token = ProgressToken::String(token.into());
+        let created = self.client.create_work_done_progress(token.clone());
+        match tokio::time::timeout(PROGRESS_CREATE_TIMEOUT, created).await {
+            Ok(Ok(())) => (),
+            Ok(Err(_)) => return ProgressReporter(None),
+            // It isn't asked again, to wait for it only once.
+            Err(_) => {
+                self.work_done_progress.store(false, Ordering::Relaxed);
+                return ProgressReporter(None);
+            }
+        }
+
+        let progress = self.client.progress(token, title).with_percentage(0).with_message(message);
+        ProgressReporter(Some(progress.begin().await))
     }
 
     pub async fn add_doc(&self, doc: TextDocumentItem) {
@@ -155,13 +168,20 @@ impl Backend {
 
     pub async fn update_doc(
         &self,
-        uri: Url,
+        uri: Uri,
         changes: Vec<TextDocumentContentChangeEvent>,
     ) -> Result<()> {
         let mut db = self.db.write().await;
 
         let file_id = Self::find_file(&db, &uri)?;
         for change in changes {
+            // The server asks for whole documents, so a part of one comes
+            // from a client that doesn't listen.
+            let TextDocumentContentChangeEvent::TextDocumentContentChangeWholeDocument(change) =
+                change
+            else {
+                return Err(request_failed("the server takes whole documents, not parts of them"));
+            };
             db.update_doc_text(file_id, change.text)
         }
         let analyzed = db.analyze_workspace().map(|x| x.1).collect::<Vec<_>>();
@@ -180,15 +200,14 @@ impl Backend {
             .await;
     }
 
-    pub fn find_file(db: &Database, uri: &Url) -> Result<FileId> {
+    pub fn find_file(db: &Database, uri: &Uri) -> Result<FileId> {
         db.find_file(uri).ok_or_else(|| request_failed(format!("failed to get document {uri}")))
     }
 }
 
-#[tower_lsp::async_trait]
 impl LanguageServer for Backend {
     async fn initialize(&self, params: InitializeParams) -> Result<InitializeResult> {
-        *self.root_path.write().await = params.root_uri.and_then(|x| x.to_file_path().ok());
+        *self.folders.write().await = workspace_folders(&params);
 
         let window = params.capabilities.window;
         let work_done_progress = window.and_then(|x| x.work_done_progress).unwrap_or(false);
@@ -196,21 +215,19 @@ impl LanguageServer for Backend {
 
         Ok(InitializeResult {
             capabilities: ServerCapabilities {
-                text_document_sync: Some(TextDocumentSyncCapability::Kind(
-                    TextDocumentSyncKind::FULL,
-                )),
+                text_document_sync: Some(TextDocumentSync::Kind(TextDocumentSyncKind::Full)),
                 completion_provider: Some(CompletionOptions {
                     trigger_characters: Some(vec![".".into()]),
-                    completion_item: Some(CompletionOptionsCompletionItem {
+                    completion_item: Some(ServerCompletionItemOptions {
                         label_details_support: Some(true),
                     }),
                     ..Default::default()
                 }),
-                definition_provider: Some(OneOf::Left(true)),
-                document_formatting_provider: Some(OneOf::Left(true)),
-                hover_provider: Some(HoverProviderCapability::Simple(true)),
-                references_provider: Some(OneOf::Left(true)),
-                rename_provider: Some(OneOf::Right(RenameOptions {
+                definition_provider: Some(DefinitionProvider::Bool(true)),
+                document_formatting_provider: Some(DocumentFormattingProvider::Bool(true)),
+                hover_provider: Some(HoverProvider::Bool(true)),
+                references_provider: Some(ReferencesProvider::Bool(true)),
+                rename_provider: Some(RenameProvider::RenameOptions(RenameOptions {
                     prepare_provider: Some(true),
                     work_done_progress_options: Default::default(),
                 })),
@@ -225,11 +242,12 @@ impl LanguageServer for Backend {
     }
 
     async fn initialized(&self, _: InitializedParams) {
-        if let Some(root_path) = self.root_path.read().await.as_ref() {
-            self.load_folder(root_path).await;
+        let folders = self.folders.read().await.clone();
+        if !folders.is_empty() {
+            self.load_folders(&folders).await;
         }
 
-        self.client.log_message(MessageType::INFO, "NVSE LSP initialized").await;
+        self.client.log_message(MessageType::Info, "NVSE LSP initialized").await;
     }
 
     async fn did_open(&self, params: DidOpenTextDocumentParams) {
@@ -237,14 +255,15 @@ impl LanguageServer for Backend {
     }
 
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
-        if let Err(err) = self.update_doc(params.text_document.uri, params.content_changes).await {
-            self.client.show_message(MessageType::ERROR, err.message).await;
+        let uri = params.text_document.text_document_identifier.uri;
+        if let Err(err) = self.update_doc(uri, params.content_changes).await {
+            self.client.show_message(MessageType::Error, err.message).await;
         }
     }
 
     async fn completion(&self, params: CompletionParams) -> Result<Option<CompletionResponse>> {
         let db = self.db.read().await;
-        let pos_params = params.text_document_position;
+        let pos_params = params.text_document_position_params;
         let doc = db.doc(Self::find_file(&db, &pos_params.text_document.uri)?);
 
         Ok(doc.completion(pos_params.position))
@@ -262,8 +281,8 @@ impl LanguageServer for Backend {
             Ok(edit) => Ok(Some(edit.into_iter().collect())),
             Err(err) => {
                 let level = match err {
-                    format::FormatError::SyntaxErrors => MessageType::INFO,
-                    format::FormatError::TokensChanged => MessageType::ERROR,
+                    format::FormatError::SyntaxErrors => MessageType::Info,
+                    format::FormatError::TokensChanged => MessageType::Error,
                 };
                 let uri = params.text_document.uri;
                 self.client.log_message(level, format!("not formatting {uri}: {err}")).await;
@@ -283,8 +302,8 @@ impl LanguageServer for Backend {
 
     async fn goto_definition(
         &self,
-        params: GotoDefinitionParams,
-    ) -> Result<Option<GotoDefinitionResponse>> {
+        params: DefinitionParams,
+    ) -> Result<Option<DefinitionResponse>> {
         let db = self.db.read().await;
         let pos_params = params.text_document_position_params;
         let doc = db.doc(Self::find_file(&db, &pos_params.text_document.uri)?);
@@ -294,55 +313,80 @@ impl LanguageServer for Backend {
 
     async fn references(&self, params: ReferenceParams) -> Result<Option<Vec<Location>>> {
         let db = self.db.read().await;
-        let doc = db.doc(Self::find_file(&db, &params.text_document_position.text_document.uri)?);
+        let pos_params = params.text_document_position_params;
+        let doc = db.doc(Self::find_file(&db, &pos_params.text_document.uri)?);
 
-        Ok(doc.refs(params.text_document_position.position, params.context.include_declaration))
+        Ok(doc.refs(pos_params.position, params.context.include_declaration))
     }
 
     async fn prepare_rename(
         &self,
         params: TextDocumentPositionParams,
-    ) -> Result<Option<PrepareRenameResponse>> {
+    ) -> Result<Option<PrepareRenameResult>> {
         let db = self.db.read().await;
         let doc = db.doc(Self::find_file(&db, &params.text_document.uri)?);
 
         let range = doc.prepare_rename(params.position);
-        Ok(range.map_err(|x| request_failed(x.to_string()))?.map(PrepareRenameResponse::Range))
+        Ok(range.map_err(|x| request_failed(x.to_string()))?.map(PrepareRenameResult::Range))
     }
 
     async fn rename(&self, params: RenameParams) -> Result<Option<WorkspaceEdit>> {
         let db = self.db.read().await;
-        let doc = db.doc(Self::find_file(&db, &params.text_document_position.text_document.uri)?);
+        let pos_params = params.text_document_position_params;
+        let doc = db.doc(Self::find_file(&db, &pos_params.text_document.uri)?);
 
-        let edit = doc.rename(params.text_document_position.position, params.new_name);
+        let edit = doc.rename(pos_params.position, params.new_name);
         edit.map_err(|x| request_failed(x.to_string()))
     }
 
     async fn semantic_tokens_full(
         &self,
         params: SemanticTokensParams,
-    ) -> Result<Option<SemanticTokensResult>> {
+    ) -> Result<Option<SemanticTokens>> {
         let db = self.db.read().await;
         let doc = db.doc(Self::find_file(&db, &params.text_document.uri)?);
 
-        Ok(Some(SemanticTokensResult::Tokens(SemanticTokens {
-            data: doc.semantic_tokens(),
-            ..Default::default()
-        })))
+        Ok(Some(SemanticTokens { data: doc.semantic_tokens(), ..Default::default() }))
     }
 
     async fn shutdown(&self) -> Result<()> {
+        self.shut_down.store(true, Ordering::Relaxed);
         Ok(())
     }
 }
 
 fn request_failed(msg: impl Into<Cow<'static, str>>) -> jsonrpc::Error {
     jsonrpc::Error {
-        code: jsonrpc::ErrorCode::ServerError(lsp_types::error_codes::REQUEST_FAILED),
+        code: jsonrpc::ErrorCode::ServerError(i32::from(LspErrorCodes::RequestFailed).into()),
         message: msg.into(),
         data: None,
     }
 }
+
+/// The folders that a client has open when it starts the server. A client
+/// that knows nothing of folders has at most the one root that the protocol
+/// had before them.
+fn workspace_folders(params: &InitializeParams) -> Vec<PathBuf> {
+    let folders = match &params.workspace_folders_initialize_params.workspace_folders {
+        Some(WorkspaceFolders::WorkspaceFolderList(folders)) => folders.as_slice(),
+        Some(WorkspaceFolders::Null) | None => &[],
+    };
+    let mut uris = folders.iter().map(|x| &x.uri).collect_vec();
+    if uris.is_empty() {
+        #[expect(deprecated)]
+        uris.extend(&params.root_uri);
+    }
+
+    // Only a file has a path to look for scripts in.
+    let files = uris.into_iter().filter(|x| x.scheme() == "file");
+    files.filter_map(|x| x.to_file_path().ok()).collect()
+}
+
+/// How long a client has to make room for a progress. One that takes longer
+/// is gone or doesn't answer at all, and nothing else ends the wait for it:
+/// the server finishes what it is doing before it exits, also when the
+/// client tells it to or closes its input.
+const PROGRESS_CREATE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// The extensions of the files that scripts are kept in.
 const SCRIPT_EXTENSIONS: [&str; 3] = ["gek", "geck", "txt"];
@@ -374,58 +418,21 @@ fn is_script(path: &Path, text: &str) -> bool {
         && after_word.trim_start().starts_with(';')
 }
 
-/// The progress of something the server does, as the client shows it.
+/// The progress of something the server does, if the client shows it.
 #[derive(Debug)]
-struct ProgressReporter<'a> {
-    /// What the client knows the progress by, if it shows it.
-    token: Option<NumberOrString>,
-    client: &'a Client,
-}
+struct ProgressReporter(Option<OngoingProgress<Bounded, NotCancellable>>);
 
-impl<'a> ProgressReporter<'a> {
-    /// Starts a progress. A client shows it when it says that it shows any
-    /// (`shown`), and then makes room for this one when it is asked to.
-    pub async fn start(
-        client: &'a Client,
-        shown: bool,
-        token: &str,
-        title: String,
-        message: Option<String>,
-        percentage: Option<u32>,
-    ) -> Self {
-        let token = NumberOrString::String(token.into());
-        let params = WorkDoneProgressCreateParams { token: token.clone() };
-        let created = shown && client.send_request::<WorkDoneProgressCreate>(params).await.is_ok();
-
-        let this = Self { token: created.then_some(token), client };
-        this.send(WorkDoneProgress::Begin(WorkDoneProgressBegin {
-            title,
-            cancellable: Some(false),
-            message,
-            percentage,
-        }))
-        .await;
-
-        this
+impl ProgressReporter {
+    pub async fn report(&self, message: String, percentage: u32) {
+        if let Some(progress) = &self.0 {
+            progress.report_with_message(message, percentage).await;
+        }
     }
 
-    pub async fn report(&self, message: Option<String>, percentage: Option<u32>) {
-        self.send(WorkDoneProgress::Report(WorkDoneProgressReport {
-            cancellable: Some(false),
-            message,
-            percentage,
-        }))
-        .await;
-    }
-
-    pub async fn end(self, message: Option<String>) {
-        self.send(WorkDoneProgress::End(WorkDoneProgressEnd { message })).await;
-    }
-
-    async fn send(&self, value: WorkDoneProgress) {
-        let Some(token) = self.token.clone() else { return };
-        let value = ProgressParamsValue::WorkDone(value);
-        self.client.send_notification::<Progress>(ProgressParams { token, value }).await;
+    pub async fn end(self, message: String) {
+        if let Some(progress) = self.0 {
+            progress.finish_with_message(message).await;
+        }
     }
 }
 
@@ -434,12 +441,13 @@ struct AstNotification;
 impl Notification for AstNotification {
     type Params = AstNotificationParams;
 
-    const METHOD: &'static str = "nvse-lsp/ast";
+    const MESSAGE_DIRECTION: MessageDirection = MessageDirection::ServerToClient;
+    const METHOD: LspNotificationMethod<'static> = LspNotificationMethod::Custom("nvse-lsp/ast");
 }
 
 #[derive(Serialize, Deserialize)]
 struct AstNotificationParams {
-    uri: Url,
+    uri: Uri,
     ast: String,
 }
 
@@ -451,9 +459,50 @@ impl AstNotificationParams {
 
 #[cfg(test)]
 mod test {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
-    use super::is_script;
+    use tower_lsp_server::gen_lsp_types::{
+        InitializeParams, Uri, WorkspaceFolder, WorkspaceFolders, WorkspaceFoldersInitializeParams,
+    };
+
+    use super::{is_script, workspace_folders};
+
+    #[test]
+    #[expect(deprecated)]
+    fn the_workspace_is_the_folders_of_the_client() {
+        let uri = |x: &str| Uri::parse(x).unwrap();
+        let folder = |x: &str| WorkspaceFolder { uri: uri(x), name: "folder".into() };
+        let params = |root: Option<&str>, folders: Option<WorkspaceFolders>| InitializeParams {
+            root_uri: root.map(uri),
+            workspace_folders_initialize_params: WorkspaceFoldersInitializeParams {
+                workspace_folders: folders,
+            },
+            ..Default::default()
+        };
+        let list = |x: &[&str]| {
+            Some(WorkspaceFolders::WorkspaceFolderList(x.iter().map(|x| folder(x)).collect()))
+        };
+        let paths = |x: &[&str]| x.iter().map(PathBuf::from).collect::<Vec<_>>();
+        // A path that is one on Windows and elsewhere.
+        let (a, b, c) = ("file:///C:/ws/a", "file:///C:/ws/b%20(x86)", "file:///C:/ws/c");
+        let path = |x: &str| uri(x).to_file_path().unwrap();
+
+        // Every folder, whatever the root is.
+        let folders = workspace_folders(&params(Some(c), list(&[a, b])));
+        assert_eq!(folders, [path(a), path(b)]);
+        assert_eq!(workspace_folders(&params(None, list(&[a]))), [path(a)]);
+
+        // A client without folders has a root, or nothing.
+        for folders in [None, Some(WorkspaceFolders::Null), list(&[])] {
+            assert_eq!(workspace_folders(&params(Some(c), folders.clone())), [path(c)]);
+            assert_eq!(workspace_folders(&params(None, folders)), paths(&[]));
+        }
+
+        // What isn't a file has no scripts to look for.
+        let folders = workspace_folders(&params(None, list(&["untitled:ws", a])));
+        assert_eq!(folders, [path(a)]);
+        assert_eq!(workspace_folders(&params(Some("vscode-vfs://github/a/b"), None)), paths(&[]));
+    }
 
     #[test]
     fn a_script_starts_with_name() {

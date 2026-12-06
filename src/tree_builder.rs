@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use itertools::Itertools;
-use tower_lsp::lsp_types::DiagnosticSeverity;
+use tower_lsp_server::gen_lsp_types::DiagnosticSeverity;
 
 use crate::{
     ast::{self, AstNode},

@@ -1,4 +1,4 @@
-use tower_lsp::lsp_types::*;
+use tower_lsp_server::gen_lsp_types::*;
 
 use crate::{
     Doc,
@@ -8,10 +8,11 @@ use crate::{
     syntax_node::{NodeKind, TokenKind},
 };
 
-pub fn capabilities() -> SemanticTokensServerCapabilities {
-    SemanticTokensServerCapabilities::SemanticTokensOptions(SemanticTokensOptions {
-        legend: SemanticTokensLegend { token_types: LEGEND.into(), token_modifiers: vec![] },
-        full: Some(SemanticTokensFullOptions::Bool(true)),
+pub fn capabilities() -> SemanticTokensProvider {
+    let token_types = LEGEND.iter().map(|x| x.as_str().into()).collect();
+    SemanticTokensProvider::SemanticTokensOptions(SemanticTokensOptions {
+        legend: SemanticTokensLegend { token_types, token_modifiers: vec![] },
+        full: Some(Full::Bool(true)),
         ..Default::default()
     })
 }
@@ -28,14 +29,14 @@ impl Doc<'_> {
                 })
                 .is_some_and(|x| x)
             {
-                SemanticTokenType::FUNCTION
+                SemanticTokenTypes::Function
             } else if let Some(field) =
                 t.parent().and_then(ast::NameRef::cast).and_then(|x| x.field_of())
             {
                 if field.is_callee() {
-                    SemanticTokenType::METHOD
+                    SemanticTokenTypes::Method
                 } else {
-                    SemanticTokenType::PROPERTY
+                    SemanticTokenTypes::Property
                 }
             } else if t
                 .parent()
@@ -51,7 +52,7 @@ impl Doc<'_> {
                 })
                 .is_some_and(|x| x)
             {
-                SemanticTokenType::PARAMETER
+                SemanticTokenTypes::Parameter
             } else if t.kind == TokenKind::RBRACK
                 && t.parent().is_some_and(|x| x.kind == NodeKind::STR_SHARD_EXPR)
             {
@@ -98,18 +99,18 @@ impl Doc<'_> {
     }
 }
 
-static LEGEND: &[SemanticTokenType] = &[
-    SemanticTokenType::COMMENT,
-    SemanticTokenType::FUNCTION,
-    SemanticTokenType::KEYWORD,
-    SemanticTokenType::METHOD,
-    SemanticTokenType::NUMBER,
-    SemanticTokenType::OPERATOR,
-    SemanticTokenType::PARAMETER,
-    SemanticTokenType::PROPERTY,
-    SemanticTokenType::STRING,
-    SemanticTokenType::TYPE,
-    SemanticTokenType::VARIABLE,
+static LEGEND: &[SemanticTokenTypes] = &[
+    SemanticTokenTypes::Comment,
+    SemanticTokenTypes::Function,
+    SemanticTokenTypes::Keyword,
+    SemanticTokenTypes::Method,
+    SemanticTokenTypes::Number,
+    SemanticTokenTypes::Operator,
+    SemanticTokenTypes::Parameter,
+    SemanticTokenTypes::Property,
+    SemanticTokenTypes::String,
+    SemanticTokenTypes::Type,
+    SemanticTokenTypes::Variable,
     SemanticTokenTypeCustom::BOOLEAN,
     SemanticTokenTypeCustom::ESCAPE_SEQUENCE,
     SemanticTokenTypeCustom::PUNCTUATION,
@@ -118,12 +119,12 @@ static LEGEND: &[SemanticTokenType] = &[
 pub struct SemanticTokenTypeCustom;
 
 impl SemanticTokenTypeCustom {
-    pub const BOOLEAN: SemanticTokenType = SemanticTokenType::new("boolean");
-    pub const ESCAPE_SEQUENCE: SemanticTokenType = SemanticTokenType::new("escapeSequence");
-    pub const PUNCTUATION: SemanticTokenType = SemanticTokenType::new("punctuation");
+    pub const BOOLEAN: SemanticTokenTypes = SemanticTokenTypes::new("boolean");
+    pub const ESCAPE_SEQUENCE: SemanticTokenTypes = SemanticTokenTypes::new("escapeSequence");
+    pub const PUNCTUATION: SemanticTokenTypes = SemanticTokenTypes::new("punctuation");
 }
 
-pub fn semantic_token_type_index(value: &SemanticTokenType) -> u32 {
+pub fn semantic_token_type_index(value: &SemanticTokenTypes) -> u32 {
     LEGEND.iter().position(|x| x == value).expect("semantic token type not in legend") as _
 }
 
@@ -141,8 +142,8 @@ impl SemanticTokenBuilder {
     /// Adds a token, which is after the last one. An empty one is left out.
     pub fn push(
         &mut self,
-        token_type: &SemanticTokenType,
-        _token_modifiers_bitset: Option<SemanticTokenModifier>,
+        token_type: &SemanticTokenTypes,
+        _token_modifiers_bitset: Option<SemanticTokenModifiers>,
         line: u32,
         pos: u32,
         len: u32,
@@ -174,7 +175,7 @@ impl SemanticTokenBuilder {
 
 #[cfg(test)]
 mod test {
-    use tower_lsp::lsp_types::{TextDocumentItem, Url};
+    use tower_lsp_server::gen_lsp_types::{TextDocumentItem, Uri};
 
     use super::LEGEND;
     use crate::db::Database;
@@ -183,7 +184,7 @@ mod test {
     fn tokens(text: &str, line: u32) -> Vec<(u32, u32, &'static str)> {
         let mut db = Database::new();
         let file_id = db.add_doc(TextDocumentItem {
-            uri: Url::parse("file:///a").unwrap(),
+            uri: Uri::parse("file:///a").unwrap(),
             language_id: "NVSEScript".into(),
             version: 0,
             text: text.into(),

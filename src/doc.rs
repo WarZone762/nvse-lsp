@@ -1,6 +1,6 @@
 use std::{ops::Deref, sync::Arc};
 
-use tower_lsp::lsp_types::*;
+use tower_lsp_server::gen_lsp_types::*;
 
 use crate::{
     ast::{self, AstNode},
@@ -34,14 +34,14 @@ impl Doc<'_> {
         let syntax = self.meta.diagnostics.iter().map(move |d| Diagnostic {
             range: range(d.offset, d.len),
             severity: Some(d.severity),
-            message: d.msg.clone(),
+            message: d.msg.clone().into(),
             ..Default::default()
         });
         let redeclarations = self.script_db.redeclarations.iter().map(move |name| {
             let node = name.lookup(&self.script_db).node.syntax();
             Diagnostic {
                 range: range(node.offset, node.end() - node.offset),
-                severity: Some(DiagnosticSeverity::ERROR),
+                severity: Some(DiagnosticSeverity::Error),
                 message: "Variable with this name already exists in this scope".into(),
                 source: Some("nvse-lsp".into()),
                 ..Default::default()
@@ -50,11 +50,11 @@ impl Doc<'_> {
         let types = self.type_diagnostics.iter().map(move |d| Diagnostic {
             range: range(d.offset, d.len),
             severity: Some(match d.source {
-                DeclSource::User | DeclSource::Override => DiagnosticSeverity::ERROR,
+                DeclSource::User | DeclSource::Override => DiagnosticSeverity::Error,
                 // The bundled declarations have known mistakes.
-                DeclSource::Bundled => DiagnosticSeverity::WARNING,
+                DeclSource::Bundled => DiagnosticSeverity::Warning,
             }),
-            message: d.msg.clone(),
+            message: d.msg.clone().into(),
             source: Some(
                 match d.source {
                     DeclSource::User => "nvse-lsp",
@@ -273,17 +273,17 @@ impl LineIndex {
 pub struct DocMeta {
     /// The URI as whoever has the file spells it: the client once it opens
     /// the file, and the server until then.
-    pub uri: Url,
+    pub uri: Uri,
     /// What the file is found by, whatever its URI is spelled like.
     pub key: FileKey,
-    pub language_id: String,
+    pub language_id: LanguageKind,
     pub version: i32,
     pub diagnostics: Vec<tree_builder::Diagnostic>,
     pub modified: bool,
 }
 
 impl DocMeta {
-    pub fn new(uri: Url, language_id: String) -> Self {
+    pub fn new(uri: Uri, language_id: LanguageKind) -> Self {
         let key = FileKey::new(&uri);
         Self { uri, key, language_id, version: 0, diagnostics: vec![], modified: true }
     }
@@ -293,10 +293,10 @@ impl DocMeta {
 /// escapes more of a path than the server does, as in `ws%20%28x86%29` for
 /// `ws%20(x86)`, and writes the drive `C:` as `c%3A`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileKey(Url);
+pub struct FileKey(Uri);
 
 impl FileKey {
-    pub fn new(uri: &Url) -> Self {
+    pub fn new(uri: &Uri) -> Self {
         // A path has one spelling as a URI, which is the server's. Nothing
         // else than a file has a path.
         let path = if uri.scheme() == "file" { uri.to_file_path().ok() } else { None };
@@ -306,7 +306,7 @@ impl FileKey {
             Err(path) => std::path::PathBuf::from(path),
         });
 
-        Self(path.and_then(|x| Url::from_file_path(x).ok()).unwrap_or_else(|| uri.clone()))
+        Self(path.and_then(|x| Uri::from_file_path(x).ok()).unwrap_or_else(|| uri.clone()))
     }
 }
 
@@ -322,7 +322,9 @@ fn fold_drive(mut path: String) -> String {
 
 #[cfg(test)]
 mod test {
-    use tower_lsp::lsp_types::{DiagnosticSeverity, Position, Range, TextDocumentItem, Url};
+    use tower_lsp_server::gen_lsp_types::{
+        DiagnosticSeverity, Position, Range, TextDocumentItem, Uri,
+    };
 
     use super::{LineIndex, fold_drive};
     use crate::db::Database;
@@ -331,7 +333,7 @@ mod test {
     fn redeclarations_are_errors_at_the_new_name() {
         let mut db = Database::new();
         let file_id = db.add_doc(TextDocumentItem {
-            uri: Url::parse("file://a").unwrap(),
+            uri: Uri::parse("file://a").unwrap(),
             language_id: "NVSEScript".into(),
             version: 0,
             text: "name a;\nfn () { int x; string x; }".into(),
@@ -341,8 +343,9 @@ mod test {
         let diagnostics = db.doc(file_id).diagnostics().collect::<Vec<_>>();
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
         let diagnostic = &diagnostics[0];
-        assert_eq!(diagnostic.message, "Variable with this name already exists in this scope");
-        assert_eq!(diagnostic.severity, Some(DiagnosticSeverity::ERROR));
+        let message = "Variable with this name already exists in this scope";
+        assert_eq!(diagnostic.message, message.into());
+        assert_eq!(diagnostic.severity, Some(DiagnosticSeverity::Error));
         assert_eq!(diagnostic.range, Range::new(Position::new(1, 22), Position::new(1, 23)));
 
         // The file still parses, which is what it takes to format it.

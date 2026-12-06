@@ -3,7 +3,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use tower_lsp::lsp_types::SemanticTokenType;
+use tower_lsp_server::gen_lsp_types::SemanticTokenTypes;
 
 use crate::semantic_tokens::SemanticTokenTypeCustom;
 
@@ -534,23 +534,23 @@ impl TokenKind {
             || matches!(self, TokenKind::IN_KW | TokenKind::NOT_KW)
     }
 
-    pub fn to_semantic(self) -> Option<SemanticTokenType> {
+    pub fn to_semantic(self) -> Option<SemanticTokenTypes> {
         Some(if self.is_keyword() {
-            SemanticTokenType::KEYWORD
+            SemanticTokenTypes::Keyword
         } else if self.is_type() {
-            SemanticTokenType::TYPE
+            SemanticTokenTypes::Type
         } else if self.is_op() {
-            SemanticTokenType::OPERATOR
+            SemanticTokenTypes::Operator
         } else if self.is_paired() {
             SemanticTokenTypeCustom::PUNCTUATION
         } else {
             match self {
                 Self::DOLLAR_LBRACK => SemanticTokenTypeCustom::ESCAPE_SEQUENCE,
-                Self::STR_SHARD | Self::QUOTE_DOUBLE => SemanticTokenType::STRING,
-                Self::NUMBER => SemanticTokenType::NUMBER,
+                Self::STR_SHARD | Self::QUOTE_DOUBLE => SemanticTokenTypes::String,
+                Self::NUMBER => SemanticTokenTypes::Number,
                 Self::BOOL => SemanticTokenTypeCustom::BOOLEAN,
-                Self::IDENT => SemanticTokenType::VARIABLE,
-                Self::COMMENT => SemanticTokenType::COMMENT,
+                Self::IDENT => SemanticTokenTypes::Variable,
+                Self::COMMENT => SemanticTokenTypes::Comment,
                 Self::RARROW | Self::SEMICOLON => SemanticTokenTypeCustom::PUNCTUATION,
                 _ => return None,
             }

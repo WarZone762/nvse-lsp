@@ -1766,7 +1766,7 @@ impl InferResult {
 mod test {
     use std::{fs, path::Path};
 
-    use tower_lsp::lsp_types::{TextDocumentItem, Url};
+    use tower_lsp_server::gen_lsp_types::{Message, TextDocumentItem, Uri};
 
     use super::*;
     use crate::hir::{
@@ -1776,7 +1776,7 @@ mod test {
 
     fn add_doc(db: &mut Database, name: &str, text: &str) -> FileId {
         db.add_doc(TextDocumentItem {
-            uri: Url::parse(&format!("file://{name}")).unwrap(),
+            uri: Uri::parse(&format!("file://{name}")).unwrap(),
             language_id: "NVSEScript".into(),
             version: 0,
             text: text.into(),
@@ -2736,7 +2736,10 @@ mod test {
             .flat_map(|(file_id, name)| {
                 let doc = db.doc(*file_id);
                 doc.diagnostics()
-                    .map(|x| (name.clone(), x.range.start.line + 1, x.message))
+                    .map(|x| {
+                        let Message::String(msg) = x.message else { panic!("{:?}", x.message) };
+                        (name.clone(), x.range.start.line + 1, msg)
+                    })
                     .collect::<Vec<_>>()
             })
             .map(|(name, line, msg)| format!("{name}:{line}: {msg}"))

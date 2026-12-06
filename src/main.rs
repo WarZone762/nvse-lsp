@@ -12,12 +12,22 @@ mod parser;
 mod syntax_node;
 mod tree_builder;
 
-use std::{fs, panic, path::PathBuf, thread};
+use std::{
+    fs, panic,
+    path::PathBuf,
+    process::ExitCode,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+};
 
 use clap::{Parser, Subcommand};
 use doc::Doc;
 use features::*;
-use tower_lsp::{LspService, Server};
+use tokio::runtime::Runtime;
+use tower_lsp_server::{LspService, Server};
 
 use crate::backend::Backend;
 
@@ -45,7 +55,7 @@ enum Command {
 /// for the deepest tree, and a release build under 1 MiB.
 pub const STACK_SIZE: usize = 8 * 1024 * 1024;
 
-fn main() {
+fn main() -> ExitCode {
     let args = Args::parse();
     if let Some(Command::GenerateAst { file, output }) = args.command {
         let text = fs::read_to_string(&file).expect("failed to read input file");
@@ -57,10 +67,10 @@ fn main() {
 
         fs::write(out_file, out).expect("failed to write to the output file");
 
-        return;
+        return ExitCode::SUCCESS;
     }
 
-    // tower-lsp runs the handlers on the thread that drives the server. The
+    // tower-lsp-server runs the handlers on the thread that drives it. The
     // main thread's stack is whatever the platform gives it, which on Windows
     // is 1 MiB.
     let server = thread::Builder::new()
@@ -68,16 +78,29 @@ fn main() {
         .stack_size(STACK_SIZE)
         .spawn(serve)
         .expect("failed to start the server thread");
-    if let Err(err) = server.join() {
-        panic::resume_unwind(err);
+    match server.join() {
+        Ok(code) => code,
+        Err(err) => panic::resume_unwind(err),
     }
 }
 
-#[tokio::main]
-async fn serve() {
-    let stdin = tokio::io::stdin();
-    let stdout = tokio::io::stdout();
+/// Serves the client until it tells the server to exit, or closes the
+/// server's input. The protocol has the client ask the server to shut down
+/// first, and the exit code says whether the server got to do so: an `exit`
+/// that doesn't wait for the answer cancels the shutdown, which then counts
+/// as never asked for.
+fn serve() -> ExitCode {
+    let runtime = Runtime::new().expect("failed to start the runtime");
+    let shut_down = Arc::new(AtomicBool::new(false));
 
-    let (service, socket) = LspService::new(Backend::new);
-    Server::new(stdin, stdout, socket).serve(service).await;
+    runtime.block_on(async {
+        let (service, socket) = LspService::new(|client| Backend::new(client, shut_down.clone()));
+        Server::new(tokio::io::stdin(), tokio::io::stdout(), socket).serve(service).await;
+    });
+    // tokio reads the input on a thread of its own, which nothing can
+    // interrupt. A runtime that is dropped waits for that thread, and so for
+    // a client that tells the server to exit to also close the input.
+    runtime.shutdown_background();
+
+    if shut_down.load(Ordering::Relaxed) { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
