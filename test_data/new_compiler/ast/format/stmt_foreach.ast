@@ -1,18 +1,18 @@
-SCRIPT@0..1165
+SCRIPT@0..1178
     NAME_KW@0..4 "name"
     WHITESPACE@4..5 " "
     NAME@5..17
         IDENT@5..17 "stmt_foreach"
     SEMICOLON@17..18 ";"
     WHITESPACE@18..20 "\n\n"
-    FN_DECL_ITEM@20..1164
+    FN_DECL_ITEM@20..1177
         FN_KW@20..22 "fn"
         WHITESPACE@22..23 " "
         PARAM_LIST@23..25
             LPAREN@23..24 "("
             RPAREN@24..25 ")"
         WHITESPACE@25..26 " "
-        BLOCK_STMT@26..1164
+        BLOCK_STMT@26..1177
             LBRACK@26..27 "{"
             WHITESPACE@27..32 "\n    "
             COMMENT@32..62 "// Array pattern: two elements"
@@ -227,244 +227,248 @@ SCRIPT@0..1165
             WHITESPACE@480..486 "\n\n    "
             COMMENT@486..527 "// Comment between for keyword and lparen"
             WHITESPACE@527..532 "\n    "
-            FOR_RANGE_STMT@532..563
+            FOR_RANGE_STMT@532..564
                 FOR_KW@532..535 "for"
                 WHITESPACE@535..536 " "
-                COMMENT@536..543 "/* c */"
-                WHITESPACE@543..544 " "
-                LPAREN@544..545 "("
-                ARR_PAT@545..552
-                    LSQ_BRACK@545..546 "["
-                    VAR_DECL@546..551
-                        INT_TY@546..549 "int"
-                        WHITESPACE@549..550 " "
-                        NAME@550..551
-                            IDENT@550..551 "k"
-                    RSQ_BRACK@551..552 "]"
-                WHITESPACE@552..553 " "
-                IN_KW@553..555 "in"
-                WHITESPACE@555..556 " "
-                NAME_REF@556..559
-                    IDENT@556..559 "arr"
-                RPAREN@559..560 ")"
-                WHITESPACE@560..561 " "
-                BLOCK_STMT@561..563
-                    LBRACK@561..562 "{"
-                    RBRACK@562..563 "}"
-            WHITESPACE@563..569 "\n\n    "
-            COMMENT@569..606 "// Comment between lparen and pattern"
-            WHITESPACE@606..611 "\n    "
-            FOR_RANGE_STMT@611..642
-                FOR_KW@611..614 "for"
-                WHITESPACE@614..615 " "
-                LPAREN@615..616 "("
-                WHITESPACE@616..617 " "
-                COMMENT@617..624 "/* c */"
-                ARR_PAT@624..631
-                    LSQ_BRACK@624..625 "["
-                    VAR_DECL@625..630
-                        INT_TY@625..628 "int"
-                        WHITESPACE@628..629 " "
-                        NAME@629..630
-                            IDENT@629..630 "k"
-                    RSQ_BRACK@630..631 "]"
-                WHITESPACE@631..632 " "
-                IN_KW@632..634 "in"
+                COMMENT@536..540 "// c"
+                WHITESPACE@540..545 "\n    "
+                LPAREN@545..546 "("
+                ARR_PAT@546..553
+                    LSQ_BRACK@546..547 "["
+                    VAR_DECL@547..552
+                        INT_TY@547..550 "int"
+                        WHITESPACE@550..551 " "
+                        NAME@551..552
+                            IDENT@551..552 "k"
+                    RSQ_BRACK@552..553 "]"
+                WHITESPACE@553..554 " "
+                IN_KW@554..556 "in"
+                WHITESPACE@556..557 " "
+                NAME_REF@557..560
+                    IDENT@557..560 "arr"
+                RPAREN@560..561 ")"
+                WHITESPACE@561..562 " "
+                BLOCK_STMT@562..564
+                    LBRACK@562..563 "{"
+                    RBRACK@563..564 "}"
+            WHITESPACE@564..570 "\n\n    "
+            COMMENT@570..607 "// Comment between lparen and pattern"
+            WHITESPACE@607..612 "\n    "
+            FOR_RANGE_STMT@612..645
+                FOR_KW@612..615 "for"
+                WHITESPACE@615..616 " "
+                LPAREN@616..617 "("
+                WHITESPACE@617..618 " "
+                COMMENT@618..622 "// c"
+                WHITESPACE@622..627 "\n    "
+                ARR_PAT@627..634
+                    LSQ_BRACK@627..628 "["
+                    VAR_DECL@628..633
+                        INT_TY@628..631 "int"
+                        WHITESPACE@631..632 " "
+                        NAME@632..633
+                            IDENT@632..633 "k"
+                    RSQ_BRACK@633..634 "]"
                 WHITESPACE@634..635 " "
-                NAME_REF@635..638
-                    IDENT@635..638 "arr"
-                RPAREN@638..639 ")"
-                WHITESPACE@639..640 " "
-                BLOCK_STMT@640..642
-                    LBRACK@640..641 "{"
-                    RBRACK@641..642 "}"
-            WHITESPACE@642..648 "\n\n    "
-            COMMENT@648..689 "// Comment between pattern and in keyword"
-            WHITESPACE@689..694 "\n    "
-            FOR_RANGE_STMT@694..725
-                FOR_KW@694..697 "for"
-                WHITESPACE@697..698 " "
-                LPAREN@698..699 "("
-                ARR_PAT@699..706
-                    LSQ_BRACK@699..700 "["
-                    VAR_DECL@700..705
-                        INT_TY@700..703 "int"
-                        WHITESPACE@703..704 " "
-                        NAME@704..705
-                            IDENT@704..705 "k"
-                    RSQ_BRACK@705..706 "]"
-                WHITESPACE@706..707 " "
-                COMMENT@707..714 "/* c */"
-                WHITESPACE@714..715 " "
-                IN_KW@715..717 "in"
-                WHITESPACE@717..718 " "
-                NAME_REF@718..721
-                    IDENT@718..721 "arr"
-                RPAREN@721..722 ")"
-                WHITESPACE@722..723 " "
-                BLOCK_STMT@723..725
-                    LBRACK@723..724 "{"
-                    RBRACK@724..725 "}"
-            WHITESPACE@725..731 "\n\n    "
-            COMMENT@731..773 "// Comment between in keyword and iterable"
-            WHITESPACE@773..778 "\n    "
-            FOR_RANGE_STMT@778..809
-                FOR_KW@778..781 "for"
-                WHITESPACE@781..782 " "
-                LPAREN@782..783 "("
-                ARR_PAT@783..790
-                    LSQ_BRACK@783..784 "["
-                    VAR_DECL@784..789
-                        INT_TY@784..787 "int"
-                        WHITESPACE@787..788 " "
-                        NAME@788..789
-                            IDENT@788..789 "k"
-                    RSQ_BRACK@789..790 "]"
-                WHITESPACE@790..791 " "
-                IN_KW@791..793 "in"
-                WHITESPACE@793..794 " "
-                COMMENT@794..801 "/* c */"
-                WHITESPACE@801..802 " "
-                NAME_REF@802..805
-                    IDENT@802..805 "arr"
-                RPAREN@805..806 ")"
-                WHITESPACE@806..807 " "
-                BLOCK_STMT@807..809
-                    LBRACK@807..808 "{"
-                    RBRACK@808..809 "}"
-            WHITESPACE@809..815 "\n\n    "
-            COMMENT@815..853 "// Comment between iterable and rparen"
-            WHITESPACE@853..858 "\n    "
-            FOR_RANGE_STMT@858..889
-                FOR_KW@858..861 "for"
-                WHITESPACE@861..862 " "
-                LPAREN@862..863 "("
-                ARR_PAT@863..870
-                    LSQ_BRACK@863..864 "["
-                    VAR_DECL@864..869
-                        INT_TY@864..867 "int"
-                        WHITESPACE@867..868 " "
-                        NAME@868..869
-                            IDENT@868..869 "k"
-                    RSQ_BRACK@869..870 "]"
-                WHITESPACE@870..871 " "
-                IN_KW@871..873 "in"
-                WHITESPACE@873..874 " "
-                NAME_REF@874..877
-                    IDENT@874..877 "arr"
-                WHITESPACE@877..878 " "
-                COMMENT@878..885 "/* c */"
-                RPAREN@885..886 ")"
-                WHITESPACE@886..887 " "
-                BLOCK_STMT@887..889
-                    LBRACK@887..888 "{"
-                    RBRACK@888..889 "}"
-            WHITESPACE@889..895 "\n\n    "
-            COMMENT@895..930 "// Comment between rparen and block"
-            WHITESPACE@930..935 "\n    "
-            FOR_RANGE_STMT@935..966
-                FOR_KW@935..938 "for"
-                WHITESPACE@938..939 " "
-                LPAREN@939..940 "("
-                ARR_PAT@940..947
-                    LSQ_BRACK@940..941 "["
-                    VAR_DECL@941..946
-                        INT_TY@941..944 "int"
-                        WHITESPACE@944..945 " "
-                        NAME@945..946
-                            IDENT@945..946 "k"
-                    RSQ_BRACK@946..947 "]"
-                WHITESPACE@947..948 " "
-                IN_KW@948..950 "in"
-                WHITESPACE@950..951 " "
-                NAME_REF@951..954
-                    IDENT@951..954 "arr"
-                RPAREN@954..955 ")"
-                WHITESPACE@955..956 " "
-                COMMENT@956..963 "/* c */"
-                WHITESPACE@963..964 " "
-                BLOCK_STMT@964..966
-                    LBRACK@964..965 "{"
-                    RBRACK@965..966 "}"
-            WHITESPACE@966..972 "\n\n    "
-            COMMENT@972..1008 "// Comments inside the array pattern"
-            WHITESPACE@1008..1013 "\n    "
-            FOR_RANGE_STMT@1013..1044
-                FOR_KW@1013..1016 "for"
-                WHITESPACE@1016..1017 " "
-                LPAREN@1017..1018 "("
-                ARR_PAT@1018..1033
-                    LSQ_BRACK@1018..1019 "["
-                    WHITESPACE@1019..1020 " "
-                    COMMENT@1020..1027 "/* c */"
-                    VAR_DECL@1027..1032
-                        INT_TY@1027..1030 "int"
-                        WHITESPACE@1030..1031 " "
-                        NAME@1031..1032
-                            IDENT@1031..1032 "k"
-                    RSQ_BRACK@1032..1033 "]"
-                WHITESPACE@1033..1034 " "
-                IN_KW@1034..1036 "in"
-                WHITESPACE@1036..1037 " "
-                NAME_REF@1037..1040
-                    IDENT@1037..1040 "arr"
-                RPAREN@1040..1041 ")"
-                WHITESPACE@1041..1042 " "
-                BLOCK_STMT@1042..1044
-                    LBRACK@1042..1043 "{"
-                    RBRACK@1043..1044 "}"
-            WHITESPACE@1044..1049 "\n    "
-            FOR_RANGE_STMT@1049..1080
-                FOR_KW@1049..1052 "for"
-                WHITESPACE@1052..1053 " "
-                LPAREN@1053..1054 "("
-                ARR_PAT@1054..1069
-                    LSQ_BRACK@1054..1055 "["
-                    VAR_DECL@1055..1060
-                        INT_TY@1055..1058 "int"
-                        WHITESPACE@1058..1059 " "
-                        NAME@1059..1060
-                            IDENT@1059..1060 "k"
-                    WHITESPACE@1060..1061 " "
-                    COMMENT@1061..1068 "/* c */"
-                    RSQ_BRACK@1068..1069 "]"
-                WHITESPACE@1069..1070 " "
-                IN_KW@1070..1072 "in"
-                WHITESPACE@1072..1073 " "
-                NAME_REF@1073..1076
-                    IDENT@1073..1076 "arr"
-                RPAREN@1076..1077 ")"
-                WHITESPACE@1077..1078 " "
-                BLOCK_STMT@1078..1080
-                    LBRACK@1078..1079 "{"
-                    RBRACK@1079..1080 "}"
-            WHITESPACE@1080..1086 "\n\n    "
-            COMMENT@1086..1126 "// Comment between pattern type and name"
-            WHITESPACE@1126..1131 "\n    "
-            FOR_RANGE_STMT@1131..1162
-                FOR_KW@1131..1134 "for"
-                WHITESPACE@1134..1135 " "
-                LPAREN@1135..1136 "("
-                ARR_PAT@1136..1151
-                    LSQ_BRACK@1136..1137 "["
-                    VAR_DECL@1137..1150
-                        INT_TY@1137..1140 "int"
-                        WHITESPACE@1140..1141 " "
-                        COMMENT@1141..1148 "/* c */"
-                        WHITESPACE@1148..1149 " "
-                        NAME@1149..1150
-                            IDENT@1149..1150 "k"
-                    RSQ_BRACK@1150..1151 "]"
-                WHITESPACE@1151..1152 " "
-                IN_KW@1152..1154 "in"
-                WHITESPACE@1154..1155 " "
-                NAME_REF@1155..1158
-                    IDENT@1155..1158 "arr"
-                RPAREN@1158..1159 ")"
-                WHITESPACE@1159..1160 " "
-                BLOCK_STMT@1160..1162
-                    LBRACK@1160..1161 "{"
-                    RBRACK@1161..1162 "}"
-            WHITESPACE@1162..1163 "\n"
-            RBRACK@1163..1164 "}"
-    WHITESPACE@1164..1165 "\n"
+                IN_KW@635..637 "in"
+                WHITESPACE@637..638 " "
+                NAME_REF@638..641
+                    IDENT@638..641 "arr"
+                RPAREN@641..642 ")"
+                WHITESPACE@642..643 " "
+                BLOCK_STMT@643..645
+                    LBRACK@643..644 "{"
+                    RBRACK@644..645 "}"
+            WHITESPACE@645..651 "\n\n    "
+            COMMENT@651..692 "// Comment between pattern and in keyword"
+            WHITESPACE@692..697 "\n    "
+            FOR_RANGE_STMT@697..729
+                FOR_KW@697..700 "for"
+                WHITESPACE@700..701 " "
+                LPAREN@701..702 "("
+                ARR_PAT@702..709
+                    LSQ_BRACK@702..703 "["
+                    VAR_DECL@703..708
+                        INT_TY@703..706 "int"
+                        WHITESPACE@706..707 " "
+                        NAME@707..708
+                            IDENT@707..708 "k"
+                    RSQ_BRACK@708..709 "]"
+                WHITESPACE@709..710 " "
+                COMMENT@710..714 "// c"
+                WHITESPACE@714..719 "\n    "
+                IN_KW@719..721 "in"
+                WHITESPACE@721..722 " "
+                NAME_REF@722..725
+                    IDENT@722..725 "arr"
+                RPAREN@725..726 ")"
+                WHITESPACE@726..727 " "
+                BLOCK_STMT@727..729
+                    LBRACK@727..728 "{"
+                    RBRACK@728..729 "}"
+            WHITESPACE@729..735 "\n\n    "
+            COMMENT@735..777 "// Comment between in keyword and iterable"
+            WHITESPACE@777..782 "\n    "
+            FOR_RANGE_STMT@782..814
+                FOR_KW@782..785 "for"
+                WHITESPACE@785..786 " "
+                LPAREN@786..787 "("
+                ARR_PAT@787..794
+                    LSQ_BRACK@787..788 "["
+                    VAR_DECL@788..793
+                        INT_TY@788..791 "int"
+                        WHITESPACE@791..792 " "
+                        NAME@792..793
+                            IDENT@792..793 "k"
+                    RSQ_BRACK@793..794 "]"
+                WHITESPACE@794..795 " "
+                IN_KW@795..797 "in"
+                WHITESPACE@797..798 " "
+                COMMENT@798..802 "// c"
+                WHITESPACE@802..807 "\n    "
+                NAME_REF@807..810
+                    IDENT@807..810 "arr"
+                RPAREN@810..811 ")"
+                WHITESPACE@811..812 " "
+                BLOCK_STMT@812..814
+                    LBRACK@812..813 "{"
+                    RBRACK@813..814 "}"
+            WHITESPACE@814..820 "\n\n    "
+            COMMENT@820..858 "// Comment between iterable and rparen"
+            WHITESPACE@858..863 "\n    "
+            FOR_RANGE_STMT@863..896
+                FOR_KW@863..866 "for"
+                WHITESPACE@866..867 " "
+                LPAREN@867..868 "("
+                ARR_PAT@868..875
+                    LSQ_BRACK@868..869 "["
+                    VAR_DECL@869..874
+                        INT_TY@869..872 "int"
+                        WHITESPACE@872..873 " "
+                        NAME@873..874
+                            IDENT@873..874 "k"
+                    RSQ_BRACK@874..875 "]"
+                WHITESPACE@875..876 " "
+                IN_KW@876..878 "in"
+                WHITESPACE@878..879 " "
+                NAME_REF@879..882
+                    IDENT@879..882 "arr"
+                WHITESPACE@882..883 " "
+                COMMENT@883..887 "// c"
+                WHITESPACE@887..892 "\n    "
+                RPAREN@892..893 ")"
+                WHITESPACE@893..894 " "
+                BLOCK_STMT@894..896
+                    LBRACK@894..895 "{"
+                    RBRACK@895..896 "}"
+            WHITESPACE@896..902 "\n\n    "
+            COMMENT@902..937 "// Comment between rparen and block"
+            WHITESPACE@937..942 "\n    "
+            FOR_RANGE_STMT@942..974
+                FOR_KW@942..945 "for"
+                WHITESPACE@945..946 " "
+                LPAREN@946..947 "("
+                ARR_PAT@947..954
+                    LSQ_BRACK@947..948 "["
+                    VAR_DECL@948..953
+                        INT_TY@948..951 "int"
+                        WHITESPACE@951..952 " "
+                        NAME@952..953
+                            IDENT@952..953 "k"
+                    RSQ_BRACK@953..954 "]"
+                WHITESPACE@954..955 " "
+                IN_KW@955..957 "in"
+                WHITESPACE@957..958 " "
+                NAME_REF@958..961
+                    IDENT@958..961 "arr"
+                RPAREN@961..962 ")"
+                WHITESPACE@962..963 " "
+                COMMENT@963..967 "// c"
+                WHITESPACE@967..972 "\n    "
+                BLOCK_STMT@972..974
+                    LBRACK@972..973 "{"
+                    RBRACK@973..974 "}"
+            WHITESPACE@974..980 "\n\n    "
+            COMMENT@980..1016 "// Comments inside the array pattern"
+            WHITESPACE@1016..1021 "\n    "
+            FOR_RANGE_STMT@1021..1054
+                FOR_KW@1021..1024 "for"
+                WHITESPACE@1024..1025 " "
+                LPAREN@1025..1026 "("
+                ARR_PAT@1026..1043
+                    LSQ_BRACK@1026..1027 "["
+                    WHITESPACE@1027..1028 " "
+                    COMMENT@1028..1032 "// c"
+                    WHITESPACE@1032..1037 "\n    "
+                    VAR_DECL@1037..1042
+                        INT_TY@1037..1040 "int"
+                        WHITESPACE@1040..1041 " "
+                        NAME@1041..1042
+                            IDENT@1041..1042 "k"
+                    RSQ_BRACK@1042..1043 "]"
+                WHITESPACE@1043..1044 " "
+                IN_KW@1044..1046 "in"
+                WHITESPACE@1046..1047 " "
+                NAME_REF@1047..1050
+                    IDENT@1047..1050 "arr"
+                RPAREN@1050..1051 ")"
+                WHITESPACE@1051..1052 " "
+                BLOCK_STMT@1052..1054
+                    LBRACK@1052..1053 "{"
+                    RBRACK@1053..1054 "}"
+            WHITESPACE@1054..1059 "\n    "
+            FOR_RANGE_STMT@1059..1092
+                FOR_KW@1059..1062 "for"
+                WHITESPACE@1062..1063 " "
+                LPAREN@1063..1064 "("
+                ARR_PAT@1064..1081
+                    LSQ_BRACK@1064..1065 "["
+                    VAR_DECL@1065..1070
+                        INT_TY@1065..1068 "int"
+                        WHITESPACE@1068..1069 " "
+                        NAME@1069..1070
+                            IDENT@1069..1070 "k"
+                    WHITESPACE@1070..1071 " "
+                    COMMENT@1071..1075 "// c"
+                    WHITESPACE@1075..1080 "\n    "
+                    RSQ_BRACK@1080..1081 "]"
+                WHITESPACE@1081..1082 " "
+                IN_KW@1082..1084 "in"
+                WHITESPACE@1084..1085 " "
+                NAME_REF@1085..1088
+                    IDENT@1085..1088 "arr"
+                RPAREN@1088..1089 ")"
+                WHITESPACE@1089..1090 " "
+                BLOCK_STMT@1090..1092
+                    LBRACK@1090..1091 "{"
+                    RBRACK@1091..1092 "}"
+            WHITESPACE@1092..1098 "\n\n    "
+            COMMENT@1098..1138 "// Comment between pattern type and name"
+            WHITESPACE@1138..1143 "\n    "
+            FOR_RANGE_STMT@1143..1175
+                FOR_KW@1143..1146 "for"
+                WHITESPACE@1146..1147 " "
+                LPAREN@1147..1148 "("
+                ARR_PAT@1148..1164
+                    LSQ_BRACK@1148..1149 "["
+                    VAR_DECL@1149..1163
+                        INT_TY@1149..1152 "int"
+                        WHITESPACE@1152..1153 " "
+                        COMMENT@1153..1157 "// c"
+                        WHITESPACE@1157..1162 "\n    "
+                        NAME@1162..1163
+                            IDENT@1162..1163 "k"
+                    RSQ_BRACK@1163..1164 "]"
+                WHITESPACE@1164..1165 " "
+                IN_KW@1165..1167 "in"
+                WHITESPACE@1167..1168 " "
+                NAME_REF@1168..1171
+                    IDENT@1168..1171 "arr"
+                RPAREN@1171..1172 ")"
+                WHITESPACE@1172..1173 " "
+                BLOCK_STMT@1173..1175
+                    LBRACK@1173..1174 "{"
+                    RBRACK@1174..1175 "}"
+            WHITESPACE@1175..1176 "\n"
+            RBRACK@1176..1177 "}"
+    WHITESPACE@1177..1178 "\n"

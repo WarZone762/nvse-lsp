@@ -11,6 +11,7 @@ mod lexer;
 mod parser;
 mod syntax_node;
 mod tree_builder;
+mod validation;
 
 use std::{
     fs, panic,

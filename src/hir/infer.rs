@@ -505,7 +505,20 @@ impl<'a> InferCtx<'a> {
 
         for arm in &node.arms {
             self.env = pre.clone();
-            self.pat(&arm.pat, &expr_ty);
+            match arm.pat {
+                MatchPat::Default => (),
+                MatchPat::Value(value) => {
+                    self.expr(value);
+                }
+                // The matched value is in the variable while the condition
+                // is tested, and in the arm that the condition lets it into.
+                MatchPat::Cond { name, cond } => {
+                    self.sink(&expr_ty, TyVar::new(TvRoot::Local(self.file_id, name)));
+                    self.store(name, &expr_ty);
+                    let guards = self.cond(cond);
+                    self.env = self.narrowed(self.env.clone(), &guards.on_true);
+                }
+            }
             self.block(arm.block);
             after = self.join(&after, &self.env.clone(), &pre);
         }
@@ -736,9 +749,6 @@ impl<'a> InferCtx<'a> {
 
     fn pat(&mut self, node: &Pat, expr_ty: &ExprTy) {
         match node {
-            Pat::StrExpr(x) | Pat::Literal(x) => {
-                self.expr(*x);
-            }
             Pat::VarDecl(x) => {
                 self.var_decl(*x);
                 let var = TyVar::new(TvRoot::Local(self.file_id, x.lookup(self.script_db).name));
@@ -805,6 +815,9 @@ impl<'a> InferCtx<'a> {
             Expr::Literal(x) => ExprTy::from(match x {
                 Literal::Number(x) => Ty::number_lit(x.value),
                 Literal::Bool(x) => Ty::bool_lit(x.value),
+                // A number where a number goes and no reference where a
+                // reference goes, so it says nothing about either.
+                Literal::Null(_) => Ty::Any,
             }),
         };
         self.inferred.insert(node, expr_ty.clone());
@@ -1432,6 +1445,13 @@ impl<'a> InferCtx<'a> {
     fn expr_lit_map(&mut self, node: &LitMap, id: ExprId) -> ExprTy {
         let tv = self.temp(id, 0);
         let mut first = None;
+
+        // The key of the first pair says which kind of map it is. One that
+        // is still being typed is only missing its pairs so far.
+        if node.kv_pairs.is_empty() && node.node.rbrack().is_some() {
+            let msg = "A map literal cannot be empty, as the key type cannot be deduced";
+            self.report(id, msg.into(), DeclSource::User);
+        }
 
         for (k, v) in &node.kv_pairs {
             let key = self.expr(*k).ty;
@@ -2569,6 +2589,15 @@ mod test {
     }
 
     #[test]
+    fn a_map_literal_has_a_pair() {
+        let empty = "A map literal cannot be empty, as the key type cannot be deduced";
+        assert_eq!(errors("array a = {};"), [(empty.into(), DeclSource::User)]);
+        assert_eq!(errors("array a = {1::2}; array b = [];"), []);
+        // One that is still being typed has its error from the parser.
+        assert_eq!(diagnostics("name a; fn () { array a = {"), []);
+    }
+
+    #[test]
     fn pairs_only_fit_pairs() {
         assert_eq!(errors("ar_Map(1::2, 3::4);"), []);
         assert_eq!(errors("ar_Map(1);").len(), 1);
@@ -2704,7 +2733,7 @@ mod test {
         ("new_compiler/cases/07-expr-unary.gek", 12),
         ("new_compiler/cases/07-expr-unary.gek", 15),
         ("new_compiler/cases/format/expr_lambda.gek", 31),
-        ("new_compiler/cases/format/expr_unary_postfix.gek", 29),
+        ("new_compiler/cases/format/expr_unary_postfix.gek", 30),
     ];
 
     #[test]

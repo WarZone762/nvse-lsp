@@ -226,8 +226,7 @@ SCRIPT@0..2164
                             IDENT@410..414 "iKey"
                     COMMA@414..415 ","
                     WHITESPACE@415..416 " "
-                    NAME@416..417
-                        IDENT@416..417 "_"
+                    UNDERSCORE@416..417 "_"
                     RSQ_BRACK@417..418 "]"
                 WHITESPACE@418..419 " "
                 IN_KW@419..421 "in"
@@ -780,8 +779,7 @@ SCRIPT@0..2164
                 LPAREN@1257..1258 "("
                 ARR_PAT@1258..1273
                     LSQ_BRACK@1258..1259 "["
-                    NAME@1259..1260
-                        IDENT@1259..1260 "_"
+                    UNDERSCORE@1259..1260 "_"
                     COMMA@1260..1261 ","
                     WHITESPACE@1261..1262 " "
                     VAR_DECL@1262..1272

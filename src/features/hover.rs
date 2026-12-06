@@ -167,6 +167,49 @@ mod test {
     }
 
     #[test]
+    fn the_name_of_a_match_arm_is_the_matched_value() {
+        let arm =
+            |arm: &str| hover(&format!("name a; fn () {{ string s; match (s) {{ {arm} }} }}"));
+        assert_eq!(arm("§n: n == \"b\" -> {}"), "string n // inferred");
+        assert_eq!(arm("n: §n == \"b\" -> {}"), "string n");
+        assert_eq!(arm("n: n == \"b\" -> { §n; }"), "string n");
+        // An arm without a name doesn't declare one.
+        assert_eq!(arm("§n -> {}"), "any n");
+    }
+
+    #[test]
+    fn bool_is_another_name_for_int() {
+        assert_eq!(hover("name a; fn () { bool §b = 1; }"), "number b");
+    }
+
+    #[test]
+    fn numbers_are_read_like_nvse_reads_them() {
+        let value = |number: &str| hover(&format!("name a; fn () {{ int x = {number}; §x; }}"));
+        assert_eq!(value("0xFF"), "255 x");
+        assert_eq!(value("0b101"), "5 x");
+        assert_eq!(value("0b1a"), "1 x");
+        assert_eq!(value("1e5"), "100000 x");
+        assert_eq!(value("2ab"), "2 x");
+        assert_eq!(value("1.5"), "1.5 x");
+    }
+
+    #[test]
+    fn null_says_nothing_about_a_variable() {
+        assert_eq!(hover("name a; fn () { ref §r = null; }"), "ref r");
+        assert_eq!(hover("name a; fn () { int §x = null; }"), "number x");
+        assert_eq!(hover("name a; fn () { §g = null; if (g == NULL) {} }"), "any g");
+    }
+
+    #[test]
+    fn names_of_block_types_are_names() {
+        assert_eq!(hover("name a; fn () { int §GameMode = 1; }"), "number GameMode");
+        assert_eq!(
+            hover_fns("name a; fn () { int x = §MenuMode(1012); }"),
+            "fn MenuMode(number) -> number | ref"
+        );
+    }
+
+    #[test]
     fn undeclared_global() {
         assert_eq!(hover("name a; fn () { §foo = 1; foo = 2; }"), "number foo // inferred");
     }

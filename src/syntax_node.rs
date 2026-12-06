@@ -296,9 +296,8 @@ macro_rules! tokens {
                     $($(
                         $($lit => Some(Self::$ident),)?
                     )*)*
-                    blocktypes!() => Some(Self::BLOCK_TYPE),
                     "true" | "false" => Some(Self::BOOL),
-                    _ => None,
+                    _ => BlockParam::of(string).map(|_| Self::BLOCK_TYPE),
                 }
             }
         }
@@ -330,46 +329,38 @@ macro_rules! tokens {
     };
 }
 
-// TODO: unhardcode
-macro_rules! blocktypes {
-    () => {
-        "gamemode"
-            | "menumode"
-            | "onactivate"
-            | "onactorequip"
-            | "onactorunequip"
-            | "onadd"
-            | "onclose"
-            | "oncombatend"
-            | "ondeath"
-            | "ondestructionstagechange"
-            | "ondrop"
-            | "onequip"
-            | "onfire"
-            | "ongrab"
-            | "onhit"
-            | "onhitwith"
-            | "onload"
-            | "onmagiceffecthit"
-            | "onmurder"
-            | "onnpcactivate"
-            | "onopen"
-            | "onpackagechange"
-            | "onpackagedone"
-            | "onpackagestart"
-            | "onrelease"
-            | "onreset"
-            | "onsell"
-            | "onstartcombat"
-            | "ontrigger"
-            | "ontriggerenter"
-            | "ontriggerleave"
-            | "onunequip"
-            | "saytodone"
-            | "scripteffectfinish"
-            | "scripteffectstart"
-            | "scripteffectupdate"
-    };
+/// What a block takes after its `::`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockParam {
+    None,
+    /// A whole number, like the menu of `MenuMode::1012`.
+    Int,
+    /// The name of a form or a reference, which some blocks can't do without.
+    Form {
+        required: bool,
+    },
+}
+
+impl BlockParam {
+    /// The parameter of a block type, by its name in lower case. These are
+    /// the 38 block commands of the game's executable, each with what NVSE's
+    /// compiler takes for its parameter.
+    pub fn of(block_type: &str) -> Option<Self> {
+        Some(match block_type {
+            "gamemode" | "onclose" | "oncombatend" | "onfire" | "ongrab" | "onload"
+            | "onnpcactivate" | "onopen" | "onrelease" | "onreset" | "scripteffectfinish"
+            | "scripteffectstart" | "scripteffectupdate" | "unused2" => Self::None,
+            "function" | "menumode" | "ondestructionstagechange" => Self::Int,
+            "onactivate" | "onadd" | "ondeath" | "ondrop" | "onequip" | "onhit" | "onhitwith"
+            | "onmagiceffecthit" | "onmurder" | "onsell" | "onstartcombat" | "ontrigger"
+            | "ontriggerenter" | "ontriggerleave" | "onunequip" | "saytodone" => {
+                Self::Form { required: false }
+            }
+            "onactorequip" | "onactorunequip" | "onpackagechange" | "onpackagedone"
+            | "onpackagestart" => Self::Form { required: true },
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -378,6 +369,7 @@ pub enum NodeKind {
     SCRIPT,
     FN_DECL_ITEM,
     BLOCK_TYPE_ITEM,
+    VERSION_DIRECTIVE,
 
     VAR_DECL_STMT,
     EXPR_STMT,
@@ -432,14 +424,15 @@ tokens! {
     "for" => FOR_KW,
     "in" => IN_KW,
     "not" => NOT_KW,
-    "export" => EXPORT_KW,
     BLOCK_TYPE("block type"),
+    "version" => VERSION_KW,
     "name" => NAME_KW,
     "continue" => CONTINUE_KW,
     "break" => BREAK_KW,
 
     (is_type)
     "int" => INT_TY,
+    "bool" => BOOL_TY,
     "double" => DOUBLE_TY,
     "float" => FLOAT_TY,
     "ref" => REF_TY,
@@ -499,6 +492,7 @@ tokens! {
     (is_literal)
     NUMBER("number"),
     BOOL("boolean"),
+    "null" => NULL,
 
     (is_misc)
     IDENT("identifier"),
@@ -509,6 +503,7 @@ tokens! {
     ";" => SEMICOLON,
     "?" => QUESTION_MARK,
     "->" => RARROW,
+    "_" => UNDERSCORE,
     STR_SHARD("string"),
     WHITESPACE("whitespace"),
     COMMENT("comment"),
@@ -526,6 +521,28 @@ impl TokenKind {
 
     pub fn is_unary_op(&self) -> bool {
         self.is_unary_only_op() || self.is_unary_and_bin_op()
+    }
+
+    /// Whether the token is a word that only means something in one place,
+    /// and is a name everywhere else. The lexer can't tell which it is, so the
+    /// parser makes an `IDENT` of the ones that it takes for a name.
+    pub fn is_contextual(&self) -> bool {
+        matches!(self, TokenKind::BLOCK_TYPE | TokenKind::VERSION_KW)
+    }
+
+    pub fn is_assign_op(&self) -> bool {
+        matches!(
+            self,
+            TokenKind::EQ
+                | TokenKind::PLUS_EQ
+                | TokenKind::MINUS_EQ
+                | TokenKind::ASTERISK_EQ
+                | TokenKind::SLASH_EQ
+                | TokenKind::PERCENT_EQ
+                | TokenKind::CIRCUMFLEX_EQ
+                | TokenKind::VBAR_EQ
+                | TokenKind::AMPERSAND_EQ
+        )
     }
 
     pub fn is_bin_op(&self) -> bool {
@@ -549,6 +566,7 @@ impl TokenKind {
                 Self::STR_SHARD | Self::QUOTE_DOUBLE => SemanticTokenTypes::String,
                 Self::NUMBER => SemanticTokenTypes::Number,
                 Self::BOOL => SemanticTokenTypeCustom::BOOLEAN,
+                Self::NULL => SemanticTokenTypeCustom::NULL,
                 Self::IDENT => SemanticTokenTypes::Variable,
                 Self::COMMENT => SemanticTokenTypes::Comment,
                 Self::RARROW | Self::SEMICOLON => SemanticTokenTypeCustom::PUNCTUATION,

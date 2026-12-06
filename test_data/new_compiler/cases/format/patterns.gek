@@ -1,86 +1,107 @@
 name patterns;
 
 fn () {
-    // === Patterns in match ===
+    // === Arms of a match ===
 
-    // Literal: integer
+    // Value: integer
     match (x) {
         0 -> {}
         1 -> {}
         42 -> {}
+        0xFF -> {}
+        -1 -> {}
     }
 
-    // Literal: bool
+    // Value: bool
     match (flag) {
         true -> {}
         false -> {}
     }
 
-    // Literal: string
+    // Value: string
     match (s) {
         "hello" -> {}
         "bye" -> {}
         "" -> {}
     }
 
-    // Var-decl pattern (typed binding)
+    // Value: a name, and an expression in parentheses
     match (x) {
-        int n -> {}
+        y -> {}
+        (y + 1) -> {}
+        (foo(y)) -> {}
     }
 
+    // Value: array and map
     match (x) {
-        ref r -> {}
+        [1, 2] -> {}
+        {"a"::1} -> {}
     }
 
+    // Binding: the matched value under a name, and a condition
     match (x) {
-        string s -> {}
+        n: n > 10 -> {}
+        n: n < 0 || n == 5 -> {}
+        other: other in [1, 2, 3] -> {}
     }
 
-    // Array pattern in match
+    // Default
     match (x) {
-        [int a, int b] -> {}
+        1 -> {}
+        _ -> {}
     }
 
-    match (x) {
-        [int a, ref b, string c] -> {}
-    }
-
-    // === Patterns in foreach ===
+    // === Variables of a foreach ===
 
     // Var-decl: every type
     for (int x in arr) {}
+    for (bool x in arr) {}
     for (double x in arr) {}
     for (float x in arr) {}
     for (ref x in arr) {}
     for (string x in arr) {}
     for (array x in arr) {}
 
-    // Array pattern: one to three elements
+    // Array pattern: one or two elements
     for ([int k] in arr) {}
     for ([int k, ref v] in arr) {}
-    for ([string s, int n, ref r] in arr) {}
+
+    // Array pattern: either element left out
+    for ([_, ref v] in arr) {}
+    for ([int k, _] in arr) {}
+    for ([_, _] in arr) {}
 
     // === Comment positions in patterns ===
 
     // Comment between [ and first pattern
-    for ([ /* c */int k] in arr) {}
+    for ([ // c
+    int k] in arr) {}
 
     // Comment between pattern type and name
-    for ([int /* c */ k] in arr) {}
+    for ([int // c
+    k] in arr) {}
 
     // Comment after last pattern in array
-    for ([int k /* c */] in arr) {}
+    for ([int k // c
+    ] in arr) {}
 
-    // Comment in var-decl pattern (match)
+    // Comment around a wildcard
+    for ([ // c
+    _ // c
+    , int v] in arr) {}
+
+    // Comment in a binding (match)
     match (x) {
-        int /* c */ n -> {}
+        n // c
+        : // c
+        n > 1 -> {}
     }
 
-    // Comment in array pattern (match)
+    // Comment in a default arm (match)
     match (x) {
-        [ /* c */int a, int b] -> {}
-    }
-    match (x) {
-        [int a, int b /* c */] -> {}
+        1 -> {}
+        _ // c
+        -> // c
+        {}
     }
 }

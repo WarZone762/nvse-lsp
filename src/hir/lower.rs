@@ -1,4 +1,6 @@
-use db::FileId;
+use std::collections::HashSet;
+
+use db::{FileId, ItemError};
 
 use super::*;
 use crate::{
@@ -48,6 +50,7 @@ impl<'a> LowerCtx<'a> {
     /// them, wherever they are in it.
     fn items(&mut self, items: ast::AstChildren<ast::Item>) -> Vec<ItemId> {
         let items = items.collect::<Vec<_>>();
+        self.item_errors(&items);
         let mut lowered = vec![None; items.len()];
 
         for is_var_decl in [true, false] {
@@ -59,6 +62,45 @@ impl<'a> LowerCtx<'a> {
         }
 
         lowered.into_iter().flatten().collect()
+    }
+
+    /// A script is a function or it is blocks, as NVSE's type checker has
+    /// it, and it has each block once. Two blocks are the same one when their
+    /// type and their parameter are spelled the same.
+    fn item_errors(&mut self, items: &[ast::Item]) {
+        const BOTH: &str = "Cannot have a function block and an event block in the same script";
+        const DUPLICATE: &str = "Duplicate block declaration";
+
+        let (mut has_fn, mut has_block) = (false, false);
+        let mut blocks = HashSet::new();
+        for item in items {
+            let (token, is_fn) = match item {
+                ast::Item::FnDecl(x) => (x.fn_kw(), true),
+                ast::Item::BlockType(x) => (x.blocktype(), false),
+                ast::Item::VarDecl(_) => continue,
+            };
+            let Some(token) = token else { continue };
+
+            let is_duplicate = match item {
+                ast::Item::BlockType(x) => {
+                    let param = x.param().and_then(|x| x.syntax().first_token().cloned());
+                    let param = param.map(|x| x.text(self.text).to_string());
+                    !blocks.insert((token.text(self.text).to_string(), param))
+                }
+                _ => has_fn,
+            };
+            let errors = [
+                (if is_fn { has_block } else { has_fn }).then_some(BOTH),
+                is_duplicate.then_some(DUPLICATE),
+            ];
+            for msg in errors.into_iter().flatten() {
+                let (offset, len) = (token.offset, token.len);
+                self.script_db.item_errors.push(ItemError { msg, offset, len });
+            }
+
+            has_fn |= is_fn;
+            has_block |= !is_fn;
+        }
     }
 
     fn item(&mut self, node: ast::Item) -> Option<ItemId> {
@@ -127,7 +169,7 @@ impl<'a> LowerCtx<'a> {
             return None;
         }
 
-        Some(VarDeclStmt { export: node.export().is_some(), decls, node })
+        Some(VarDeclStmt { decls, node })
     }
 
     fn stmt_expr(&mut self, node: ast::ExprStmt) -> Option<ExprStmt> {
@@ -182,12 +224,26 @@ impl<'a> LowerCtx<'a> {
                 .arms()
                 .filter_map(|x| {
                     self.in_scope(x.syntax(), |ctx| {
-                        Some(MatchArm { pat: ctx.pat(x.pat())?, block: ctx.block(x.block())? })
+                        Some(MatchArm { pat: ctx.match_pat(&x)?, block: ctx.block(x.block())? })
                     })
                 })
                 .collect(),
             node,
         })
+    }
+
+    fn match_pat(&mut self, node: &ast::MatchArm) -> Option<MatchPat> {
+        if node.underscore().is_some() {
+            return Some(MatchPat::Default);
+        }
+        let Some(binding) = node.binding() else {
+            return Some(MatchPat::Value(self.expr(node.expr())));
+        };
+
+        // The arm is the scope of the name, its condition included.
+        let name = self.name(Some(binding))?;
+        self.declare(name);
+        Some(MatchPat::Cond { name, cond: self.expr(node.expr()) })
     }
 
     fn stmt_while(&mut self, node: ast::WhileStmt) -> Option<WhileStmt> {
@@ -324,15 +380,14 @@ impl<'a> LowerCtx<'a> {
 
     fn pat(&mut self, node: Option<ast::Pat>) -> Option<Pat> {
         Some(match node? {
-            ast::Pat::StrExpr(x) => Pat::StrExpr(self.expr(Some(ast::Expr::Str(x)))),
-            ast::Pat::Literal(x) => Pat::Literal(self.expr(Some(ast::Expr::Literal(x)))),
             ast::Pat::VarDecl(x) => Pat::VarDecl(self.var_decl(Some(x))?),
             ast::Pat::Arr(x) => {
-                Pat::Arr(x.patts().map(|x| self.pat(Some(x))).collect::<Option<_>>()?)
+                let elem = |x: Option<ast::VarDecl>| match x {
+                    Some(x) => self.var_decl(Some(x)).map(Pat::VarDecl),
+                    None => Some(Pat::Wildcard),
+                };
+                Pat::Arr(x.elems().map(elem).collect::<Option<_>>()?)
             }
-            // NVSE compares against a name that isn't `_`, which binds
-            // nothing either.
-            ast::Pat::Wildcard(_) => Pat::Wildcard,
         })
     }
 
@@ -410,12 +465,14 @@ impl<'a> LowerCtx<'a> {
         let token = node.literal()?;
         Some(match token.kind {
             TokenKind::NUMBER => Literal::Number(NumberLiteral {
-                value: self.token_text(&token).parse().ok()?,
+                value: number_value(self.token_text(&token))?,
                 node,
             }),
-            TokenKind::BOOL => {
-                Literal::Bool(BoolLiteral { value: self.token_text(&token).parse().ok()?, node })
-            }
+            TokenKind::NULL => Literal::Null(node),
+            TokenKind::BOOL => Literal::Bool(BoolLiteral {
+                value: self.token_text(&token).eq_ignore_ascii_case("true"),
+                node,
+            }),
             _ => unreachable!(),
         })
     }
@@ -452,6 +509,23 @@ impl<'a> LowerCtx<'a> {
             Symbol::Local(_, name) => Some(*name),
             Symbol::Global(..) => None,
         })
+    }
+}
+
+/// The value of a number as NVSE reads it. `0x` and `0b` are for another
+/// base, and any other number is as far as it is a decimal one: the lexer
+/// takes hex digits in all of them, so `1e5` is a number and so is `1f`. A
+/// binary number is as far as its own digits go, too.
+fn number_value(text: &str) -> Option<f32> {
+    let digits = text.get(2..).unwrap_or_default();
+    match text.as_bytes().get(1) {
+        Some(b'x') if text.starts_with('0') => Some(i64::from_str_radix(digits, 16).ok()? as f32),
+        Some(b'x') => text[..1].parse().ok(),
+        Some(b'b') => {
+            let len = digits.find(|c: char| !matches!(c, '0' | '1')).unwrap_or(digits.len());
+            Some(i64::from_str_radix(&digits[..len], 2).ok()? as f32)
+        }
+        _ => (1..=text.len()).rev().find_map(|len| text.get(..len)?.parse().ok()),
     }
 }
 
@@ -520,8 +594,8 @@ mod test {
     }
 
     /// What each use of a name is bound to, in the order of the source: the
-    /// type of its declaration, `Fn` for a function and `-` for a name that
-    /// nothing in scope declares.
+    /// type of its declaration, `Fn` for a function, `Match` for the matched
+    /// value of an arm and `-` for a name that nothing in scope declares.
     fn bindings(text: &str, name: &str) -> String {
         let db = lower(text, FileId(0), parse_str(text).0).1;
         let mut uses = db
@@ -534,9 +608,17 @@ mod test {
             .collect::<Vec<_>>();
         uses.sort_by_key(|x| x.node.syntax().offset);
 
+        let is_matched = |decl: NameId| {
+            let arms = db.stmts.iter().filter_map(|x| match x {
+                Stmt::Match(x) => Some(&x.arms),
+                _ => None,
+            });
+            arms.flatten().any(|x| matches!(x.pat, MatchPat::Cond { name, .. } if name == decl))
+        };
         let binding = |x: &&NameRef| match x.decl {
             Some(decl) => match db.var_decls.iter().find(|x| x.name == decl) {
                 Some(var_decl) => format!("{:?}", var_decl.decl_type),
+                None if is_matched(decl) => "Match".into(),
                 None => "Fn".into(),
             },
             None => "-".into(),
@@ -570,8 +652,11 @@ mod test {
 
     #[test]
     fn match_arms_have_their_own_declarations() {
-        let stmts = "match (v) { int n -> { n; } string n -> { n; } } n;";
-        assert_eq!(bindings_in_fn(stmts, "n"), "Int String -");
+        // The name of the matched value is declared for its condition too.
+        let stmts = "match (v) { n: n > 1 -> { n; } 2 -> { n; } } n;";
+        assert_eq!(bindings_in_fn(stmts, "n"), "Match Match - -");
+        let stmts = "int n; match (v) { n: n > 1 -> { string n; n; } n -> { n; } }";
+        assert_eq!(bindings_in_fn(stmts, "n"), "Match String Int Int");
     }
 
     #[test]
@@ -614,7 +699,7 @@ mod test {
         assert_eq!(redeclared_in_fn("int x; { int x; } if (c) { int x; } else { int x; }"), "");
         assert_eq!(redeclared_in_fn("int i; for (int i = 0;;) { int i; } for (int i in a) {}"), "");
         assert_eq!(redeclared_in_fn("int x; fn f(int x) { int x; }; ref g = fn (int x) -> x;"), "");
-        assert_eq!(redeclared_in_fn("match (v) { int n -> {} int n -> {} }"), "");
+        assert_eq!(redeclared_in_fn("match (v) { n: n > 1 -> {} n: n < 0 -> {} }"), "");
         // Names are as they are spelled.
         assert_eq!(redeclared_in_fn("int x; int X;"), "");
     }
@@ -658,16 +743,23 @@ mod test {
     }
 
     #[test]
-    fn wildcards_are_patterns() {
-        let db = lowered("match (x) { 1 -> {} _ -> {} } for ([_, int v] in a) {}");
+    fn match_arms_are_values_conditions_and_a_default() {
+        let db = lowered("match (x) { 1 -> {} y -> {} n: n > 3 -> {} _ -> {} }");
 
         let Some(Stmt::Match(node)) = db.stmts.iter().find(|x| matches!(x, Stmt::Match(_))) else {
             panic!("no `match` statement");
         };
         assert!(matches!(node.arms.as_slice(), [
-            MatchArm { pat: Pat::Literal(_), .. },
-            MatchArm { pat: Pat::Wildcard, .. }
+            MatchArm { pat: MatchPat::Value(_), .. },
+            MatchArm { pat: MatchPat::Value(_), .. },
+            MatchArm { pat: MatchPat::Cond { .. }, .. },
+            MatchArm { pat: MatchPat::Default, .. }
         ]));
+    }
+
+    #[test]
+    fn wildcards_are_places_of_a_pattern() {
+        let db = lowered("for ([_, int v] in a) {}");
 
         let Some(Stmt::ForRange(node)) = db.stmts.iter().find(|x| matches!(x, Stmt::ForRange(_)))
         else {

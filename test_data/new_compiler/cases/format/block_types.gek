@@ -1,16 +1,13 @@
 name block_types;
 
-// All supported block type keywords
-
-GameMode {}
+// Every block type, once: the ones that are missing here have a body or a
+// comment further down
 
 MenuMode {}
 
-OnActivate {}
+OnActorEquip::SomeItem {}
 
-OnActorEquip {}
-
-OnActorUnequip {}
+OnActorUnequip::SomeItem {}
 
 OnAdd {}
 
@@ -18,11 +15,7 @@ OnClose {}
 
 OnCombatEnd {}
 
-OnDeath {}
-
 OnDestructionStageChange {}
-
-OnDrop {}
 
 OnEquip {}
 
@@ -34,21 +27,17 @@ OnHit {}
 
 OnHitWith {}
 
-OnLoad {}
-
 OnMagicEffectHit {}
 
 OnMurder {}
 
 OnNPCActivate {}
 
-OnOpen {}
+OnPackageChange::SomePackage {}
 
-OnPackageChange {}
+OnPackageDone::SomePackage {}
 
-OnPackageDone {}
-
-OnPackageStart {}
+OnPackageStart::SomePackage {}
 
 OnRelease {}
 
@@ -74,6 +63,10 @@ ScriptEffectStart {}
 
 ScriptEffectUpdate {}
 
+Function {}
+
+Unused2 {}
+
 // Block type with body
 GameMode {
     int x = 1;
@@ -82,10 +75,12 @@ GameMode {
 }
 
 // Block type with comment between keyword and block
-OnDeath /* c */ {}
+OnDeath // c
+{}
 
 // Block type with comment inside empty block
-OnLoad {/* c */}
+OnLoad {// c
+}
 
 // Block type with comment before first stmt
 OnActivate {
@@ -105,3 +100,21 @@ OnOpen {
     // standalone
     y;
 }
+
+// Block type with a number for a parameter
+MenuMode::1012 {}
+
+// Block type with a name for a parameter
+OnHitWith::SomeWeapon {
+    x;
+}
+
+// Block type with comments around its parameter
+OnTrigger // c
+::player {}
+
+OnTriggerEnter:: // c
+player {}
+
+OnTriggerLeave::player // c
+{}

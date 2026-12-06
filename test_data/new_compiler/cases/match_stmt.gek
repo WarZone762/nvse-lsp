@@ -23,13 +23,23 @@ fn () {
 		"bye"   -> { Message("farewell"); }
 	}
 
-	// Match with a var-decl pattern (binds the matched value)
+	// Match on the value of a name or of another expression
+	int y = 3;
 	match (x) {
-		int n -> { Message($n); }
+		y -> { Message("y"); }
+		(y + 1) -> { Message("after y"); }
+		-1 -> { Message("negative"); }
 	}
 
-	// Match with an ident pattern (wildcard)
+	// Match with a binding: the matched value under a name, and a condition
 	match (x) {
+		n: n > 10 -> { Message($n); }
+		n: n < 0 -> { Message("negative"); }
+	}
+
+	// Match with a default arm
+	match (x) {
+		1 -> { Message("one"); }
 		_ -> { Message("anything"); }
 	}
 

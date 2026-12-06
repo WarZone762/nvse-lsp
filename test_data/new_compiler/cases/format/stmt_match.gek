@@ -25,14 +25,25 @@ fn () {
         "bye" -> {}
     }
 
-    // Var-decl binding pattern
+    // The value of a name, and of other expressions
     match (x) {
-        int n -> {}
+        y -> {}
+        (y + 1) -> {}
+        -1 -> {}
+        [1, 2] -> {}
+        null -> {}
     }
 
-    // Array destructuring pattern
+    // A condition on the matched value under a name
     match (x) {
-        [int a, int b] -> {}
+        n: n > 3 -> {}
+        n: n < 0 || n == 2 -> {}
+    }
+
+    // Default arm
+    match (x) {
+        1 -> {}
+        _ -> {}
     }
 
     // Arms with bodies
@@ -47,22 +58,26 @@ fn () {
     }
 
     // Comment between match keyword and lparen
-    match /* c */ (x) {
+    match // c
+    (x) {
         1 -> {}
     }
 
     // Comment between lparen and expr
-    match ( /* c */x) {
+    match ( // c
+    x) {
         1 -> {}
     }
 
     // Comment between expr and rparen
-    match (x /* c */) {
+    match (x // c
+    ) {
         1 -> {}
     }
 
     // Comment between rparen and lbrace
-    match (x) /* c */ {
+    match (x) // c
+    {
         1 -> {}
     }
 
@@ -87,12 +102,24 @@ fn () {
 
     // Comment between pattern and arrow
     match (x) {
-        1 /* c */ -> {}
+        1 // c
+        -> {}
+        _ // c
+        -> {}
+    }
+
+    // Comments around the colon of a binding
+    match (x) {
+        n // c
+        : n > 3 -> {}
+        m: // c
+        m < 0 -> {}
     }
 
     // Comment between arrow and block
     match (x) {
-        1 -> /* c */ {}
+        1 -> // c
+        {}
     }
 
     // Comments inside arm block (between stmts)

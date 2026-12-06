@@ -1,26 +1,26 @@
 name return_break_continue;
 
-// Return with no value (void return)
 fn () {
-	Message("before return");
-	return;
-	Message("unreachable");
-}
+	// Return with no value (void return)
+	fn noValue() {
+		Message("before return");
+		return;
+		Message("unreachable");
+	};
 
-// Return with a value
-fn (int x) {
-	if (x > 0) {
-		return x;
-	}
-	return 0;
-}
+	// Return with a value
+	fn withValue(int x) {
+		if (x > 0) {
+			return x;
+		}
+		return 0;
+	};
 
-// Return a complex expression
-fn (int a, int b) {
-	return a * 2 + b;
-}
+	// Return a complex expression
+	fn complex(int a, int b) {
+		return a * 2 + b;
+	};
 
-fn () {
 	// break inside while
 	int i = 0;
 	while (true) {

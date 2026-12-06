@@ -22,18 +22,19 @@ fn () {
     array a6 = [[1, 2], [3, 4]];
 
     // Comment before first element
-    array c1 = [ /* c */1, 2, 3];
+    array c1 = [ // c
+    1, 2, 3];
 
     // Comment after last element
-    array c2 = [1, 2, 3 /* c */];
+    array c2 = [1, 2, 3 // c
+    ];
 
     // Comment before first, comment after last
-    array c3 = [ /* a */1, 2, 3 /* b */];
+    array c3 = [ // a
+    1, 2, 3 // b
+    ];
 
     // === Map literals ===
-
-    // Empty
-    array m1 = {};
 
     // Single pair
     array m2 = {"key"::val};
@@ -45,16 +46,20 @@ fn () {
     array m4 = {foo::bar, baz::qux};
 
     // Comment before first key
-    array c4 = { /* c */"k"::v};
+    array c4 = { // c
+    "k"::v};
 
     // Comment between key and ::
-    array c5 = {"k" /* c */::v};
+    array c5 = {"k" // c
+    ::v};
 
     // Comment between :: and value
-    array c6 = {"k":: /* c */v};
+    array c6 = {"k":: // c
+    v};
 
     // Comment after last value
-    array c7 = {"k"::v /* c */};
+    array c7 = {"k"::v // c
+    };
 
     // === Literals as expressions ===
 

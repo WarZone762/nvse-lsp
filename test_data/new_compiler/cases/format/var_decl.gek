@@ -1,20 +1,16 @@
 name var_decl;
 
-// === Script-level var decls (no export, no init) ===
+// === Script-level var decls (no init) ===
 int gInt;
+bool gBool;
 double gDouble;
 float gFloat;
 ref gRef;
 string gString;
 array gArray;
 
-// === Script-level var decls with init ===
-int gWithInit = 42;
-double gDouble2 = 3.14;
-float gFloat2 = 1.5;
-ref gPlayer = player;
-string gMsg = "hello";
-array gArr = [];
+// === Several names in a script-level var decl ===
+int gA, gB, gC;
 
 // === Statement-level var decls ===
 fn () {
@@ -28,22 +24,34 @@ fn () {
     string e = "world";
     array f = [1, 2, 3];
 
-    // Export
-    export int exported = 99;
-    export string exportedStr;
+    // Several names, each with its own init or none
+    int g, h, i;
+    int j = 1, k = 2;
+    int l, m = 3, n;
+
+    // Other number bases, and `null`
+    int hex = 0xFF;
+    int bin = 0b101;
+    ref nothing = null;
 
     // Comment between type and name
-    int /* c */ x1;
+    int // c
+    x1;
 
     // Comment between name and equals
-    int x2 /* c */ = 1;
+    int x2 // c
+    = 1;
 
     // Comment between equals and init expression
-    int x3 = /* c */ 1;
+    int x3 = // c
+    1;
 
     // Comment between init expression and semicolon
-    int x4 = 1 /* c */;
+    int x4 = 1 // c
+    ;
 
-    // Comment between export keyword and var decl
-    export /* c */ int x5 = 5;
+    // Comments between the names of a var decl
+    int x5 // c
+    , x6 = 2, // c
+    x7;
 }

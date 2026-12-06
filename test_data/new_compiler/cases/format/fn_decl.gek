@@ -1,19 +1,11 @@
 name fn_decl;
 
-// Anonymous fn, no params, empty block
-fn () {}
-
-// Anonymous fn with body
-fn () {
-    int z = 0;
-    z++;
-}
+// A script has one anonymous fn. Named fns are statements, which end with a
+// semicolon
 
 // Comment between fn keyword and param list (anonymous)
-fn /* between kw and params */ () {}
-
-// Named fns are statements, which end with a semicolon
-fn () {
+fn // between kw and params
+() {
     // Named fn, no params
     fn noParams () {};
 
@@ -35,29 +27,37 @@ fn () {
     };
 
     // Comment between fn keyword and name
-    fn /* between kw and name */ named () {};
+    fn // between kw and name
+    named () {};
 
     // Comment between name and param list
-    fn named2 /* between name and params */ () {};
+    fn named2 // between name and params
+    () {};
 
     // Comment between param list and block
-    fn named3 () /* between params and block */ {};
+    fn named3 () // between params and block
+    {};
 
     // Comment between block and semicolon
-    fn named4 () {} /* between block and semicolon */;
+    fn named4 () {} // between block and semicolon
+    ;
 
     // Comment inside param list — before first param
-    fn paramComment (/* before first */ int x) {};
+    fn paramComment (// before first
+    int x) {};
 
     // Comment inside param list — between type and name
-    fn paramTypeComment (int /* between type and name */ x) {};
+    fn paramTypeComment (int // between type and name
+    x) {};
 
     // Comment inside param list — after last param
-    fn paramTrailingComment (int x /* after last */) {};
+    fn paramTrailingComment (int x // after last
+    ) {};
 
     // Nested: fn that contains a fn call
     fn outer (int n) {
-        fn /* c */ inner () {};
+        fn // c
+        inner () {};
         inner();
     };
 }

@@ -1,18 +1,18 @@
-SCRIPT@0..1357
+SCRIPT@0..1364
     NAME_KW@0..4 "name"
     WHITESPACE@4..5 " "
     NAME@5..16
         IDENT@5..16 "expr_lambda"
     SEMICOLON@16..17 ";"
     WHITESPACE@17..19 "\n\n"
-    FN_DECL_ITEM@19..1356
+    FN_DECL_ITEM@19..1363
         FN_KW@19..21 "fn"
         WHITESPACE@21..22 " "
         PARAM_LIST@22..24
             LPAREN@22..23 "("
             RPAREN@23..24 ")"
         WHITESPACE@24..25 " "
-        BLOCK_STMT@25..1356
+        BLOCK_STMT@25..1363
             LBRACK@25..26 "{"
             WHITESPACE@26..31 "\n    "
             COMMENT@31..56 "// Block form — no params"
@@ -366,8 +366,8 @@ SCRIPT@0..1357
             WHITESPACE@751..757 "\n\n    "
             COMMENT@757..801 "// Comment between fn keyword and param list"
             WHITESPACE@801..806 "\n    "
-            VAR_DECL_STMT@806..832
-                VAR_DECL@806..831
+            VAR_DECL_STMT@806..833
+                VAR_DECL@806..832
                     REF_TY@806..809 "ref"
                     WHITESPACE@809..810 " "
                     NAME@810..812
@@ -375,189 +375,191 @@ SCRIPT@0..1357
                     WHITESPACE@812..813 " "
                     EQ@813..814 "="
                     WHITESPACE@814..815 " "
-                    LAMBDA_EXPR@815..831
+                    LAMBDA_EXPR@815..832
                         FN_KW@815..817 "fn"
                         WHITESPACE@817..818 " "
-                        COMMENT@818..825 "/* c */"
-                        WHITESPACE@825..826 " "
-                        PARAM_LIST@826..828
-                            LPAREN@826..827 "("
-                            RPAREN@827..828 ")"
-                        WHITESPACE@828..829 " "
-                        BLOCK_STMT@829..831
-                            LBRACK@829..830 "{"
-                            RBRACK@830..831 "}"
-                SEMICOLON@831..832 ";"
-            WHITESPACE@832..838 "\n\n    "
-            COMMENT@838..877 "// Comment between param list and block"
-            WHITESPACE@877..882 "\n    "
-            VAR_DECL_STMT@882..908
-                VAR_DECL@882..907
-                    REF_TY@882..885 "ref"
-                    WHITESPACE@885..886 " "
-                    NAME@886..888
-                        IDENT@886..888 "c2"
-                    WHITESPACE@888..889 " "
-                    EQ@889..890 "="
-                    WHITESPACE@890..891 " "
-                    LAMBDA_EXPR@891..907
-                        FN_KW@891..893 "fn"
-                        WHITESPACE@893..894 " "
-                        PARAM_LIST@894..896
-                            LPAREN@894..895 "("
-                            RPAREN@895..896 ")"
-                        WHITESPACE@896..897 " "
-                        COMMENT@897..904 "/* c */"
-                        WHITESPACE@904..905 " "
-                        BLOCK_STMT@905..907
-                            LBRACK@905..906 "{"
-                            RBRACK@906..907 "}"
-                SEMICOLON@907..908 ";"
-            WHITESPACE@908..914 "\n\n    "
-            COMMENT@914..963 "// Comment inside param list — before first param"
-            WHITESPACE@963..968 "\n    "
-            VAR_DECL_STMT@968..999
-                VAR_DECL@968..998
-                    REF_TY@968..971 "ref"
-                    WHITESPACE@971..972 " "
-                    NAME@972..974
-                        IDENT@972..974 "c3"
-                    WHITESPACE@974..975 " "
-                    EQ@975..976 "="
+                        COMMENT@818..822 "// c"
+                        WHITESPACE@822..827 "\n    "
+                        PARAM_LIST@827..829
+                            LPAREN@827..828 "("
+                            RPAREN@828..829 ")"
+                        WHITESPACE@829..830 " "
+                        BLOCK_STMT@830..832
+                            LBRACK@830..831 "{"
+                            RBRACK@831..832 "}"
+                SEMICOLON@832..833 ";"
+            WHITESPACE@833..839 "\n\n    "
+            COMMENT@839..878 "// Comment between param list and block"
+            WHITESPACE@878..883 "\n    "
+            VAR_DECL_STMT@883..910
+                VAR_DECL@883..909
+                    REF_TY@883..886 "ref"
+                    WHITESPACE@886..887 " "
+                    NAME@887..889
+                        IDENT@887..889 "c2"
+                    WHITESPACE@889..890 " "
+                    EQ@890..891 "="
+                    WHITESPACE@891..892 " "
+                    LAMBDA_EXPR@892..909
+                        FN_KW@892..894 "fn"
+                        WHITESPACE@894..895 " "
+                        PARAM_LIST@895..897
+                            LPAREN@895..896 "("
+                            RPAREN@896..897 ")"
+                        WHITESPACE@897..898 " "
+                        COMMENT@898..902 "// c"
+                        WHITESPACE@902..907 "\n    "
+                        BLOCK_STMT@907..909
+                            LBRACK@907..908 "{"
+                            RBRACK@908..909 "}"
+                SEMICOLON@909..910 ";"
+            WHITESPACE@910..916 "\n\n    "
+            COMMENT@916..965 "// Comment inside param list — before first param"
+            WHITESPACE@965..970 "\n    "
+            VAR_DECL_STMT@970..1003
+                VAR_DECL@970..1002
+                    REF_TY@970..973 "ref"
+                    WHITESPACE@973..974 " "
+                    NAME@974..976
+                        IDENT@974..976 "c3"
                     WHITESPACE@976..977 " "
-                    LAMBDA_EXPR@977..998
-                        FN_KW@977..979 "fn"
-                        WHITESPACE@979..980 " "
-                        PARAM_LIST@980..995
-                            LPAREN@980..981 "("
-                            WHITESPACE@981..982 " "
-                            COMMENT@982..989 "/* c */"
-                            VAR_DECL@989..994
-                                INT_TY@989..992 "int"
-                                WHITESPACE@992..993 " "
-                                NAME@993..994
-                                    IDENT@993..994 "x"
-                            RPAREN@994..995 ")"
-                        WHITESPACE@995..996 " "
-                        BLOCK_STMT@996..998
-                            LBRACK@996..997 "{"
-                            RBRACK@997..998 "}"
-                SEMICOLON@998..999 ";"
-            WHITESPACE@999..1005 "\n\n    "
-            COMMENT@1005..1057 "// Comment inside param list — between type and name"
-            WHITESPACE@1057..1062 "\n    "
-            VAR_DECL_STMT@1062..1093
-                VAR_DECL@1062..1092
-                    REF_TY@1062..1065 "ref"
-                    WHITESPACE@1065..1066 " "
-                    NAME@1066..1068
-                        IDENT@1066..1068 "c4"
-                    WHITESPACE@1068..1069 " "
-                    EQ@1069..1070 "="
-                    WHITESPACE@1070..1071 " "
-                    LAMBDA_EXPR@1071..1092
-                        FN_KW@1071..1073 "fn"
-                        WHITESPACE@1073..1074 " "
-                        PARAM_LIST@1074..1089
-                            LPAREN@1074..1075 "("
-                            VAR_DECL@1075..1088
-                                INT_TY@1075..1078 "int"
-                                WHITESPACE@1078..1079 " "
-                                COMMENT@1079..1086 "/* c */"
-                                WHITESPACE@1086..1087 " "
-                                NAME@1087..1088
-                                    IDENT@1087..1088 "x"
-                            RPAREN@1088..1089 ")"
-                        WHITESPACE@1089..1090 " "
-                        BLOCK_STMT@1090..1092
-                            LBRACK@1090..1091 "{"
-                            RBRACK@1091..1092 "}"
-                SEMICOLON@1092..1093 ";"
-            WHITESPACE@1093..1099 "\n\n    "
-            COMMENT@1099..1146 "// Comment inside param list — after last param"
-            WHITESPACE@1146..1151 "\n    "
-            VAR_DECL_STMT@1151..1182
-                VAR_DECL@1151..1181
-                    REF_TY@1151..1154 "ref"
-                    WHITESPACE@1154..1155 " "
-                    NAME@1155..1157
-                        IDENT@1155..1157 "c5"
-                    WHITESPACE@1157..1158 " "
-                    EQ@1158..1159 "="
+                    EQ@977..978 "="
+                    WHITESPACE@978..979 " "
+                    LAMBDA_EXPR@979..1002
+                        FN_KW@979..981 "fn"
+                        WHITESPACE@981..982 " "
+                        PARAM_LIST@982..999
+                            LPAREN@982..983 "("
+                            WHITESPACE@983..984 " "
+                            COMMENT@984..988 "// c"
+                            WHITESPACE@988..993 "\n    "
+                            VAR_DECL@993..998
+                                INT_TY@993..996 "int"
+                                WHITESPACE@996..997 " "
+                                NAME@997..998
+                                    IDENT@997..998 "x"
+                            RPAREN@998..999 ")"
+                        WHITESPACE@999..1000 " "
+                        BLOCK_STMT@1000..1002
+                            LBRACK@1000..1001 "{"
+                            RBRACK@1001..1002 "}"
+                SEMICOLON@1002..1003 ";"
+            WHITESPACE@1003..1009 "\n\n    "
+            COMMENT@1009..1061 "// Comment inside param list — between type and name"
+            WHITESPACE@1061..1066 "\n    "
+            VAR_DECL_STMT@1066..1098
+                VAR_DECL@1066..1097
+                    REF_TY@1066..1069 "ref"
+                    WHITESPACE@1069..1070 " "
+                    NAME@1070..1072
+                        IDENT@1070..1072 "c4"
+                    WHITESPACE@1072..1073 " "
+                    EQ@1073..1074 "="
+                    WHITESPACE@1074..1075 " "
+                    LAMBDA_EXPR@1075..1097
+                        FN_KW@1075..1077 "fn"
+                        WHITESPACE@1077..1078 " "
+                        PARAM_LIST@1078..1094
+                            LPAREN@1078..1079 "("
+                            VAR_DECL@1079..1093
+                                INT_TY@1079..1082 "int"
+                                WHITESPACE@1082..1083 " "
+                                COMMENT@1083..1087 "// c"
+                                WHITESPACE@1087..1092 "\n    "
+                                NAME@1092..1093
+                                    IDENT@1092..1093 "x"
+                            RPAREN@1093..1094 ")"
+                        WHITESPACE@1094..1095 " "
+                        BLOCK_STMT@1095..1097
+                            LBRACK@1095..1096 "{"
+                            RBRACK@1096..1097 "}"
+                SEMICOLON@1097..1098 ";"
+            WHITESPACE@1098..1104 "\n\n    "
+            COMMENT@1104..1151 "// Comment inside param list — after last param"
+            WHITESPACE@1151..1156 "\n    "
+            VAR_DECL_STMT@1156..1189
+                VAR_DECL@1156..1188
+                    REF_TY@1156..1159 "ref"
                     WHITESPACE@1159..1160 " "
-                    LAMBDA_EXPR@1160..1181
-                        FN_KW@1160..1162 "fn"
-                        WHITESPACE@1162..1163 " "
-                        PARAM_LIST@1163..1178
-                            LPAREN@1163..1164 "("
-                            VAR_DECL@1164..1169
-                                INT_TY@1164..1167 "int"
-                                WHITESPACE@1167..1168 " "
-                                NAME@1168..1169
-                                    IDENT@1168..1169 "x"
-                            WHITESPACE@1169..1170 " "
-                            COMMENT@1170..1177 "/* c */"
-                            RPAREN@1177..1178 ")"
-                        WHITESPACE@1178..1179 " "
-                        BLOCK_STMT@1179..1181
-                            LBRACK@1179..1180 "{"
-                            RBRACK@1180..1181 "}"
-                SEMICOLON@1181..1182 ";"
-            WHITESPACE@1182..1188 "\n\n    "
-            COMMENT@1188..1227 "// Comment in lambda body between stmts"
-            WHITESPACE@1227..1232 "\n    "
-            VAR_DECL_STMT@1232..1354
-                VAR_DECL@1232..1353
-                    REF_TY@1232..1235 "ref"
-                    WHITESPACE@1235..1236 " "
-                    NAME@1236..1238
-                        IDENT@1236..1238 "c6"
-                    WHITESPACE@1238..1239 " "
-                    EQ@1239..1240 "="
-                    WHITESPACE@1240..1241 " "
-                    LAMBDA_EXPR@1241..1353
-                        FN_KW@1241..1243 "fn"
-                        WHITESPACE@1243..1244 " "
-                        PARAM_LIST@1244..1251
-                            LPAREN@1244..1245 "("
-                            VAR_DECL@1245..1250
-                                INT_TY@1245..1248 "int"
-                                WHITESPACE@1248..1249 " "
-                                NAME@1249..1250
-                                    IDENT@1249..1250 "x"
-                            RPAREN@1250..1251 ")"
-                        WHITESPACE@1251..1252 " "
-                        BLOCK_STMT@1252..1353
-                            LBRACK@1252..1253 "{"
-                            WHITESPACE@1253..1262 "\n        "
-                            COMMENT@1262..1271 "// before"
-                            WHITESPACE@1271..1280 "\n        "
-                            VAR_DECL_STMT@1280..1290
-                                VAR_DECL@1280..1289
-                                    INT_TY@1280..1283 "int"
-                                    WHITESPACE@1283..1284 " "
-                                    NAME@1284..1285
-                                        IDENT@1284..1285 "y"
-                                    WHITESPACE@1285..1286 " "
-                                    EQ@1286..1287 "="
-                                    WHITESPACE@1287..1288 " "
-                                    NAME_REF@1288..1289
-                                        IDENT@1288..1289 "x"
-                                SEMICOLON@1289..1290 ";"
-                            WHITESPACE@1290..1299 "\n        "
-                            COMMENT@1299..1309 "// between"
-                            WHITESPACE@1309..1318 "\n        "
-                            RETURN_STMT@1318..1327
-                                RETURN_KW@1318..1324 "return"
-                                WHITESPACE@1324..1325 " "
-                                NAME_REF@1325..1326
-                                    IDENT@1325..1326 "y"
-                                SEMICOLON@1326..1327 ";"
-                            WHITESPACE@1327..1336 "\n        "
-                            COMMENT@1336..1347 "// trailing"
-                            WHITESPACE@1347..1352 "\n    "
-                            RBRACK@1352..1353 "}"
-                SEMICOLON@1353..1354 ";"
-            WHITESPACE@1354..1355 "\n"
-            RBRACK@1355..1356 "}"
-    WHITESPACE@1356..1357 "\n"
+                    NAME@1160..1162
+                        IDENT@1160..1162 "c5"
+                    WHITESPACE@1162..1163 " "
+                    EQ@1163..1164 "="
+                    WHITESPACE@1164..1165 " "
+                    LAMBDA_EXPR@1165..1188
+                        FN_KW@1165..1167 "fn"
+                        WHITESPACE@1167..1168 " "
+                        PARAM_LIST@1168..1185
+                            LPAREN@1168..1169 "("
+                            VAR_DECL@1169..1174
+                                INT_TY@1169..1172 "int"
+                                WHITESPACE@1172..1173 " "
+                                NAME@1173..1174
+                                    IDENT@1173..1174 "x"
+                            WHITESPACE@1174..1175 " "
+                            COMMENT@1175..1179 "// c"
+                            WHITESPACE@1179..1184 "\n    "
+                            RPAREN@1184..1185 ")"
+                        WHITESPACE@1185..1186 " "
+                        BLOCK_STMT@1186..1188
+                            LBRACK@1186..1187 "{"
+                            RBRACK@1187..1188 "}"
+                SEMICOLON@1188..1189 ";"
+            WHITESPACE@1189..1195 "\n\n    "
+            COMMENT@1195..1234 "// Comment in lambda body between stmts"
+            WHITESPACE@1234..1239 "\n    "
+            VAR_DECL_STMT@1239..1361
+                VAR_DECL@1239..1360
+                    REF_TY@1239..1242 "ref"
+                    WHITESPACE@1242..1243 " "
+                    NAME@1243..1245
+                        IDENT@1243..1245 "c6"
+                    WHITESPACE@1245..1246 " "
+                    EQ@1246..1247 "="
+                    WHITESPACE@1247..1248 " "
+                    LAMBDA_EXPR@1248..1360
+                        FN_KW@1248..1250 "fn"
+                        WHITESPACE@1250..1251 " "
+                        PARAM_LIST@1251..1258
+                            LPAREN@1251..1252 "("
+                            VAR_DECL@1252..1257
+                                INT_TY@1252..1255 "int"
+                                WHITESPACE@1255..1256 " "
+                                NAME@1256..1257
+                                    IDENT@1256..1257 "x"
+                            RPAREN@1257..1258 ")"
+                        WHITESPACE@1258..1259 " "
+                        BLOCK_STMT@1259..1360
+                            LBRACK@1259..1260 "{"
+                            WHITESPACE@1260..1269 "\n        "
+                            COMMENT@1269..1278 "// before"
+                            WHITESPACE@1278..1287 "\n        "
+                            VAR_DECL_STMT@1287..1297
+                                VAR_DECL@1287..1296
+                                    INT_TY@1287..1290 "int"
+                                    WHITESPACE@1290..1291 " "
+                                    NAME@1291..1292
+                                        IDENT@1291..1292 "y"
+                                    WHITESPACE@1292..1293 " "
+                                    EQ@1293..1294 "="
+                                    WHITESPACE@1294..1295 " "
+                                    NAME_REF@1295..1296
+                                        IDENT@1295..1296 "x"
+                                SEMICOLON@1296..1297 ";"
+                            WHITESPACE@1297..1306 "\n        "
+                            COMMENT@1306..1316 "// between"
+                            WHITESPACE@1316..1325 "\n        "
+                            RETURN_STMT@1325..1334
+                                RETURN_KW@1325..1331 "return"
+                                WHITESPACE@1331..1332 " "
+                                NAME_REF@1332..1333
+                                    IDENT@1332..1333 "y"
+                                SEMICOLON@1333..1334 ";"
+                            WHITESPACE@1334..1343 "\n        "
+                            COMMENT@1343..1354 "// trailing"
+                            WHITESPACE@1354..1359 "\n    "
+                            RBRACK@1359..1360 "}"
+                SEMICOLON@1360..1361 ";"
+            WHITESPACE@1361..1362 "\n"
+            RBRACK@1362..1363 "}"
+    WHITESPACE@1363..1364 "\n"

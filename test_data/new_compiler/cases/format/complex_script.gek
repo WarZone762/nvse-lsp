@@ -1,14 +1,14 @@
 name complex_script;
 
 // === Script-level globals ===
-int gCount = 0;
-string gStatus = "init";
-ref gPlayer = player;
-array gLog = [];
+int gCount;
+string gStatus;
+ref gPlayer;
+array gLog;
 
-// === Anonymous startup handler ===
+// === Startup handler ===
 
-fn () {
+ScriptEffectStart {
     // === Named utility functions ===
 
     fn clamp (int val, int lo, int hi) {

@@ -398,19 +398,36 @@ impl MatchStmt {
 
 #[derive(Debug, Clone)]
 pub struct MatchArm {
-    pub pat: Pat,
+    pub pat: MatchPat,
     pub block: BlockId,
 }
 
 impl MatchArm {
     pub fn children(&self) -> impl Iterator<Item = HirNode> {
         gen {
-            for child in self.pat.children() {
-                yield child;
+            match self.pat {
+                MatchPat::Default => (),
+                MatchPat::Value(value) => yield HirNode::from(value),
+                MatchPat::Cond { name, cond } => {
+                    yield HirNode::from(name);
+                    yield HirNode::from(cond);
+                }
             }
             yield HirNode::from(self.block);
         }
     }
+}
+
+/// What a match arm is for.
+#[derive(Debug, Clone, Copy)]
+pub enum MatchPat {
+    /// `_`: a value that no other arm takes.
+    Default,
+    /// A value that the matched one is equal to.
+    Value(ExprId),
+    /// `name: cond`: a condition on the matched value, which is in the
+    /// variable `name` for the arm.
+    Cond { name: NameId, cond: ExprId },
 }
 
 #[derive(Debug, Clone)]
@@ -428,7 +445,6 @@ hir_children! {
 
 #[derive(Debug, Clone)]
 pub struct VarDeclStmt {
-    pub export: bool,
     /// One for each name the statement declares.
     pub decls: Vec<VarDeclId>,
     pub node: ast::VarDeclStmt,
@@ -826,21 +842,18 @@ hir_children! {
     child_iter!(stmts)
 }
 
+/// What a `for ... in` declares.
 #[derive(Debug, Clone)]
 pub enum Pat {
-    StrExpr(ExprId),
-    Literal(ExprId),
     VarDecl(VarDeclId),
     Arr(Vec<Pat>),
-    /// `_`, which matches anything and binds nothing.
+    /// `_`, which is a place of an array pattern that declares nothing.
     Wildcard,
 }
 
 impl Pat {
     pub fn children(&self) -> Box<dyn Iterator<Item = HirNode> + '_> {
         match self {
-            Pat::StrExpr(x) => Box::new(iter::once(HirNode::from(*x))),
-            Pat::Literal(x) => Box::new(iter::once(HirNode::from(*x))),
             Pat::VarDecl(x) => Box::new(iter::once(HirNode::from(*x))),
             Pat::Arr(x) => Box::new(x.iter().flat_map(|x| x.children())),
             Pat::Wildcard => Box::new(iter::empty()),
@@ -876,7 +889,8 @@ pub enum VarDeclType {
 impl From<TokenKind> for VarDeclType {
     fn from(value: TokenKind) -> Self {
         match value {
-            TokenKind::INT_TY => Self::Int,
+            // `bool` is another name for `int`.
+            TokenKind::INT_TY | TokenKind::BOOL_TY => Self::Int,
             TokenKind::DOUBLE_TY => Self::Double,
             TokenKind::FLOAT_TY => Self::Float,
             TokenKind::REF_TY => Self::Ref,
@@ -964,6 +978,9 @@ impl LitMap {
 pub enum Literal {
     Number(NumberLiteral),
     Bool(BoolLiteral),
+    /// `null`. NVSE reads it as the number 0, and it is what a reference is
+    /// set to and compared with to say that it is none.
+    Null(ast::Literal),
 }
 
 impl Literal {
@@ -971,6 +988,7 @@ impl Literal {
         match self {
             Literal::Number(x) => &x.node,
             Literal::Bool(x) => &x.node,
+            Literal::Null(x) => x,
         }
     }
 }

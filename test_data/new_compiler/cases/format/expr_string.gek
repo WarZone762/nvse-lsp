@@ -36,18 +36,9 @@ fn () {
     // Nested string (string inside interpolation)
     string s13 = "prefix ${foo("inner")} suffix";
 
-    // Comment between ${ and expr
-    string c1 = "${ /* c */x}";
-
-    // Comment between expr and }
-    string c2 = "${x /* c */}";
-
-    // Comments in both positions
-    string c3 = "${ /* a */x /* b */}";
-
     // Interpolation in call arg
     foo("result: ${x}");
 
-    // Multiple interpolations with comments
-    string c4 = "${ /* a */a} and ${ /* b */b}";
+    // Escapes
+    string e1 = "a\nb\\c\"d";
 }

@@ -17,11 +17,15 @@ fn () {
     int d = (a + b) * (c + d);
 
     // Comment between lparen and expr
-    int r1 = ( /* c */x);
+    int r1 = ( // c
+    x);
 
     // Comment between expr and rparen
-    int r2 = (x /* c */);
+    int r2 = (x // c
+    );
 
     // Comments on both sides
-    int r3 = ( /* a */x /* b */);
+    int r3 = ( // a
+    x // b
+    );
 }

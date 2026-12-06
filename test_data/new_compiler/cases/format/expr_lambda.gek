@@ -39,19 +39,24 @@ fn () {
     };
 
     // Comment between fn keyword and param list
-    ref c1 = fn /* c */ () {};
+    ref c1 = fn // c
+    () {};
 
     // Comment between param list and block
-    ref c2 = fn () /* c */ {};
+    ref c2 = fn () // c
+    {};
 
     // Comment inside param list — before first param
-    ref c3 = fn ( /* c */int x) {};
+    ref c3 = fn ( // c
+    int x) {};
 
     // Comment inside param list — between type and name
-    ref c4 = fn (int /* c */ x) {};
+    ref c4 = fn (int // c
+    x) {};
 
     // Comment inside param list — after last param
-    ref c5 = fn (int x /* c */) {};
+    ref c5 = fn (int x // c
+    ) {};
 
     // Comment in lambda body between stmts
     ref c6 = fn (int x) {

@@ -8,26 +8,21 @@ ref gRef;
 string gString;
 array gArray;
 
-// Script-scope declarations with an initialiser
-int gInitialized = 100;
-string gMessage = "hello";
-ref gPlayer = player;
-
 // Multiple names in a single declaration
 int gA, gB, gC;
 
-// Exported script-scope variables
-export int gExportedInt = 42;
-export string gExportedStr;
-export ref gExportedRef;
+// `bool` is another name for `int`
+bool gFlag;
+
+// A word that is a keyword elsewhere is a name
+int export, version, GameMode;
 
 fn () {
-	// Export inside a block
-	export int localExported = 5;
-
 	// Reference and mutate script-scope vars
 	gInt = 10;
-	gMessage = "world";
+	gString = "world";
 	gA = gB + gC;
-	Message($gExportedInt);
+	gFlag = true;
+	export = version + GameMode;
+	Message($gA);
 }

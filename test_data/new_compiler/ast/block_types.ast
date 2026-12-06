@@ -1,4 +1,4 @@
-SCRIPT@0..449
+SCRIPT@0..424
     NAME_KW@0..4 "name"
     WHITESPACE@4..5 " "
     NAME@5..16
@@ -50,143 +50,142 @@ SCRIPT@0..449
             WHITESPACE@129..130 "\n"
             RBRACK@130..131 "}"
     WHITESPACE@131..133 "\n\n"
-    COMMENT@133..208 "// Block type with a colon-separated primary expression (e.g. event filter)"
-    WHITESPACE@208..209 "\n"
-    BLOCK_TYPE_ITEM@209..259
-        BLOCK_TYPE@209..218 "OnHitWith"
-        COLON@218..219 ":"
-        WHITESPACE@219..220 " "
-        NAME_REF@220..226
-            IDENT@220..226 "player"
-        WHITESPACE@226..227 " "
-        BLOCK_STMT@227..259
-            LBRACK@227..228 "{"
-            WHITESPACE@228..230 "\n\t"
-            EXPR_STMT@230..257
-                CALL_EXPR@230..256
-                    NAME_REF@230..237
-                        IDENT@230..237 "Message"
-                    ARG_LIST@237..256
-                        LPAREN@237..238 "("
-                        STR_EXPR@238..255
-                            QUOTE_DOUBLE@238..239 "\""
-                            STR_SHARD_LITERAL@239..254
-                                STR_SHARD@239..254 "hit with player"
-                            QUOTE_DOUBLE@254..255 "\""
-                        RPAREN@255..256 ")"
-                SEMICOLON@256..257 ";"
-            WHITESPACE@257..258 "\n"
-            RBRACK@258..259 "}"
-    WHITESPACE@259..261 "\n\n"
-    COMMENT@261..313 "// Multiple different block types in the same script"
-    WHITESPACE@313..314 "\n"
-    BLOCK_TYPE_ITEM@314..351
-        BLOCK_TYPE@314..324 "OnActivate"
-        WHITESPACE@324..325 " "
-        BLOCK_STMT@325..351
-            LBRACK@325..326 "{"
-            WHITESPACE@326..328 "\n\t"
-            EXPR_STMT@328..349
-                CALL_EXPR@328..348
-                    NAME_REF@328..335
-                        IDENT@328..335 "Message"
-                    ARG_LIST@335..348
-                        LPAREN@335..336 "("
-                        STR_EXPR@336..347
-                            QUOTE_DOUBLE@336..337 "\""
-                            STR_SHARD_LITERAL@337..346
-                                STR_SHARD@337..346 "activated"
-                            QUOTE_DOUBLE@346..347 "\""
-                        RPAREN@347..348 ")"
-                SEMICOLON@348..349 ";"
-            WHITESPACE@349..350 "\n"
-            RBRACK@350..351 "}"
-    WHITESPACE@351..353 "\n\n"
-    BLOCK_TYPE_ITEM@353..382
-        BLOCK_TYPE@353..360 "OnDeath"
-        WHITESPACE@360..361 " "
-        BLOCK_STMT@361..382
-            LBRACK@361..362 "{"
-            WHITESPACE@362..364 "\n\t"
-            EXPR_STMT@364..380
-                CALL_EXPR@364..379
-                    NAME_REF@364..371
-                        IDENT@364..371 "Message"
-                    ARG_LIST@371..379
-                        LPAREN@371..372 "("
-                        STR_EXPR@372..378
-                            QUOTE_DOUBLE@372..373 "\""
-                            STR_SHARD_LITERAL@373..377
-                                STR_SHARD@373..377 "died"
-                            QUOTE_DOUBLE@377..378 "\""
-                        RPAREN@378..379 ")"
-                SEMICOLON@379..380 ";"
-            WHITESPACE@380..381 "\n"
-            RBRACK@381..382 "}"
-    WHITESPACE@382..384 "\n\n"
-    BLOCK_TYPE_ITEM@384..448
-        BLOCK_TYPE@384..390 "OnLoad"
-        WHITESPACE@390..391 " "
-        BLOCK_STMT@391..448
-            LBRACK@391..392 "{"
-            WHITESPACE@392..394 "\n\t"
-            VAR_DECL_STMT@394..404
-                VAR_DECL@394..403
-                    INT_TY@394..397 "int"
-                    WHITESPACE@397..398 " "
-                    NAME@398..399
-                        IDENT@398..399 "x"
-                    WHITESPACE@399..400 " "
-                    EQ@400..401 "="
-                    WHITESPACE@401..402 " "
-                    LITERAL@402..403
-                        NUMBER@402..403 "1"
-                SEMICOLON@403..404 ";"
-            WHITESPACE@404..406 "\n\t"
-            VAR_DECL_STMT@406..416
-                VAR_DECL@406..415
-                    INT_TY@406..409 "int"
-                    WHITESPACE@409..410 " "
-                    NAME@410..411
-                        IDENT@410..411 "y"
-                    WHITESPACE@411..412 " "
-                    EQ@412..413 "="
-                    WHITESPACE@413..414 " "
-                    LITERAL@414..415
-                        NUMBER@414..415 "2"
-                SEMICOLON@415..416 ";"
-            WHITESPACE@416..418 "\n\t"
-            VAR_DECL_STMT@418..432
-                VAR_DECL@418..431
-                    INT_TY@418..421 "int"
-                    WHITESPACE@421..422 " "
-                    NAME@422..423
-                        IDENT@422..423 "z"
-                    WHITESPACE@423..424 " "
-                    EQ@424..425 "="
-                    WHITESPACE@425..426 " "
-                    BIN_EXPR@426..431
-                        NAME_REF@426..427
-                            IDENT@426..427 "x"
-                        WHITESPACE@427..428 " "
-                        PLUS@428..429 "+"
-                        WHITESPACE@429..430 " "
-                        NAME_REF@430..431
-                            IDENT@430..431 "y"
-                SEMICOLON@431..432 ";"
-            WHITESPACE@432..434 "\n\t"
-            EXPR_STMT@434..446
-                CALL_EXPR@434..445
-                    NAME_REF@434..441
-                        IDENT@434..441 "Message"
-                    ARG_LIST@441..445
-                        LPAREN@441..442 "("
-                        UNARY_EXPR@442..444
-                            DOLLAR@442..443 "$"
-                            NAME_REF@443..444
-                                IDENT@443..444 "z"
-                        RPAREN@444..445 ")"
-                SEMICOLON@445..446 ";"
-            WHITESPACE@446..447 "\n"
-            RBRACK@447..448 "}"
-    WHITESPACE@448..449 "\n"
+    COMMENT@133..183 "// Block type with a parameter (e.g. event filter)"
+    WHITESPACE@183..184 "\n"
+    BLOCK_TYPE_ITEM@184..234
+        BLOCK_TYPE@184..193 "OnHitWith"
+        COLON_2@193..195 "::"
+        NAME_REF@195..201
+            IDENT@195..201 "player"
+        WHITESPACE@201..202 " "
+        BLOCK_STMT@202..234
+            LBRACK@202..203 "{"
+            WHITESPACE@203..205 "\n\t"
+            EXPR_STMT@205..232
+                CALL_EXPR@205..231
+                    NAME_REF@205..212
+                        IDENT@205..212 "Message"
+                    ARG_LIST@212..231
+                        LPAREN@212..213 "("
+                        STR_EXPR@213..230
+                            QUOTE_DOUBLE@213..214 "\""
+                            STR_SHARD_LITERAL@214..229
+                                STR_SHARD@214..229 "hit with player"
+                            QUOTE_DOUBLE@229..230 "\""
+                        RPAREN@230..231 ")"
+                SEMICOLON@231..232 ";"
+            WHITESPACE@232..233 "\n"
+            RBRACK@233..234 "}"
+    WHITESPACE@234..236 "\n\n"
+    COMMENT@236..288 "// Multiple different block types in the same script"
+    WHITESPACE@288..289 "\n"
+    BLOCK_TYPE_ITEM@289..326
+        BLOCK_TYPE@289..299 "OnActivate"
+        WHITESPACE@299..300 " "
+        BLOCK_STMT@300..326
+            LBRACK@300..301 "{"
+            WHITESPACE@301..303 "\n\t"
+            EXPR_STMT@303..324
+                CALL_EXPR@303..323
+                    NAME_REF@303..310
+                        IDENT@303..310 "Message"
+                    ARG_LIST@310..323
+                        LPAREN@310..311 "("
+                        STR_EXPR@311..322
+                            QUOTE_DOUBLE@311..312 "\""
+                            STR_SHARD_LITERAL@312..321
+                                STR_SHARD@312..321 "activated"
+                            QUOTE_DOUBLE@321..322 "\""
+                        RPAREN@322..323 ")"
+                SEMICOLON@323..324 ";"
+            WHITESPACE@324..325 "\n"
+            RBRACK@325..326 "}"
+    WHITESPACE@326..328 "\n\n"
+    BLOCK_TYPE_ITEM@328..357
+        BLOCK_TYPE@328..335 "OnDeath"
+        WHITESPACE@335..336 " "
+        BLOCK_STMT@336..357
+            LBRACK@336..337 "{"
+            WHITESPACE@337..339 "\n\t"
+            EXPR_STMT@339..355
+                CALL_EXPR@339..354
+                    NAME_REF@339..346
+                        IDENT@339..346 "Message"
+                    ARG_LIST@346..354
+                        LPAREN@346..347 "("
+                        STR_EXPR@347..353
+                            QUOTE_DOUBLE@347..348 "\""
+                            STR_SHARD_LITERAL@348..352
+                                STR_SHARD@348..352 "died"
+                            QUOTE_DOUBLE@352..353 "\""
+                        RPAREN@353..354 ")"
+                SEMICOLON@354..355 ";"
+            WHITESPACE@355..356 "\n"
+            RBRACK@356..357 "}"
+    WHITESPACE@357..359 "\n\n"
+    BLOCK_TYPE_ITEM@359..423
+        BLOCK_TYPE@359..365 "OnLoad"
+        WHITESPACE@365..366 " "
+        BLOCK_STMT@366..423
+            LBRACK@366..367 "{"
+            WHITESPACE@367..369 "\n\t"
+            VAR_DECL_STMT@369..379
+                VAR_DECL@369..378
+                    INT_TY@369..372 "int"
+                    WHITESPACE@372..373 " "
+                    NAME@373..374
+                        IDENT@373..374 "x"
+                    WHITESPACE@374..375 " "
+                    EQ@375..376 "="
+                    WHITESPACE@376..377 " "
+                    LITERAL@377..378
+                        NUMBER@377..378 "1"
+                SEMICOLON@378..379 ";"
+            WHITESPACE@379..381 "\n\t"
+            VAR_DECL_STMT@381..391
+                VAR_DECL@381..390
+                    INT_TY@381..384 "int"
+                    WHITESPACE@384..385 " "
+                    NAME@385..386
+                        IDENT@385..386 "y"
+                    WHITESPACE@386..387 " "
+                    EQ@387..388 "="
+                    WHITESPACE@388..389 " "
+                    LITERAL@389..390
+                        NUMBER@389..390 "2"
+                SEMICOLON@390..391 ";"
+            WHITESPACE@391..393 "\n\t"
+            VAR_DECL_STMT@393..407
+                VAR_DECL@393..406
+                    INT_TY@393..396 "int"
+                    WHITESPACE@396..397 " "
+                    NAME@397..398
+                        IDENT@397..398 "z"
+                    WHITESPACE@398..399 " "
+                    EQ@399..400 "="
+                    WHITESPACE@400..401 " "
+                    BIN_EXPR@401..406
+                        NAME_REF@401..402
+                            IDENT@401..402 "x"
+                        WHITESPACE@402..403 " "
+                        PLUS@403..404 "+"
+                        WHITESPACE@404..405 " "
+                        NAME_REF@405..406
+                            IDENT@405..406 "y"
+                SEMICOLON@406..407 ";"
+            WHITESPACE@407..409 "\n\t"
+            EXPR_STMT@409..421
+                CALL_EXPR@409..420
+                    NAME_REF@409..416
+                        IDENT@409..416 "Message"
+                    ARG_LIST@416..420
+                        LPAREN@416..417 "("
+                        UNARY_EXPR@417..419
+                            DOLLAR@417..418 "$"
+                            NAME_REF@418..419
+                                IDENT@418..419 "z"
+                        RPAREN@419..420 ")"
+                SEMICOLON@420..421 ";"
+            WHITESPACE@421..422 "\n"
+            RBRACK@422..423 "}"
+    WHITESPACE@423..424 "\n"

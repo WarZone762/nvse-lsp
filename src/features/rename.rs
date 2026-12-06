@@ -38,7 +38,10 @@ impl Doc<'_> {
         new_name: String,
     ) -> Result<Option<WorkspaceEdit>, RenameError> {
         let Some((symbol, _)) = self.renamed_symbol(pos)? else { return Ok(None) };
-        if !Lexer::new(&new_name).map(|x| x.kind).eq([TokenKind::IDENT, TokenKind::EOF]) {
+        // A word that is a keyword in one place is a name in every other one.
+        let kinds = Lexer::new(&new_name)
+            .map(|x| if x.kind.is_contextual() { TokenKind::IDENT } else { x.kind });
+        if !kinds.eq([TokenKind::IDENT, TokenKind::EOF]) {
             return Err(RenameError::InvalidName(new_name));
         }
 
@@ -205,10 +208,16 @@ mod test {
     fn a_new_name_is_an_identifier() {
         let rename = |new_name: &str| renamed_to(&["name a; fn () { int §x; }"], new_name);
 
-        for new_name in ["", "two words", "1st", "int", "x;", "x // y", "a.b"] {
+        let invalid =
+            ["", "two words", "1", "0xFF", "int", "bool", "null", "_", "x;", "x // y", "a.b"];
+        for new_name in invalid {
             assert_eq!(rename(new_name), Err(RenameError::InvalidName(new_name.into())));
         }
         assert_eq!(rename("счёт_2").unwrap(), ["name a; fn () { int счёт_2; }"]);
+        // A digit starts a name that has a letter which is no hex digit.
+        assert_eq!(rename("1st").unwrap(), ["name a; fn () { int 1st; }"]);
+        // The name of a block type is one only where a block starts.
+        assert_eq!(rename("GameMode").unwrap(), ["name a; fn () { int GameMode; }"]);
     }
 
     #[test]
@@ -218,6 +227,14 @@ mod test {
             "name a; fn () { new(1); }",
             "name new;"
         ]);
+    }
+
+    #[test]
+    fn the_name_of_a_match_arm_is_renamed_in_its_arm() {
+        assert_eq!(
+            renamed("name a; fn () { match (v) { n: §n > 1 -> { n; } n: n < 0 -> { n; } } n; }"),
+            "name a; fn () { match (v) { new: new > 1 -> { new; } n: n < 0 -> { n; } } n; }"
+        );
     }
 
     #[test]

@@ -9,8 +9,8 @@ MenuMode {
 	Message($i);
 }
 
-// Block type with a colon-separated primary expression (e.g. event filter)
-OnHitWith: player {
+// Block type with a parameter (e.g. event filter)
+OnHitWith::player {
 	Message("hit with player");
 }
 

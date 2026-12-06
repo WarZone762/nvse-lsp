@@ -10,6 +10,10 @@ ALOC = "ALOC"
 CLAS = "CLAS"
 LIGH = "LIGH"
 QUST = "QUST"
+# What is typed so far of `name` and of `iStage`, in the tests of a file and
+# of a completion that are still being typed.
+nam = "nam"
+IST = "IST"
 
 [default.extend-words]
 # Short for "literals", next to `prims` in `TySet`.

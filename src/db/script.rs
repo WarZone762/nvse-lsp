@@ -28,6 +28,18 @@ pub struct ScriptDatabase {
     /// The names that are declared again in the scope that already declares
     /// them, which NVSE doesn't compile.
     pub redeclarations: Vec<NameId>,
+    /// The blocks and functions that NVSE doesn't compile next to the ones
+    /// before them.
+    pub item_errors: Vec<ItemError>,
+}
+
+/// What NVSE says of an item, and the characters of the item that say what
+/// it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemError {
+    pub msg: &'static str,
+    pub offset: u32,
+    pub len: u32,
 }
 
 impl ScriptDatabase {
@@ -43,6 +55,7 @@ impl ScriptDatabase {
             syntax_to_hir_map: HashMap::new(),
             scopes: HashMap::new(),
             redeclarations: vec![],
+            item_errors: vec![],
         }
     }
 

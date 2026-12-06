@@ -47,6 +47,13 @@ impl Doc<'_> {
                 ..Default::default()
             }
         });
+        let items = self.script_db.item_errors.iter().map(move |d| Diagnostic {
+            range: range(d.offset, d.len),
+            severity: Some(DiagnosticSeverity::Error),
+            message: d.msg.into(),
+            source: Some("nvse-lsp".into()),
+            ..Default::default()
+        });
         let types = self.type_diagnostics.iter().map(move |d| Diagnostic {
             range: range(d.offset, d.len),
             severity: Some(match d.source {
@@ -66,7 +73,7 @@ impl Doc<'_> {
             ..Default::default()
         });
 
-        syntax.chain(redeclarations).chain(types)
+        syntax.chain(redeclarations).chain(items).chain(types)
     }
 
     pub fn resolve(&self, node: HirNode) -> Option<Symbol> {
@@ -323,7 +330,7 @@ fn fold_drive(mut path: String) -> String {
 #[cfg(test)]
 mod test {
     use tower_lsp_server::gen_lsp_types::{
-        DiagnosticSeverity, Position, Range, TextDocumentItem, Uri,
+        Diagnostic, DiagnosticSeverity, Message, Position, Range, TextDocumentItem, Uri,
     };
 
     use super::{LineIndex, fold_drive};
@@ -350,6 +357,57 @@ mod test {
 
         // The file still parses, which is what it takes to format it.
         assert!(db[file_id].meta.diagnostics.is_empty());
+    }
+
+    /// What the server says of a script that parses, and the line of each.
+    fn item_errors(text: &str) -> Vec<(u32, String)> {
+        let mut db = Database::new();
+        let file_id = db.add_doc(TextDocumentItem {
+            uri: Uri::parse("file://a").unwrap(),
+            language_id: "NVSEScript".into(),
+            version: 0,
+            text: text.into(),
+        });
+        for _ in db.analyze_workspace() {}
+        assert!(db[file_id].meta.diagnostics.is_empty());
+
+        let line = |x: Diagnostic| {
+            assert_eq!(x.severity, Some(DiagnosticSeverity::Error));
+            let Message::String(message) = x.message else { panic!("{:?}", x.message) };
+            (x.range.start.line, message)
+        };
+        let doc = db.doc(file_id);
+        doc.diagnostics().map(line).collect()
+    }
+
+    #[test]
+    fn a_script_is_a_function_or_blocks() {
+        let both = "Cannot have a function block and an event block in the same script";
+        assert_eq!(item_errors("name a;\nfn () {}\nGameMode {}\nOnLoad {}"), [
+            (2, both.into()),
+            (3, both.into())
+        ]);
+        assert_eq!(item_errors("name a;\nGameMode {}\nfn () {}"), [(2, both.into())]);
+        assert_eq!(item_errors("name a;\nFunction {}\nfn () {}"), [(2, both.into())]);
+
+        assert_eq!(item_errors("name a;\nint x;\nfn () {}"), []);
+        assert_eq!(item_errors("name a;\nFunction {}\nGameMode {}\nMenuMode {}"), []);
+    }
+
+    #[test]
+    fn a_script_has_each_block_once() {
+        let twice = "Duplicate block declaration";
+        assert_eq!(item_errors("name a;\nfn () {}\nfn () {}"), [(2, twice.into())]);
+        let blocks = "name a;\nGameMode {}\nOnLoad {}\nGameMode {}";
+        assert_eq!(item_errors(blocks), [(3, twice.into())]);
+        assert_eq!(item_errors("name a;\nMenuMode::1 {}\nMenuMode::1 {}"), [(2, twice.into())]);
+
+        // A block is another one with another parameter, and NVSE goes by
+        // how both are spelled.
+        assert_eq!(item_errors("name a;\nMenuMode {}\nMenuMode::1 {}\nMenuMode::2 {}"), []);
+        assert_eq!(item_errors("name a;\nGameMode {}\ngamemode {}"), []);
+        assert_eq!(item_errors("name a;\nMenuMode::1 {}\nMenuMode::01 {}"), []);
+        assert_eq!(item_errors("name a;\nOnHit::player {}\nOnHit::Player {}"), []);
     }
 
     #[test]

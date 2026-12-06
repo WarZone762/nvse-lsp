@@ -6,8 +6,6 @@ name whitespace_normalization;
 
 // Extra spaces in script header are collapsed: "name  test  ;" -> "name test;"
 
-fn () {}
-
 fn () {
     // Spacing around binary operators
     int a = x + y;

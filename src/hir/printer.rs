@@ -210,7 +210,15 @@ impl Print for MatchStmt {
 
 impl Print for MatchArm {
     fn print(&self, p: &mut Printer<'_>) {
-        self.pat.print(p);
+        match self.pat {
+            MatchPat::Default => p.push("_"),
+            MatchPat::Value(value) => value.print(p),
+            MatchPat::Cond { name, cond } => {
+                name.print(p);
+                p.push(": ");
+                cond.print(p);
+            }
+        }
         p.push(" -> ");
         self.block.print(p);
     }
@@ -227,9 +235,6 @@ impl Print for WhileStmt {
 
 impl Print for VarDeclStmt {
     fn print(&self, p: &mut Printer<'_>) {
-        if self.export {
-            p.push("export ");
-        }
         self.decls.iter().print_delimited(p, ", ");
         p.push(";")
     }
@@ -494,6 +499,7 @@ impl Print for Literal {
         p.push(&match self {
             Literal::Number(x) => x.value.to_string(),
             Literal::Bool(x) => x.value.to_string(),
+            Literal::Null(_) => "null".into(),
         })
     }
 }
@@ -528,8 +534,6 @@ impl Print for VarDeclType {
 impl Print for Pat {
     fn print(&self, p: &mut Printer<'_>) {
         match self {
-            Pat::StrExpr(x) => x.print(p),
-            Pat::Literal(x) => x.print(p),
             Pat::VarDecl(x) => x.print(p),
             Pat::Arr(x) => {
                 p.push("[");

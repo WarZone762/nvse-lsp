@@ -1,18 +1,18 @@
-SCRIPT@0..141
+SCRIPT@0..143
     NAME_KW@0..4 "name"
     WHITESPACE@4..5 " "
     NAME@5..7
         IDENT@5..7 "t7"
     SEMICOLON@7..8 ";"
     WHITESPACE@8..10 "\n\n"
-    FN_DECL_ITEM@10..140
+    FN_DECL_ITEM@10..142
         FN_KW@10..12 "fn"
         WHITESPACE@12..13 " "
         PARAM_LIST@13..15
             LPAREN@13..14 "("
             RPAREN@14..15 ")"
         WHITESPACE@15..16 " "
-        BLOCK_STMT@16..140
+        BLOCK_STMT@16..142
             LBRACK@16..17 "{"
             WHITESPACE@17..22 "\n    "
             EXPR_STMT@22..25
@@ -47,91 +47,95 @@ SCRIPT@0..141
                                 NUMBER@50..51 "4"
                 SEMICOLON@51..52 ";"
             WHITESPACE@52..57 "\n    "
-            EXPR_STMT@57..62
-                UNARY_EXPR@57..61
-                    MINUS_2@57..59 "--"
-                    UNARY_EXPR@59..61
+            EXPR_STMT@57..64
+                UNARY_EXPR@57..63
+                    MINUS@57..58 "-"
+                    WHITESPACE@58..59 " "
+                    UNARY_EXPR@59..63
                         MINUS@59..60 "-"
-                        LITERAL@60..61
-                            NUMBER@60..61 "5"
-                SEMICOLON@61..62 ";"
-            WHITESPACE@62..67 "\n    "
-            EXPR_STMT@67..72
-                UNARY_EXPR@67..71
-                    DOLLAR@67..68 "$"
-                    UNARY_EXPR@68..71
-                        DOLLAR@68..69 "$"
-                        UNARY_EXPR@69..71
-                            DOLLAR@69..70 "$"
-                            LITERAL@70..71
-                                NUMBER@70..71 "6"
-                SEMICOLON@71..72 ";"
-            WHITESPACE@72..78 "\n\n    "
-            EXPR_STMT@78..83
-                UNARY_EXPR@78..82
-                    EXCLAMATION@78..79 "!"
-                    UNARY_EXPR@79..82
-                        MINUS@79..80 "-"
-                        UNARY_EXPR@80..82
-                            DOLLAR@80..81 "$"
-                            LITERAL@81..82
-                                NUMBER@81..82 "7"
-                SEMICOLON@82..83 ";"
-            WHITESPACE@83..88 "\n    "
-            EXPR_STMT@88..93
-                UNARY_EXPR@88..92
-                    EXCLAMATION@88..89 "!"
-                    UNARY_EXPR@89..92
-                        DOLLAR@89..90 "$"
-                        UNARY_EXPR@90..92
-                            MINUS@90..91 "-"
-                            LITERAL@91..92
-                                NUMBER@91..92 "8"
-                SEMICOLON@92..93 ";"
-            WHITESPACE@93..99 "\n\n    "
-            EXPR_STMT@99..104
-                UNARY_EXPR@99..103
-                    MINUS@99..100 "-"
-                    UNARY_EXPR@100..103
-                        DOLLAR@100..101 "$"
-                        UNARY_EXPR@101..103
-                            EXCLAMATION@101..102 "!"
-                            LITERAL@102..103
-                                NUMBER@102..103 "9"
-                SEMICOLON@103..104 ";"
-            WHITESPACE@104..109 "\n    "
-            EXPR_STMT@109..115
-                UNARY_EXPR@109..114
-                    MINUS@109..110 "-"
-                    UNARY_EXPR@110..114
-                        EXCLAMATION@110..111 "!"
-                        UNARY_EXPR@111..114
-                            DOLLAR@111..112 "$"
-                            LITERAL@112..114
-                                NUMBER@112..114 "10"
-                SEMICOLON@114..115 ";"
-            WHITESPACE@115..121 "\n\n    "
-            EXPR_STMT@121..127
-                UNARY_EXPR@121..126
-                    DOLLAR@121..122 "$"
-                    UNARY_EXPR@122..126
-                        MINUS@122..123 "-"
-                        UNARY_EXPR@123..126
-                            EXCLAMATION@123..124 "!"
-                            LITERAL@124..126
-                                NUMBER@124..126 "11"
-                SEMICOLON@126..127 ";"
-            WHITESPACE@127..132 "\n    "
-            EXPR_STMT@132..138
-                UNARY_EXPR@132..137
-                    DOLLAR@132..133 "$"
-                    UNARY_EXPR@133..137
-                        EXCLAMATION@133..134 "!"
-                        UNARY_EXPR@134..137
-                            MINUS@134..135 "-"
-                            LITERAL@135..137
-                                NUMBER@135..137 "12"
-                SEMICOLON@137..138 ";"
-            WHITESPACE@138..139 "\n"
-            RBRACK@139..140 "}"
-    WHITESPACE@140..141 "\n"
+                        WHITESPACE@60..61 " "
+                        UNARY_EXPR@61..63
+                            MINUS@61..62 "-"
+                            LITERAL@62..63
+                                NUMBER@62..63 "5"
+                SEMICOLON@63..64 ";"
+            WHITESPACE@64..69 "\n    "
+            EXPR_STMT@69..74
+                UNARY_EXPR@69..73
+                    DOLLAR@69..70 "$"
+                    UNARY_EXPR@70..73
+                        DOLLAR@70..71 "$"
+                        UNARY_EXPR@71..73
+                            DOLLAR@71..72 "$"
+                            LITERAL@72..73
+                                NUMBER@72..73 "6"
+                SEMICOLON@73..74 ";"
+            WHITESPACE@74..80 "\n\n    "
+            EXPR_STMT@80..85
+                UNARY_EXPR@80..84
+                    EXCLAMATION@80..81 "!"
+                    UNARY_EXPR@81..84
+                        MINUS@81..82 "-"
+                        UNARY_EXPR@82..84
+                            DOLLAR@82..83 "$"
+                            LITERAL@83..84
+                                NUMBER@83..84 "7"
+                SEMICOLON@84..85 ";"
+            WHITESPACE@85..90 "\n    "
+            EXPR_STMT@90..95
+                UNARY_EXPR@90..94
+                    EXCLAMATION@90..91 "!"
+                    UNARY_EXPR@91..94
+                        DOLLAR@91..92 "$"
+                        UNARY_EXPR@92..94
+                            MINUS@92..93 "-"
+                            LITERAL@93..94
+                                NUMBER@93..94 "8"
+                SEMICOLON@94..95 ";"
+            WHITESPACE@95..101 "\n\n    "
+            EXPR_STMT@101..106
+                UNARY_EXPR@101..105
+                    MINUS@101..102 "-"
+                    UNARY_EXPR@102..105
+                        DOLLAR@102..103 "$"
+                        UNARY_EXPR@103..105
+                            EXCLAMATION@103..104 "!"
+                            LITERAL@104..105
+                                NUMBER@104..105 "9"
+                SEMICOLON@105..106 ";"
+            WHITESPACE@106..111 "\n    "
+            EXPR_STMT@111..117
+                UNARY_EXPR@111..116
+                    MINUS@111..112 "-"
+                    UNARY_EXPR@112..116
+                        EXCLAMATION@112..113 "!"
+                        UNARY_EXPR@113..116
+                            DOLLAR@113..114 "$"
+                            LITERAL@114..116
+                                NUMBER@114..116 "10"
+                SEMICOLON@116..117 ";"
+            WHITESPACE@117..123 "\n\n    "
+            EXPR_STMT@123..129
+                UNARY_EXPR@123..128
+                    DOLLAR@123..124 "$"
+                    UNARY_EXPR@124..128
+                        MINUS@124..125 "-"
+                        UNARY_EXPR@125..128
+                            EXCLAMATION@125..126 "!"
+                            LITERAL@126..128
+                                NUMBER@126..128 "11"
+                SEMICOLON@128..129 ";"
+            WHITESPACE@129..134 "\n    "
+            EXPR_STMT@134..140
+                UNARY_EXPR@134..139
+                    DOLLAR@134..135 "$"
+                    UNARY_EXPR@135..139
+                        EXCLAMATION@135..136 "!"
+                        UNARY_EXPR@136..139
+                            MINUS@136..137 "-"
+                            LITERAL@137..139
+                                NUMBER@137..139 "12"
+                SEMICOLON@139..140 ";"
+            WHITESPACE@140..141 "\n"
+            RBRACK@141..142 "}"
+    WHITESPACE@142..143 "\n"

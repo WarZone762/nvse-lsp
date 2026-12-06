@@ -43,14 +43,19 @@ fn () {
     int mixed = a * b + c * d;
 
     // Comment between lhs and operator
-    int r1 = a /* c */ + b;
+    int r1 = a // c
+    + b;
 
     // Comment between operator and rhs
-    int r2 = a + /* c */ b;
+    int r2 = a + // c
+    b;
 
     // Comments on both sides of operator
-    int r3 = a /* lhs */ + /* rhs */ b;
+    int r3 = a // lhs
+    + // rhs
+    b;
 
     // Comment in nested binary
-    int r4 = (a /* c */ + b) * c;
+    int r4 = (a // c
+    + b) * c;
 }

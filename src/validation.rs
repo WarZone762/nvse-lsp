@@ -1,0 +1,252 @@
+//! What the compiler makes of a script that parses, where the parser can't
+//! say it: a rule that goes by the text of a token, which the parser doesn't
+//! have, or no rule at all, where the compiler crashes on what it parses.
+
+use std::sync::Arc;
+
+use itertools::Itertools;
+use tower_lsp_server::gen_lsp_types::DiagnosticSeverity;
+
+use crate::{
+    ast::{self, AstNode},
+    syntax_node::{BlockParam, Node, NodeKind, Token, TokenKind},
+    tree_builder::Diagnostic,
+};
+
+/// What the compiler objects to in a script, on top of the `errors` that the
+/// lexer and the parser have for it.
+pub fn validate(script: &ast::Script, text: &str, errors: &[Diagnostic]) -> Vec<Diagnostic> {
+    let errors = errors.iter().map(|x| x.offset).collect();
+    let mut validator = Validator { text, errors, diagnostics: vec![] };
+
+    let mut nodes = vec![script.syntax()];
+    while let Some(node) = nodes.pop() {
+        validator.node(node);
+        nodes.extend(node.children.iter().rev().filter_map(|x| x.node()));
+    }
+
+    validator.diagnostics
+}
+
+/// The characters that a diagnostic is about.
+type Span = (u32, u32);
+
+fn node_span(node: &Node) -> Span {
+    (node.offset, node.end() - node.offset)
+}
+
+fn token_span(token: &Token) -> Span {
+    (token.offset, token.len)
+}
+
+struct Validator<'a> {
+    text: &'a str,
+    /// Where the lexer and the parser object to the script.
+    errors: Vec<u32>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl Validator<'_> {
+    fn node(&mut self, node: &Arc<Node>) {
+        match node.kind {
+            NodeKind::BLOCK_TYPE_ITEM => self.check(node, Self::block_param),
+            NodeKind::VERSION_DIRECTIVE => self.plugin_version(node),
+            NodeKind::FOR_STMT => self.check(node, Self::stmt_for),
+            NodeKind::MATCH_STMT => self.check(node, Self::stmt_match),
+            NodeKind::EXPR_STMT => self.check(node, Self::show_message),
+            _ => (),
+        }
+    }
+
+    fn check<T: AstNode>(&mut self, node: &Arc<Node>, check: fn(&mut Self, T)) {
+        if let Some(node) = T::cast(node.clone()) {
+            check(self, node);
+        }
+    }
+
+    fn error(&mut self, (offset, len): Span, msg: &str) {
+        self.diagnostics.push(Diagnostic {
+            msg: format!("parsing error: {msg}"),
+            severity: DiagnosticSeverity::Error,
+            offset,
+            len,
+        });
+    }
+
+    /// A warning for what the compiler parses and then crashes on. That is a
+    /// bug of the compiler and no rule of the language, so it is no error: a
+    /// later xNVSE may compile it.
+    fn crash(&mut self, (offset, len): Span, what: &str) {
+        self.diagnostics.push(Diagnostic {
+            msg: format!("xNVSE's compiler crashes on {what}"),
+            severity: DiagnosticSeverity::Warning,
+            offset,
+            len,
+        });
+    }
+
+    /// Each block type has a parameter of its own.
+    fn block_param(&mut self, block: ast::BlockTypeItem) {
+        let Some(block_type) = block.blocktype() else { return };
+        let name = block_type.text(self.text);
+        let Some(expected) = BlockParam::of(&name.to_lowercase()) else { return };
+
+        let param = block.param();
+        let msg = match (expected, &param) {
+            (BlockParam::None, Some(_)) => format!("'{name}' takes no parameter"),
+            (BlockParam::Int, Some(ast::Expr::Literal(x))) if self.is_whole(x) => return,
+            (BlockParam::Int, Some(ast::Expr::Literal(_))) => "expected a whole number".into(),
+            (BlockParam::Int, Some(_)) => "expected a number".into(),
+            (BlockParam::Form { .. }, Some(ast::Expr::Literal(_))) => "expected a name".into(),
+            (BlockParam::Form { required: true }, None) => format!("'{name}' needs a parameter"),
+            _ => return,
+        };
+
+        let span = param.map_or(token_span(&block_type), |x| node_span(x.syntax()));
+        self.error(span, &msg);
+    }
+
+    /// Whether the lexer or the parser objects to something in a node, or to
+    /// what is missing at its end. Then the node doesn't say what it was
+    /// meant to be, and the compiler doesn't get to what is checked here.
+    fn has_error(&self, node: &Node) -> bool {
+        self.errors.iter().any(|x| (node.offset..=node.end()).contains(x))
+    }
+
+    fn is_whole(&self, number: &ast::Literal) -> bool {
+        number.literal().is_some_and(|x| !x.text(self.text).contains('.'))
+    }
+
+    /// NVSE has a major, a minor and a beta version, and any other plugin has
+    /// one number. The name of the plugin is a string without an
+    /// interpolation, and no plugin has an empty one.
+    fn plugin_version(&mut self, directive: &Node) {
+        let nodes = || directive.children.iter().filter_map(|x| x.node());
+        let Some(plugin) = nodes().find_map(|x| ast::StrExpr::cast(x.clone())) else { return };
+        if plugin.rquote().is_none() {
+            return;
+        }
+
+        let name = match plugin.shards().collect_vec().as_slice() {
+            [] => "",
+            [ast::StrShard::Literal(x)] => match x.token() {
+                Some(token) => token.text(self.text),
+                None => return,
+            },
+            _ => {
+                let msg = "the name of a plugin can't have an interpolation";
+                return self.error(node_span(plugin.syntax()), msg);
+            }
+        };
+        if name.is_empty() {
+            return self.error(node_span(plugin.syntax()), "expected the name of a plugin");
+        }
+        if name.eq_ignore_ascii_case("nvse") {
+            return;
+        }
+
+        if let Some(number) = nodes().filter(|x| x.kind == NodeKind::LITERAL).nth(1) {
+            self.error(node_span(number), "the version of a plugin is one number");
+        }
+    }
+
+    /// The passes of the compiler take a `for` to have all of its header, and
+    /// the parser lets it be without the last part.
+    fn stmt_for(&mut self, node: ast::ForStmt) {
+        // The compiler rejects any other header before it gets that far.
+        let is_valid = matches!(node.init(), Some(ast::ForInit::VarDecl(_)))
+            && node.cond().is_some()
+            && node.rparen().is_some()
+            && !self.has_error(node.syntax());
+        if let Some(for_kw) = node.for_kw()
+            && is_valid
+            && node.loop_expr().is_none()
+        {
+            let what = "a 'for' without the last part of its header, which a 'while' does without";
+            self.crash(token_span(&for_kw), what);
+        }
+    }
+
+    /// The compiler makes a chain of `if` of the arms of a match, and takes
+    /// there to be a first one that the default arm is the `else` of.
+    fn stmt_match(&mut self, node: ast::MatchStmt) {
+        let is_whole = node.rbrack().is_some() && !self.has_error(node.syntax());
+        let mut arms = node.arms();
+        if let (Some(match_kw), Some(arm), None) = (node.match_kw(), arms.next(), arms.next())
+            && is_whole
+            && arm.underscore().is_some()
+        {
+            self.crash(token_span(&match_kw), "a 'match' with no arm but its default one");
+        }
+    }
+
+    /// A statement that starts with `ShowMessage` is not a call to NVSE but
+    /// `ShowMessage(message, variable..., duration);`, with the last two left
+    /// out or not. It is a call like any other anywhere else, in parentheses
+    /// too.
+    fn show_message(&mut self, node: ast::ExprStmt) {
+        let Some(first) = node.syntax().first_token() else { return };
+        let is_show_message = first.kind == TokenKind::IDENT
+            && first.text(self.text).eq_ignore_ascii_case("ShowMessage");
+        if !is_show_message || self.has_error(node.syntax()) {
+            return;
+        }
+
+        let call = match node.expr() {
+            Some(ast::Expr::Call(call)) if matches!(call.lhs(), Some(ast::Expr::NameRef(_))) => {
+                call
+            }
+            _ => {
+                let msg =
+                    "a statement that starts with 'ShowMessage' is a call of it, and nothing else";
+                return self.error(token_span(first), msg);
+            }
+        };
+        let Some(arg_list) = call.args() else { return };
+        let args = arg_list.args().collect_vec();
+
+        match args.first() {
+            Some(ast::Expr::NameRef(_)) => (),
+            Some(arg) => {
+                return self.error(node_span(arg.syntax()), "expected the name of a message");
+            }
+            None => return self.error(token_span(first), "expected the name of a message"),
+        }
+
+        for (i, arg) in args.iter().enumerate().skip(1) {
+            let span = node_span(arg.syntax());
+            match arg {
+                // The parser reads the name out of a token that has none.
+                ast::Expr::NameRef(_) => {
+                    let what = "a variable of a 'ShowMessage' statement, which a call in \
+                                parentheses does without: '(ShowMessage(...));'";
+                    return self.crash(span, what);
+                }
+                ast::Expr::Literal(x) if is_number(x) => {
+                    if !self.is_whole(x) {
+                        return self.error(span, "the duration of a message is a whole number");
+                    }
+                    if let Some(next) = args.get(i + 1) {
+                        let msg = "the duration of a message is its last argument";
+                        return self.error(node_span(next.syntax()), msg);
+                    }
+                }
+                _ => return self.error(span, "expected a name or a whole number"),
+            }
+        }
+
+        // A call takes a comma after its last argument, and this doesn't.
+        let is_trivia = |x: &Token| matches!(x.kind, TokenKind::WHITESPACE | TokenKind::COMMENT);
+        let children = arg_list.syntax().children.iter();
+        let mut children = children.filter(|x| !x.token().is_some_and(|x| is_trivia(x))).rev();
+        if let Some(comma) = children.nth(1).and_then(|x| x.token())
+            && comma.kind == TokenKind::COMMA
+        {
+            self.error(token_span(comma), "expected an argument after ','");
+        }
+    }
+}
+
+fn is_number(literal: &ast::Literal) -> bool {
+    literal.literal().is_some_and(|x| matches!(x.kind, TokenKind::NUMBER | TokenKind::NULL))
+}

@@ -99,8 +99,6 @@ struct Formatter<'a> {
     line_start: bool,
     /// Whether a statement is under way, which a line break then continues.
     mid_stmt: bool,
-    /// Whether the `{` of the innermost block is on the line being written.
-    brace_on_line: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -126,7 +124,6 @@ impl<'a> Formatter<'a> {
             newlines: 0,
             line_start: false,
             mid_stmt: false,
-            brace_on_line: false,
         }
     }
 
@@ -177,7 +174,6 @@ impl<'a> Formatter<'a> {
                 for _ in 0..indent {
                     self.out.push_str(&self.indent_unit);
                 }
-                self.brace_on_line = false;
             }
         }
         self.out.push_str(cur.text);
@@ -191,24 +187,18 @@ impl<'a> Formatter<'a> {
         if cur.opens_block() {
             self.indent += 1;
         }
-        if cur.opens_block() || cur.closes_block() {
-            self.brace_on_line = cur.opens_block();
-        }
         self.prev = Some(cur);
         self.newlines = 0;
     }
 
     fn gap(&self, cur: &Tok<'_>) -> Gap {
         let Some(prev) = &self.prev else { return Gap::None };
-        // Nothing but a line break ends a `//` comment.
-        let broken = self.newlines > 0 || prev.is_line_comment();
+        // A comment is all of the line after its `//`.
+        let after_comment = prev.kind == TokenKind::COMMENT;
 
         if cur.closes_block() {
             return if prev.opens_block() {
                 Gap::None
-            } else if self.brace_on_line && !prev.is_line_comment() {
-                // `{ /* nothing */ }`
-                Gap::Space
             } else {
                 Gap::Line { blank: false, indent: self.indent }
             };
@@ -218,23 +208,15 @@ impl<'a> Formatter<'a> {
         let continued = |mid_stmt: bool| self.indent + usize::from(mid_stmt);
 
         if cur.kind == TokenKind::COMMENT {
-            if broken {
+            if self.newlines > 0 || after_comment {
                 Gap::Line { blank, indent: continued(self.mid_stmt) }
-            } else if prev.glues_right() && !cur.is_line_comment() {
-                Gap::None
             } else {
                 Gap::Space
             }
         } else if self.line_start {
             Gap::Line { blank, indent: self.indent }
-        } else if prev.kind == TokenKind::COMMENT {
-            if broken {
-                Gap::Line { blank, indent: continued(self.mid_stmt && !cur.opens_block()) }
-            } else if cur.glues_left() {
-                Gap::None
-            } else {
-                Gap::Space
-            }
+        } else if after_comment {
+            Gap::Line { blank, indent: continued(self.mid_stmt && !cur.opens_block()) }
         } else if glued(prev, cur) {
             Gap::None
         } else {
@@ -260,7 +242,7 @@ fn glued(a: &Tok<'_>, b: &Tok<'_>) -> bool {
     use TokenKind::*;
 
     let tight = |x: &Tok<'_>| {
-        matches!((x.kind, x.parent), (DOT, _) | (COLON_2, N::KV_PAIR) | (COLON, N::BLOCK_TYPE_ITEM))
+        matches!((x.kind, x.parent), (DOT, _) | (COLON_2, N::KV_PAIR | N::BLOCK_TYPE_ITEM))
     };
 
     a.glues_right()
@@ -275,8 +257,14 @@ fn glued(a: &Tok<'_>, b: &Tok<'_>) -> bool {
         || (a.kind == RBRACK && a.parent == N::STR_SHARD_EXPR)
         || matches!(
             (b.kind, b.parent),
-            (LPAREN, N::ARG_LIST) | (LSQ_BRACK, N::SUBSCRIPT_EXPR) | (_, N::POSTFIX_EXPR)
+            (LPAREN, N::ARG_LIST | N::VERSION_DIRECTIVE)
+                | (LSQ_BRACK, N::SUBSCRIPT_EXPR)
+                | (_, N::POSTFIX_EXPR)
+                // The name of a match arm, as in `n: n > 3 -> {}`.
+                | (COLON, N::MATCH_ARM)
         )
+        // `#version`
+        || (a.kind == NUM_SIGN && a.parent == N::VERSION_DIRECTIVE)
         // `fn name()`, but `fn ()`.
         || (b.kind == LPAREN && b.parent == N::PARAM_LIST && a.kind != FN_KW)
         || (a.parent == N::UNARY_EXPR && !fuses(a.text, b.text))
@@ -296,10 +284,6 @@ struct Tok<'a> {
 }
 
 impl Tok<'_> {
-    fn is_line_comment(&self) -> bool {
-        self.kind == TokenKind::COMMENT && self.text.starts_with("//")
-    }
-
     /// Whether the token is a brace with lines of their own between it and
     /// its pair.
     fn is_block_brace(&self) -> bool {
@@ -318,8 +302,7 @@ impl Tok<'_> {
         self.kind == TokenKind::SEMICOLON && self.parent == NodeKind::SCRIPT
     }
 
-    /// Whether nothing separates the token from what follows it, a comment
-    /// included.
+    /// Whether nothing separates the token from what follows it.
     fn glues_right(&self) -> bool {
         match self.kind {
             TokenKind::LPAREN | TokenKind::LSQ_BRACK | TokenKind::DOLLAR_LBRACK => true,
@@ -328,8 +311,7 @@ impl Tok<'_> {
         }
     }
 
-    /// Whether nothing separates the token from what precedes it, a comment
-    /// included.
+    /// Whether nothing separates the token from what precedes it.
     fn glues_left(&self) -> bool {
         match self.kind {
             TokenKind::RPAREN | TokenKind::RSQ_BRACK | TokenKind::COMMA | TokenKind::SEMICOLON => {
@@ -392,8 +374,17 @@ mod test {
         let tokens = Lexer::new(text).collect::<Vec<_>>();
         let mut out = String::new();
         let mut prev = "";
+        // Whether each string and brace that is open is a string.
+        let mut open = vec![];
         for (i, token) in tokens.iter().enumerate() {
             if token.kind != TokenKind::WHITESPACE {
+                match token.kind {
+                    TokenKind::QUOTE_DOUBLE if open.last() == Some(&true) => drop(open.pop()),
+                    TokenKind::QUOTE_DOUBLE => open.push(true),
+                    TokenKind::LBRACK | TokenKind::DOLLAR_LBRACK => open.push(false),
+                    TokenKind::RBRACK => drop(open.pop()),
+                    _ => (),
+                }
                 prev = token.text(text);
                 out.push_str(prev);
                 continue;
@@ -402,6 +393,9 @@ mod test {
             let next = tokens.get(i + 1).map_or("", |x| x.text(text));
             let gaps: &[&str] = if prev.starts_with("//") {
                 &["\n", "\n\n\n", " \n\t"]
+            } else if open.contains(&true) {
+                // An interpolation is on the line of its string.
+                &[" ", "\t  "]
             } else if fuses(prev, next) {
                 &[" ", "\t  ", "\n", "\n\n\n"]
             } else {
@@ -435,7 +429,7 @@ mod test {
     fn token_comparison_sees_what_whitespace_cannot_explain() {
         assert!(same_tokens("x = - -y; // c  \n", "x=- -y;// c\n\n"));
         assert!(!same_tokens("x = - -y;", "x = --y;"));
-        assert!(!same_tokens("foo(a, /* why */ b);", "foo(a, b);"));
+        assert!(!same_tokens("foo(a, // why\n b);", "foo(a, b);"));
         assert!(!same_tokens("int a, b;", "int a;"));
         assert!(!same_tokens("\"a b\"", "\"a  b\""));
     }
@@ -450,29 +444,34 @@ mod test {
     fn every_declared_name_stays() {
         assert_eq!(body("int a,b ,c;"), "int a, b, c;");
         assert_eq!(body("int a, b=2;"), "int a, b = 2;");
-    }
-
-    #[test]
-    fn exports_stay_exported() {
-        assert_eq!(format("name a;\nexport   int x;\n"), "name a;\nexport int x;\n");
-        assert_eq!(body("export int x = 1;"), "export int x = 1;");
+        assert_eq!(body("int a=1,b=2 , c;"), "int a = 1, b = 2, c;");
     }
 
     #[test]
     fn block_types_keep_their_parameter() {
         assert_eq!(
-            format("name a;\nMenuMode : 1012 {\nfoo();\n}\nGameMode{}\n"),
-            "name a;\nMenuMode:1012 {\n    foo();\n}\nGameMode {}\n"
+            format("name a;\nMenuMode :: 1012 {\nfoo();\n}\nGameMode{}\nOnHit::  player{}\n"),
+            "name a;\nMenuMode::1012 {\n    foo();\n}\nGameMode {}\nOnHit::player {}\n"
+        );
+    }
+
+    #[test]
+    fn versions_take_a_line() {
+        assert_eq!(
+            format("name a; # version ( \"nvse\" ,6,3 , 5 ) #version(\"JIP\",57) fn () {}\n"),
+            "name a;\n#version(\"nvse\", 6, 3, 5)\n#version(\"JIP\", 57)\nfn () {}\n"
+        );
+        assert_eq!(
+            format("name a;\n\n#version(\"nvse\", 6) // c\n// d\nint x;\n"),
+            "name a;\n\n#version(\"nvse\", 6) // c\n// d\nint x;\n"
         );
     }
 
     #[test]
     fn for_headers_keep_their_parts_in_place() {
-        assert_eq!(body("for (i = 0;i < 10;i += 1) {}"), "for (i = 0; i < 10; i += 1) {}");
-        assert_eq!(body("for (int i = 0; ; i += 1) {}"), "for (int i = 0;; i += 1) {}");
-        assert_eq!(body("for (; i < 10; i++) {}"), "for (; i < 10; i++) {}");
+        assert_eq!(body("for (int i = 0;i < 10;i += 1) {}"), "for (int i = 0; i < 10; i += 1) {}");
+        assert_eq!(body("for (int i ; i < 10;i++) {}"), "for (int i; i < 10; i++) {}");
         assert_eq!(body("for (int i = 0; i < 10;) {}"), "for (int i = 0; i < 10;) {}");
-        assert_eq!(body("for ( ; ; ) {}"), "for (;;) {}");
         assert_eq!(body("for(int x in arr){}"), "for (int x in arr) {}");
     }
 
@@ -495,29 +494,25 @@ mod test {
             "match (x) {\n    1 -> {}\n    _ -> {\n        foo();\n    }\n}"
         );
         assert_eq!(body("for ([_,int v] in arr) {}"), "for ([_, int v] in arr) {}");
+        assert_eq!(body("for ([ _ , _ ] in arr) {}"), "for ([_, _] in arr) {}");
+    }
+
+    #[test]
+    fn match_arms_keep_their_names() {
+        assert_eq!(
+            body("match (x) {\nn :n>3->{}\ny->{}\n( y+1 ) -> {}\n- 1 -> {}\n}"),
+            "match (x) {\n    n: n > 3 -> {}\n    y -> {}\n    (y + 1) -> {}\n    -1 -> {}\n}"
+        );
     }
 
     #[test]
     fn comments_between_list_elements_stay() {
-        assert_eq!(body("foo(a, /* why */ b);"), "foo(a, /* why */ b);");
-        assert_eq!(body("x = [1, /* two */ 2];"), "x = [1, /* two */ 2];");
+        assert_eq!(body("x = [1, // two\n2];"), "x = [1, // two\n    2];");
         assert_eq!(
-            format("name a;\nfn (int a, /* p */ int b) {}\n"),
-            "name a;\nfn (int a, /* p */ int b) {}\n"
+            format("name a;\nfn (int a, // p\nint b) {}\n"),
+            "name a;\nfn (int a, // p\n    int b) {}\n"
         );
-    }
-
-    #[test]
-    fn comments_inside_brackets_hug_them() {
-        assert_eq!(body("foo( /* c */x /* d */ );"), "foo(/* c */ x /* d */);");
-        assert_eq!(body("x = [ /* c */1,2 /* d */];"), "x = [/* c */ 1, 2 /* d */];");
-        assert_eq!(body("x = { /* c */\"k\"::v /* d */};"), "x = {/* c */ \"k\"::v /* d */};");
-        assert_eq!(
-            body("string s = \"${ /* c */x /* d */ }\";"),
-            "string s = \"${/* c */ x /* d */}\";"
-        );
-        assert_eq!(body("x /* c */++;"), "x /* c */ ++;");
-        assert_eq!(body("x = obj./* c */field;"), "x = obj. /* c */ field;");
+        assert_eq!(body("int a, // one\nb = 2;"), "int a, // one\n    b = 2;");
     }
 
     #[test]
@@ -533,12 +528,12 @@ mod test {
     #[test]
     fn comments_keep_the_line_they_are_on() {
         assert_eq!(
-            body("foo(); // trailing\n\n\n// own line\n/* block */\nbar(); /* end */"),
-            "foo(); // trailing\n\n// own line\n/* block */\nbar(); /* end */"
+            body("foo(); // trailing\n\n\n// own line\n// another\nbar(); // end"),
+            "foo(); // trailing\n\n// own line\n// another\nbar(); // end"
         );
         assert_eq!(
-            body("if (x) {\n// only a comment\n}\nwhile (y) { /* nothing */ }"),
-            "if (x) {\n    // only a comment\n}\nwhile (y) { /* nothing */ }"
+            body("if (x) {\n// only a comment\n}\nwhile (y) { // nothing\n}"),
+            "if (x) {\n    // only a comment\n}\nwhile (y) { // nothing\n}"
         );
         assert_eq!(
             format("name a; // c\n// before\nfn () {\n}\n// after\n"),
@@ -550,8 +545,7 @@ mod test {
     fn operators_are_not_fused() {
         assert_eq!(body("x = - -y;"), "x = - -y;");
         assert_eq!(body("x = a - -b;"), "x = a - -b;");
-        assert_eq!(body("x = a - --b;"), "x = a - --b;");
-        assert_eq!(body("x = - --b;"), "x = - --b;");
+        assert_eq!(body("x = a-- - -b;"), "x = a-- - -b;");
         assert_eq!(body("x = !-b;"), "x = !-b;");
         assert_eq!(body("x = - b;"), "x = -b;");
     }
@@ -573,6 +567,10 @@ mod test {
             "name a;\n\nfn () {\n    foo(1, 2;\n    bar();\n}\n",
             "name a;\n\nfn () {\n    int x = ;\n    important();\n}\n",
             "name a;\n\nsome garbage here\n\nfn () {\n}\n",
+            // The compiler takes none of these.
+            "name a;\n\nfn () {\n    foo(); /* c */\n}\n",
+            "name a;\n\nfn () {\n    ++x;\n}\n",
+            "name a;\n\nMenuMode:1012 {\n}\n",
             "",
         ] {
             assert_eq!(try_format(text), Err(FormatError::SyntaxErrors), "{text}");
@@ -660,7 +658,8 @@ mod test {
     #[test]
     fn expressions() {
         assert_eq!(body("x=a+b*c-d/e%f;"), "x = a + b * c - d / e % f;");
-        assert_eq!(body("x = a . b ( c ) [ d ] . e;"), "x = a.b(c)[d].e;");
+        assert_eq!(body("x = a . b ( c ) [ d ] [ e ];"), "x = a.b(c)[d][e];");
+        assert_eq!(body("x = ( a [ 0 ] ) . b . c ( );"), "x = (a[0]).b.c();");
         assert_eq!(body("x = ( a + b ) * ! c;"), "x = (a + b) * !c;");
         assert_eq!(body("i ++; j --;"), "i++;\nj--;");
         assert_eq!(body("x = \"a${ b + 1 }c${d}\" + \"\";"), "x = \"a${b + 1}c${d}\" + \"\";");
@@ -671,15 +670,11 @@ mod test {
     #[test]
     fn ternaries() {
         assert_eq!(body("x = a?b:c;"), "x = a ? b : c;");
-        assert_eq!(
-            body("x = a ? /* 1 */ b /* 2 */ : /* 3 */ c;"),
-            "x = a ? /* 1 */ b /* 2 */ : /* 3 */ c;"
-        );
+        assert_eq!(body("x = a ? // 1\nb // 2\n: c;"), "x = a ? // 1\n    b // 2\n    : c;");
     }
 
     #[test]
     fn ternaries_without_a_true_branch() {
         assert_eq!(body("x = a  ?  :  b;"), "x = a ?: b;");
-        assert_eq!(body("x = a ? /* 1 */ : /* 2 */ b;"), "x = a ? /* 1 */ : /* 2 */ b;");
     }
 }

@@ -47,25 +47,32 @@ fn () {
     }
 
     // Comment between if keyword and lparen
-    if /* c */ (x) {}
+    if // c
+    (x) {}
 
     // Comment between lparen and condition
-    if ( /* c */x) {}
+    if ( // c
+    x) {}
 
     // Comment between condition and rparen
-    if (x /* c */) {}
+    if (x // c
+    ) {}
 
     // Comment between rparen and true branch
-    if (x) /* c */ {}
+    if (x) // c
+    {}
 
     // Block comment between true branch and else
-    if (x) {} /* c */ else {}
+    if (x) {} // c
+    else {}
 
     // Comment between else keyword and false branch (block)
-    if (x) {} else /* c */ {}
+    if (x) {} else // c
+    {}
 
     // Comment between else keyword and else-if
-    if (x) {} else /* c */ if (y) {}
+    if (x) {} else // c
+    if (y) {}
 
     // Line comment between true branch and else — newline consumed, else on same line
     if (x) {} // line comment

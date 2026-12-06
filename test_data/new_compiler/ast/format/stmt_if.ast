@@ -1,18 +1,18 @@
-SCRIPT@0..1274
+SCRIPT@0..1283
     NAME_KW@0..4 "name"
     WHITESPACE@4..5 " "
     NAME@5..12
         IDENT@5..12 "stmt_if"
     SEMICOLON@12..13 ";"
     WHITESPACE@13..15 "\n\n"
-    FN_DECL_ITEM@15..1273
+    FN_DECL_ITEM@15..1282
         FN_KW@15..17 "fn"
         WHITESPACE@17..18 " "
         PARAM_LIST@18..20
             LPAREN@18..19 "("
             RPAREN@19..20 ")"
         WHITESPACE@20..21 " "
-        BLOCK_STMT@21..1273
+        BLOCK_STMT@21..1282
             LBRACK@21..22 "{"
             WHITESPACE@22..27 "\n    "
             COMMENT@27..52 "// Simple if, empty block"
@@ -285,163 +285,165 @@ SCRIPT@0..1274
             WHITESPACE@611..617 "\n\n    "
             COMMENT@617..657 "// Comment between if keyword and lparen"
             WHITESPACE@657..662 "\n    "
-            IF_STMT@662..679
+            IF_STMT@662..680
                 IF_KW@662..664 "if"
                 WHITESPACE@664..665 " "
-                COMMENT@665..672 "/* c */"
-                WHITESPACE@672..673 " "
-                LPAREN@673..674 "("
-                NAME_REF@674..675
-                    IDENT@674..675 "x"
-                RPAREN@675..676 ")"
-                WHITESPACE@676..677 " "
-                BLOCK_STMT@677..679
-                    LBRACK@677..678 "{"
-                    RBRACK@678..679 "}"
-            WHITESPACE@679..685 "\n\n    "
-            COMMENT@685..724 "// Comment between lparen and condition"
-            WHITESPACE@724..729 "\n    "
-            IF_STMT@729..746
-                IF_KW@729..731 "if"
-                WHITESPACE@731..732 " "
-                LPAREN@732..733 "("
-                WHITESPACE@733..734 " "
-                COMMENT@734..741 "/* c */"
-                NAME_REF@741..742
-                    IDENT@741..742 "x"
-                RPAREN@742..743 ")"
-                WHITESPACE@743..744 " "
-                BLOCK_STMT@744..746
-                    LBRACK@744..745 "{"
-                    RBRACK@745..746 "}"
-            WHITESPACE@746..752 "\n\n    "
-            COMMENT@752..791 "// Comment between condition and rparen"
-            WHITESPACE@791..796 "\n    "
-            IF_STMT@796..813
-                IF_KW@796..798 "if"
-                WHITESPACE@798..799 " "
-                LPAREN@799..800 "("
-                NAME_REF@800..801
-                    IDENT@800..801 "x"
+                COMMENT@665..669 "// c"
+                WHITESPACE@669..674 "\n    "
+                LPAREN@674..675 "("
+                NAME_REF@675..676
+                    IDENT@675..676 "x"
+                RPAREN@676..677 ")"
+                WHITESPACE@677..678 " "
+                BLOCK_STMT@678..680
+                    LBRACK@678..679 "{"
+                    RBRACK@679..680 "}"
+            WHITESPACE@680..686 "\n\n    "
+            COMMENT@686..725 "// Comment between lparen and condition"
+            WHITESPACE@725..730 "\n    "
+            IF_STMT@730..749
+                IF_KW@730..732 "if"
+                WHITESPACE@732..733 " "
+                LPAREN@733..734 "("
+                WHITESPACE@734..735 " "
+                COMMENT@735..739 "// c"
+                WHITESPACE@739..744 "\n    "
+                NAME_REF@744..745
+                    IDENT@744..745 "x"
+                RPAREN@745..746 ")"
+                WHITESPACE@746..747 " "
+                BLOCK_STMT@747..749
+                    LBRACK@747..748 "{"
+                    RBRACK@748..749 "}"
+            WHITESPACE@749..755 "\n\n    "
+            COMMENT@755..794 "// Comment between condition and rparen"
+            WHITESPACE@794..799 "\n    "
+            IF_STMT@799..818
+                IF_KW@799..801 "if"
                 WHITESPACE@801..802 " "
-                COMMENT@802..809 "/* c */"
-                RPAREN@809..810 ")"
-                WHITESPACE@810..811 " "
-                BLOCK_STMT@811..813
-                    LBRACK@811..812 "{"
-                    RBRACK@812..813 "}"
-            WHITESPACE@813..819 "\n\n    "
-            COMMENT@819..860 "// Comment between rparen and true branch"
-            WHITESPACE@860..865 "\n    "
-            IF_STMT@865..882
-                IF_KW@865..867 "if"
-                WHITESPACE@867..868 " "
-                LPAREN@868..869 "("
-                NAME_REF@869..870
-                    IDENT@869..870 "x"
-                RPAREN@870..871 ")"
-                WHITESPACE@871..872 " "
-                COMMENT@872..879 "/* c */"
-                WHITESPACE@879..880 " "
-                BLOCK_STMT@880..882
-                    LBRACK@880..881 "{"
-                    RBRACK@881..882 "}"
-            WHITESPACE@882..888 "\n\n    "
-            COMMENT@888..933 "// Block comment between true branch and else"
-            WHITESPACE@933..938 "\n    "
-            IF_STMT@938..963
-                IF_KW@938..940 "if"
-                WHITESPACE@940..941 " "
-                LPAREN@941..942 "("
-                NAME_REF@942..943
-                    IDENT@942..943 "x"
-                RPAREN@943..944 ")"
-                WHITESPACE@944..945 " "
-                BLOCK_STMT@945..947
-                    LBRACK@945..946 "{"
-                    RBRACK@946..947 "}"
-                WHITESPACE@947..948 " "
-                COMMENT@948..955 "/* c */"
-                WHITESPACE@955..956 " "
-                ELSE_KW@956..960 "else"
-                WHITESPACE@960..961 " "
-                BLOCK_STMT@961..963
-                    LBRACK@961..962 "{"
-                    RBRACK@962..963 "}"
-            WHITESPACE@963..969 "\n\n    "
-            COMMENT@969..1025 "// Comment between else keyword and false branch (block)"
-            WHITESPACE@1025..1030 "\n    "
-            IF_STMT@1030..1055
-                IF_KW@1030..1032 "if"
-                WHITESPACE@1032..1033 " "
-                LPAREN@1033..1034 "("
-                NAME_REF@1034..1035
-                    IDENT@1034..1035 "x"
-                RPAREN@1035..1036 ")"
-                WHITESPACE@1036..1037 " "
-                BLOCK_STMT@1037..1039
-                    LBRACK@1037..1038 "{"
-                    RBRACK@1038..1039 "}"
+                LPAREN@802..803 "("
+                NAME_REF@803..804
+                    IDENT@803..804 "x"
+                WHITESPACE@804..805 " "
+                COMMENT@805..809 "// c"
+                WHITESPACE@809..814 "\n    "
+                RPAREN@814..815 ")"
+                WHITESPACE@815..816 " "
+                BLOCK_STMT@816..818
+                    LBRACK@816..817 "{"
+                    RBRACK@817..818 "}"
+            WHITESPACE@818..824 "\n\n    "
+            COMMENT@824..865 "// Comment between rparen and true branch"
+            WHITESPACE@865..870 "\n    "
+            IF_STMT@870..888
+                IF_KW@870..872 "if"
+                WHITESPACE@872..873 " "
+                LPAREN@873..874 "("
+                NAME_REF@874..875
+                    IDENT@874..875 "x"
+                RPAREN@875..876 ")"
+                WHITESPACE@876..877 " "
+                COMMENT@877..881 "// c"
+                WHITESPACE@881..886 "\n    "
+                BLOCK_STMT@886..888
+                    LBRACK@886..887 "{"
+                    RBRACK@887..888 "}"
+            WHITESPACE@888..894 "\n\n    "
+            COMMENT@894..939 "// Block comment between true branch and else"
+            WHITESPACE@939..944 "\n    "
+            IF_STMT@944..970
+                IF_KW@944..946 "if"
+                WHITESPACE@946..947 " "
+                LPAREN@947..948 "("
+                NAME_REF@948..949
+                    IDENT@948..949 "x"
+                RPAREN@949..950 ")"
+                WHITESPACE@950..951 " "
+                BLOCK_STMT@951..953
+                    LBRACK@951..952 "{"
+                    RBRACK@952..953 "}"
+                WHITESPACE@953..954 " "
+                COMMENT@954..958 "// c"
+                WHITESPACE@958..963 "\n    "
+                ELSE_KW@963..967 "else"
+                WHITESPACE@967..968 " "
+                BLOCK_STMT@968..970
+                    LBRACK@968..969 "{"
+                    RBRACK@969..970 "}"
+            WHITESPACE@970..976 "\n\n    "
+            COMMENT@976..1032 "// Comment between else keyword and false branch (block)"
+            WHITESPACE@1032..1037 "\n    "
+            IF_STMT@1037..1063
+                IF_KW@1037..1039 "if"
                 WHITESPACE@1039..1040 " "
-                ELSE_KW@1040..1044 "else"
-                WHITESPACE@1044..1045 " "
-                COMMENT@1045..1052 "/* c */"
-                WHITESPACE@1052..1053 " "
-                BLOCK_STMT@1053..1055
-                    LBRACK@1053..1054 "{"
-                    RBRACK@1054..1055 "}"
-            WHITESPACE@1055..1061 "\n\n    "
-            COMMENT@1061..1104 "// Comment between else keyword and else-if"
-            WHITESPACE@1104..1109 "\n    "
-            IF_STMT@1109..1141
-                IF_KW@1109..1111 "if"
-                WHITESPACE@1111..1112 " "
-                LPAREN@1112..1113 "("
-                NAME_REF@1113..1114
-                    IDENT@1113..1114 "x"
-                RPAREN@1114..1115 ")"
-                WHITESPACE@1115..1116 " "
-                BLOCK_STMT@1116..1118
-                    LBRACK@1116..1117 "{"
-                    RBRACK@1117..1118 "}"
-                WHITESPACE@1118..1119 " "
-                ELSE_KW@1119..1123 "else"
+                LPAREN@1040..1041 "("
+                NAME_REF@1041..1042
+                    IDENT@1041..1042 "x"
+                RPAREN@1042..1043 ")"
+                WHITESPACE@1043..1044 " "
+                BLOCK_STMT@1044..1046
+                    LBRACK@1044..1045 "{"
+                    RBRACK@1045..1046 "}"
+                WHITESPACE@1046..1047 " "
+                ELSE_KW@1047..1051 "else"
+                WHITESPACE@1051..1052 " "
+                COMMENT@1052..1056 "// c"
+                WHITESPACE@1056..1061 "\n    "
+                BLOCK_STMT@1061..1063
+                    LBRACK@1061..1062 "{"
+                    RBRACK@1062..1063 "}"
+            WHITESPACE@1063..1069 "\n\n    "
+            COMMENT@1069..1112 "// Comment between else keyword and else-if"
+            WHITESPACE@1112..1117 "\n    "
+            IF_STMT@1117..1150
+                IF_KW@1117..1119 "if"
+                WHITESPACE@1119..1120 " "
+                LPAREN@1120..1121 "("
+                NAME_REF@1121..1122
+                    IDENT@1121..1122 "x"
+                RPAREN@1122..1123 ")"
                 WHITESPACE@1123..1124 " "
-                COMMENT@1124..1131 "/* c */"
+                BLOCK_STMT@1124..1126
+                    LBRACK@1124..1125 "{"
+                    RBRACK@1125..1126 "}"
+                WHITESPACE@1126..1127 " "
+                ELSE_KW@1127..1131 "else"
                 WHITESPACE@1131..1132 " "
-                IF_STMT@1132..1141
-                    IF_KW@1132..1134 "if"
-                    WHITESPACE@1134..1135 " "
-                    LPAREN@1135..1136 "("
-                    NAME_REF@1136..1137
-                        IDENT@1136..1137 "y"
-                    RPAREN@1137..1138 ")"
-                    WHITESPACE@1138..1139 " "
-                    BLOCK_STMT@1139..1141
-                        LBRACK@1139..1140 "{"
-                        RBRACK@1140..1141 "}"
-            WHITESPACE@1141..1147 "\n\n    "
-            COMMENT@1147..1229 "// Line comment between true branch and else — newline consumed, else on same line"
-            WHITESPACE@1229..1234 "\n    "
-            IF_STMT@1234..1271
-                IF_KW@1234..1236 "if"
-                WHITESPACE@1236..1237 " "
-                LPAREN@1237..1238 "("
-                NAME_REF@1238..1239
-                    IDENT@1238..1239 "x"
-                RPAREN@1239..1240 ")"
-                WHITESPACE@1240..1241 " "
-                BLOCK_STMT@1241..1243
-                    LBRACK@1241..1242 "{"
-                    RBRACK@1242..1243 "}"
-                WHITESPACE@1243..1244 " "
-                COMMENT@1244..1259 "// line comment"
-                WHITESPACE@1259..1264 "\n    "
-                ELSE_KW@1264..1268 "else"
-                WHITESPACE@1268..1269 " "
-                BLOCK_STMT@1269..1271
-                    LBRACK@1269..1270 "{"
-                    RBRACK@1270..1271 "}"
-            WHITESPACE@1271..1272 "\n"
-            RBRACK@1272..1273 "}"
-    WHITESPACE@1273..1274 "\n"
+                COMMENT@1132..1136 "// c"
+                WHITESPACE@1136..1141 "\n    "
+                IF_STMT@1141..1150
+                    IF_KW@1141..1143 "if"
+                    WHITESPACE@1143..1144 " "
+                    LPAREN@1144..1145 "("
+                    NAME_REF@1145..1146
+                        IDENT@1145..1146 "y"
+                    RPAREN@1146..1147 ")"
+                    WHITESPACE@1147..1148 " "
+                    BLOCK_STMT@1148..1150
+                        LBRACK@1148..1149 "{"
+                        RBRACK@1149..1150 "}"
+            WHITESPACE@1150..1156 "\n\n    "
+            COMMENT@1156..1238 "// Line comment between true branch and else — newline consumed, else on same line"
+            WHITESPACE@1238..1243 "\n    "
+            IF_STMT@1243..1280
+                IF_KW@1243..1245 "if"
+                WHITESPACE@1245..1246 " "
+                LPAREN@1246..1247 "("
+                NAME_REF@1247..1248
+                    IDENT@1247..1248 "x"
+                RPAREN@1248..1249 ")"
+                WHITESPACE@1249..1250 " "
+                BLOCK_STMT@1250..1252
+                    LBRACK@1250..1251 "{"
+                    RBRACK@1251..1252 "}"
+                WHITESPACE@1252..1253 " "
+                COMMENT@1253..1268 "// line comment"
+                WHITESPACE@1268..1273 "\n    "
+                ELSE_KW@1273..1277 "else"
+                WHITESPACE@1277..1278 " "
+                BLOCK_STMT@1278..1280
+                    LBRACK@1278..1279 "{"
+                    RBRACK@1279..1280 "}"
+            WHITESPACE@1280..1281 "\n"
+            RBRACK@1281..1282 "}"
+    WHITESPACE@1282..1283 "\n"

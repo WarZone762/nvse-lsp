@@ -85,6 +85,13 @@ mod test {
     }
 
     #[test]
+    fn the_name_of_a_match_arm_is_defined_in_its_arm() {
+        let text = "name a;\nfn () { match (v) { n: n > 1 -> { §n; } } }";
+        assert_eq!(goto_def(&[text]).unwrap(), "a 1:20-21");
+        assert_eq!(refs(&[text], true), ["a 1:20-21", "a 1:23-24", "a 1:34-35"]);
+    }
+
+    #[test]
     fn names_without_a_file_have_no_definition() {
         assert_eq!(goto_def(&["name a;\nfn () { §GetSelf; }"]), None);
         assert_eq!(goto_def(&["name a;\nfn () { §unknown; }"]), None);

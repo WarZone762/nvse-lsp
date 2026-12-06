@@ -209,7 +209,6 @@ node! {
 node! {
     VarDeclStmt,
     NodeKind::VAR_DECL_STMT,
-    token!(export, TokenKind::EXPORT_KW);
     child!(var_decl, VarDecl);
     token!(semi, TokenKind::SEMICOLON);
 }
@@ -348,7 +347,13 @@ node! {
 node! {
     MatchArm,
     NodeKind::MATCH_ARM,
-    child!(pat, Pat);
+    // `_`, for a value that no other arm takes.
+    token!(underscore, TokenKind::UNDERSCORE);
+    // The name of the matched value in `name: cond`.
+    child!(binding, Name);
+    token!(colon, TokenKind::COLON);
+    // The value of the arm, or its condition after a binding.
+    child!(expr, Expr);
     token!(rarrow, TokenKind::RARROW);
     child!(block, BlockStmt);
 }
@@ -573,23 +578,29 @@ node! {
     token!(rparen, TokenKind::RPAREN);
 }
 
+// What a `for ... in` declares: a variable, or one for the key and one for
+// the value.
 enum_! {
     Pat,
-    Literal(Literal, LITERAL),
-    StrExpr(StrExpr, STR_EXPR),
     VarDecl(VarDecl, VAR_DECL),
     Arr(ArrPat, ARR_PAT),
-    // `_`, which is an identifier to the lexer. Any other name parses as one
-    // too.
-    Wildcard(Name, NAME),
 }
 
 node! {
     ArrPat,
     NodeKind::ARR_PAT,
     token!(lsqbrack, TokenKind::LSQ_BRACK);
-    children!(patts, Pat);
     token!(rsqbrack, TokenKind::RSQ_BRACK);
+}
+
+impl ArrPat {
+    /// The declaration at each place of the pattern, which `_` has none of.
+    pub fn elems(&self) -> impl Iterator<Item = Option<VarDecl>> {
+        self.syntax_node.children.iter().filter_map(|x| match x {
+            NodeOrToken::Node(x) => VarDecl::cast(x.clone()).map(Some),
+            NodeOrToken::Token(x) => (x.kind == TokenKind::UNDERSCORE).then_some(None),
+        })
+    }
 }
 
 node! {
@@ -693,5 +704,5 @@ node! {
 node! {
     Literal,
     NodeKind::LITERAL,
-    token!(literal, TokenKind::NUMBER | TokenKind::BOOL);
+    token!(literal, |x| x.kind.is_literal());
 }

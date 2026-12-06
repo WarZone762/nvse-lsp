@@ -67,8 +67,15 @@ impl Doc<'_> {
         let (mut items, (globals, is_incomplete)) = match prev.filter(|x| x.kind == TokenKind::DOT)
         {
             Some(dot) => {
-                // A `.` after a number is where its fraction starts.
-                if before.next().is_some_and(|x| x.kind == TokenKind::NUMBER) {
+                // A `.` after a number is where its fraction starts. The
+                // digits before it are a name to the lexer until the
+                // fraction is typed.
+                let is_number = |x: &Token| match x.kind {
+                    TokenKind::NUMBER => true,
+                    TokenKind::IDENT => x.text(&self.text).bytes().all(|c| c.is_ascii_digit()),
+                    _ => false,
+                };
+                if before.next().is_some_and(is_number) {
                     return None;
                 }
                 // The name after a `.` is a field, or a command that is
@@ -258,7 +265,9 @@ impl Doc<'_> {
 
 /// Whether a token is a word, which is what a name is while it is typed.
 fn is_word(kind: TokenKind) -> bool {
-    matches!(kind, TokenKind::IDENT | TokenKind::BOOL) || kind.is_keyword() || kind.is_type()
+    matches!(kind, TokenKind::IDENT | TokenKind::BOOL | TokenKind::NULL)
+        || kind.is_keyword()
+        || kind.is_type()
 }
 
 /// What a client sorts a name by: its rank, then the name without case, as
@@ -460,6 +469,10 @@ mod test {
         for stmts in ["// Ge§", "/* Ge§ */", "x = \"Ge§\";", "x = 12§;", "x = 1.§;", "x = 1.§5;"]
         {
             assert_eq!(complete(stmts), None, "{stmts}");
+        }
+        // A name that starts with a digit is no number that is being typed.
+        for stmts in ["x = 3D.§;", "x = 0x1F.§;", "x = 3dNpc.§;"] {
+            assert!(complete(stmts).is_some(), "{stmts}");
         }
     }
 

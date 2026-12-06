@@ -1,398 +1,458 @@
-SCRIPT@0..1105
+SCRIPT@0..1454
     NAME_KW@0..4 "name"
     WHITESPACE@4..5 " "
     NAME@5..16
         IDENT@5..16 "block_types"
     SEMICOLON@16..17 ";"
     WHITESPACE@17..19 "\n\n"
-    COMMENT@19..55 "// All supported block type keywords"
-    WHITESPACE@55..57 "\n\n"
-    BLOCK_TYPE_ITEM@57..68
-        BLOCK_TYPE@57..65 "GameMode"
-        WHITESPACE@65..66 " "
-        BLOCK_STMT@66..68
-            LBRACK@66..67 "{"
-            RBRACK@67..68 "}"
-    WHITESPACE@68..70 "\n\n"
-    BLOCK_TYPE_ITEM@70..81
-        BLOCK_TYPE@70..78 "MenuMode"
-        WHITESPACE@78..79 " "
-        BLOCK_STMT@79..81
-            LBRACK@79..80 "{"
-            RBRACK@80..81 "}"
-    WHITESPACE@81..83 "\n\n"
-    BLOCK_TYPE_ITEM@83..96
-        BLOCK_TYPE@83..93 "OnActivate"
-        WHITESPACE@93..94 " "
-        BLOCK_STMT@94..96
-            LBRACK@94..95 "{"
-            RBRACK@95..96 "}"
-    WHITESPACE@96..98 "\n\n"
-    BLOCK_TYPE_ITEM@98..113
-        BLOCK_TYPE@98..110 "OnActorEquip"
-        WHITESPACE@110..111 " "
-        BLOCK_STMT@111..113
-            LBRACK@111..112 "{"
-            RBRACK@112..113 "}"
-    WHITESPACE@113..115 "\n\n"
-    BLOCK_TYPE_ITEM@115..132
-        BLOCK_TYPE@115..129 "OnActorUnequip"
-        WHITESPACE@129..130 " "
-        BLOCK_STMT@130..132
-            LBRACK@130..131 "{"
-            RBRACK@131..132 "}"
-    WHITESPACE@132..134 "\n\n"
-    BLOCK_TYPE_ITEM@134..142
-        BLOCK_TYPE@134..139 "OnAdd"
-        WHITESPACE@139..140 " "
-        BLOCK_STMT@140..142
-            LBRACK@140..141 "{"
-            RBRACK@141..142 "}"
-    WHITESPACE@142..144 "\n\n"
-    BLOCK_TYPE_ITEM@144..154
-        BLOCK_TYPE@144..151 "OnClose"
-        WHITESPACE@151..152 " "
-        BLOCK_STMT@152..154
-            LBRACK@152..153 "{"
-            RBRACK@153..154 "}"
-    WHITESPACE@154..156 "\n\n"
-    BLOCK_TYPE_ITEM@156..170
-        BLOCK_TYPE@156..167 "OnCombatEnd"
-        WHITESPACE@167..168 " "
-        BLOCK_STMT@168..170
-            LBRACK@168..169 "{"
-            RBRACK@169..170 "}"
-    WHITESPACE@170..172 "\n\n"
-    BLOCK_TYPE_ITEM@172..182
-        BLOCK_TYPE@172..179 "OnDeath"
-        WHITESPACE@179..180 " "
-        BLOCK_STMT@180..182
-            LBRACK@180..181 "{"
-            RBRACK@181..182 "}"
-    WHITESPACE@182..184 "\n\n"
-    BLOCK_TYPE_ITEM@184..211
-        BLOCK_TYPE@184..208 "OnDestructionStageChange"
-        WHITESPACE@208..209 " "
-        BLOCK_STMT@209..211
-            LBRACK@209..210 "{"
-            RBRACK@210..211 "}"
-    WHITESPACE@211..213 "\n\n"
-    BLOCK_TYPE_ITEM@213..222
-        BLOCK_TYPE@213..219 "OnDrop"
-        WHITESPACE@219..220 " "
-        BLOCK_STMT@220..222
-            LBRACK@220..221 "{"
-            RBRACK@221..222 "}"
-    WHITESPACE@222..224 "\n\n"
-    BLOCK_TYPE_ITEM@224..234
-        BLOCK_TYPE@224..231 "OnEquip"
-        WHITESPACE@231..232 " "
-        BLOCK_STMT@232..234
-            LBRACK@232..233 "{"
-            RBRACK@233..234 "}"
-    WHITESPACE@234..236 "\n\n"
-    BLOCK_TYPE_ITEM@236..245
-        BLOCK_TYPE@236..242 "OnFire"
-        WHITESPACE@242..243 " "
-        BLOCK_STMT@243..245
-            LBRACK@243..244 "{"
-            RBRACK@244..245 "}"
-    WHITESPACE@245..247 "\n\n"
-    BLOCK_TYPE_ITEM@247..256
-        BLOCK_TYPE@247..253 "OnGrab"
-        WHITESPACE@253..254 " "
-        BLOCK_STMT@254..256
-            LBRACK@254..255 "{"
-            RBRACK@255..256 "}"
-    WHITESPACE@256..258 "\n\n"
-    BLOCK_TYPE_ITEM@258..266
-        BLOCK_TYPE@258..263 "OnHit"
-        WHITESPACE@263..264 " "
-        BLOCK_STMT@264..266
-            LBRACK@264..265 "{"
-            RBRACK@265..266 "}"
-    WHITESPACE@266..268 "\n\n"
-    BLOCK_TYPE_ITEM@268..280
-        BLOCK_TYPE@268..277 "OnHitWith"
-        WHITESPACE@277..278 " "
-        BLOCK_STMT@278..280
-            LBRACK@278..279 "{"
-            RBRACK@279..280 "}"
-    WHITESPACE@280..282 "\n\n"
-    BLOCK_TYPE_ITEM@282..291
-        BLOCK_TYPE@282..288 "OnLoad"
-        WHITESPACE@288..289 " "
-        BLOCK_STMT@289..291
-            LBRACK@289..290 "{"
-            RBRACK@290..291 "}"
-    WHITESPACE@291..293 "\n\n"
-    BLOCK_TYPE_ITEM@293..312
-        BLOCK_TYPE@293..309 "OnMagicEffectHit"
-        WHITESPACE@309..310 " "
-        BLOCK_STMT@310..312
-            LBRACK@310..311 "{"
-            RBRACK@311..312 "}"
-    WHITESPACE@312..314 "\n\n"
-    BLOCK_TYPE_ITEM@314..325
-        BLOCK_TYPE@314..322 "OnMurder"
-        WHITESPACE@322..323 " "
-        BLOCK_STMT@323..325
-            LBRACK@323..324 "{"
-            RBRACK@324..325 "}"
-    WHITESPACE@325..327 "\n\n"
-    BLOCK_TYPE_ITEM@327..343
-        BLOCK_TYPE@327..340 "OnNPCActivate"
-        WHITESPACE@340..341 " "
-        BLOCK_STMT@341..343
-            LBRACK@341..342 "{"
-            RBRACK@342..343 "}"
-    WHITESPACE@343..345 "\n\n"
-    BLOCK_TYPE_ITEM@345..354
-        BLOCK_TYPE@345..351 "OnOpen"
-        WHITESPACE@351..352 " "
-        BLOCK_STMT@352..354
-            LBRACK@352..353 "{"
-            RBRACK@353..354 "}"
-    WHITESPACE@354..356 "\n\n"
-    BLOCK_TYPE_ITEM@356..374
-        BLOCK_TYPE@356..371 "OnPackageChange"
-        WHITESPACE@371..372 " "
-        BLOCK_STMT@372..374
-            LBRACK@372..373 "{"
-            RBRACK@373..374 "}"
-    WHITESPACE@374..376 "\n\n"
-    BLOCK_TYPE_ITEM@376..392
-        BLOCK_TYPE@376..389 "OnPackageDone"
-        WHITESPACE@389..390 " "
-        BLOCK_STMT@390..392
-            LBRACK@390..391 "{"
-            RBRACK@391..392 "}"
-    WHITESPACE@392..394 "\n\n"
-    BLOCK_TYPE_ITEM@394..411
-        BLOCK_TYPE@394..408 "OnPackageStart"
-        WHITESPACE@408..409 " "
-        BLOCK_STMT@409..411
-            LBRACK@409..410 "{"
-            RBRACK@410..411 "}"
-    WHITESPACE@411..413 "\n\n"
-    BLOCK_TYPE_ITEM@413..425
-        BLOCK_TYPE@413..422 "OnRelease"
-        WHITESPACE@422..423 " "
-        BLOCK_STMT@423..425
-            LBRACK@423..424 "{"
-            RBRACK@424..425 "}"
-    WHITESPACE@425..427 "\n\n"
-    BLOCK_TYPE_ITEM@427..437
-        BLOCK_TYPE@427..434 "OnReset"
-        WHITESPACE@434..435 " "
-        BLOCK_STMT@435..437
-            LBRACK@435..436 "{"
-            RBRACK@436..437 "}"
-    WHITESPACE@437..439 "\n\n"
-    BLOCK_TYPE_ITEM@439..448
-        BLOCK_TYPE@439..445 "OnSell"
-        WHITESPACE@445..446 " "
-        BLOCK_STMT@446..448
-            LBRACK@446..447 "{"
-            RBRACK@447..448 "}"
-    WHITESPACE@448..450 "\n\n"
-    BLOCK_TYPE_ITEM@450..466
-        BLOCK_TYPE@450..463 "OnStartCombat"
-        WHITESPACE@463..464 " "
-        BLOCK_STMT@464..466
-            LBRACK@464..465 "{"
-            RBRACK@465..466 "}"
-    WHITESPACE@466..468 "\n\n"
-    BLOCK_TYPE_ITEM@468..480
-        BLOCK_TYPE@468..477 "OnTrigger"
-        WHITESPACE@477..478 " "
-        BLOCK_STMT@478..480
-            LBRACK@478..479 "{"
-            RBRACK@479..480 "}"
-    WHITESPACE@480..482 "\n\n"
-    BLOCK_TYPE_ITEM@482..499
-        BLOCK_TYPE@482..496 "OnTriggerEnter"
-        WHITESPACE@496..497 " "
-        BLOCK_STMT@497..499
-            LBRACK@497..498 "{"
-            RBRACK@498..499 "}"
-    WHITESPACE@499..501 "\n\n"
-    BLOCK_TYPE_ITEM@501..518
-        BLOCK_TYPE@501..515 "OnTriggerLeave"
-        WHITESPACE@515..516 " "
-        BLOCK_STMT@516..518
-            LBRACK@516..517 "{"
-            RBRACK@517..518 "}"
-    WHITESPACE@518..520 "\n\n"
-    BLOCK_TYPE_ITEM@520..532
-        BLOCK_TYPE@520..529 "OnUnequip"
-        WHITESPACE@529..530 " "
-        BLOCK_STMT@530..532
-            LBRACK@530..531 "{"
-            RBRACK@531..532 "}"
-    WHITESPACE@532..534 "\n\n"
-    BLOCK_TYPE_ITEM@534..546
-        BLOCK_TYPE@534..543 "SayToDone"
-        WHITESPACE@543..544 " "
-        BLOCK_STMT@544..546
-            LBRACK@544..545 "{"
-            RBRACK@545..546 "}"
-    WHITESPACE@546..548 "\n\n"
-    BLOCK_TYPE_ITEM@548..569
-        BLOCK_TYPE@548..566 "ScriptEffectFinish"
-        WHITESPACE@566..567 " "
-        BLOCK_STMT@567..569
-            LBRACK@567..568 "{"
-            RBRACK@568..569 "}"
-    WHITESPACE@569..571 "\n\n"
-    BLOCK_TYPE_ITEM@571..591
-        BLOCK_TYPE@571..588 "ScriptEffectStart"
-        WHITESPACE@588..589 " "
-        BLOCK_STMT@589..591
-            LBRACK@589..590 "{"
-            RBRACK@590..591 "}"
-    WHITESPACE@591..593 "\n\n"
-    BLOCK_TYPE_ITEM@593..614
-        BLOCK_TYPE@593..611 "ScriptEffectUpdate"
-        WHITESPACE@611..612 " "
-        BLOCK_STMT@612..614
-            LBRACK@612..613 "{"
-            RBRACK@613..614 "}"
-    WHITESPACE@614..616 "\n\n"
-    COMMENT@616..639 "// Block type with body"
-    WHITESPACE@639..640 "\n"
-    BLOCK_TYPE_ITEM@640..705
-        BLOCK_TYPE@640..648 "GameMode"
-        WHITESPACE@648..649 " "
-        BLOCK_STMT@649..705
-            LBRACK@649..650 "{"
-            WHITESPACE@650..655 "\n    "
-            VAR_DECL_STMT@655..665
-                VAR_DECL@655..664
-                    INT_TY@655..658 "int"
-                    WHITESPACE@658..659 " "
-                    NAME@659..660
-                        IDENT@659..660 "x"
-                    WHITESPACE@660..661 " "
-                    EQ@661..662 "="
-                    WHITESPACE@662..663 " "
-                    LITERAL@663..664
-                        NUMBER@663..664 "1"
-                SEMICOLON@664..665 ";"
-            WHITESPACE@665..670 "\n    "
-            VAR_DECL_STMT@670..680
-                VAR_DECL@670..679
-                    INT_TY@670..673 "int"
-                    WHITESPACE@673..674 " "
-                    NAME@674..675
-                        IDENT@674..675 "y"
-                    WHITESPACE@675..676 " "
-                    EQ@676..677 "="
-                    WHITESPACE@677..678 " "
-                    LITERAL@678..679
-                        NUMBER@678..679 "2"
-                SEMICOLON@679..680 ";"
-            WHITESPACE@680..685 "\n    "
-            EXPR_STMT@685..703
-                CALL_EXPR@685..702
-                    NAME_REF@685..692
-                        IDENT@685..692 "Message"
-                    ARG_LIST@692..702
-                        LPAREN@692..693 "("
-                        UNARY_EXPR@693..701
-                            DOLLAR@693..694 "$"
-                            PAREN_EXPR@694..701
-                                LPAREN@694..695 "("
-                                BIN_EXPR@695..700
-                                    NAME_REF@695..696
-                                        IDENT@695..696 "x"
-                                    WHITESPACE@696..697 " "
-                                    PLUS@697..698 "+"
-                                    WHITESPACE@698..699 " "
-                                    NAME_REF@699..700
-                                        IDENT@699..700 "y"
-                                RPAREN@700..701 ")"
-                        RPAREN@701..702 ")"
-                SEMICOLON@702..703 ";"
-            WHITESPACE@703..704 "\n"
-            RBRACK@704..705 "}"
-    WHITESPACE@705..707 "\n\n"
-    COMMENT@707..759 "// Block type with comment between keyword and block"
-    WHITESPACE@759..760 "\n"
-    BLOCK_TYPE_ITEM@760..778
-        BLOCK_TYPE@760..767 "OnDeath"
-        WHITESPACE@767..768 " "
-        COMMENT@768..775 "/* c */"
-        WHITESPACE@775..776 " "
-        BLOCK_STMT@776..778
-            LBRACK@776..777 "{"
+    COMMENT@19..93 "// Every block type, once: the ones that are missing here have a body or a"
+    WHITESPACE@93..94 "\n"
+    COMMENT@94..117 "// comment further down"
+    WHITESPACE@117..119 "\n\n"
+    BLOCK_TYPE_ITEM@119..130
+        BLOCK_TYPE@119..127 "MenuMode"
+        WHITESPACE@127..128 " "
+        BLOCK_STMT@128..130
+            LBRACK@128..129 "{"
+            RBRACK@129..130 "}"
+    WHITESPACE@130..132 "\n\n"
+    BLOCK_TYPE_ITEM@132..157
+        BLOCK_TYPE@132..144 "OnActorEquip"
+        COLON_2@144..146 "::"
+        NAME_REF@146..154
+            IDENT@146..154 "SomeItem"
+        WHITESPACE@154..155 " "
+        BLOCK_STMT@155..157
+            LBRACK@155..156 "{"
+            RBRACK@156..157 "}"
+    WHITESPACE@157..159 "\n\n"
+    BLOCK_TYPE_ITEM@159..186
+        BLOCK_TYPE@159..173 "OnActorUnequip"
+        COLON_2@173..175 "::"
+        NAME_REF@175..183
+            IDENT@175..183 "SomeItem"
+        WHITESPACE@183..184 " "
+        BLOCK_STMT@184..186
+            LBRACK@184..185 "{"
+            RBRACK@185..186 "}"
+    WHITESPACE@186..188 "\n\n"
+    BLOCK_TYPE_ITEM@188..196
+        BLOCK_TYPE@188..193 "OnAdd"
+        WHITESPACE@193..194 " "
+        BLOCK_STMT@194..196
+            LBRACK@194..195 "{"
+            RBRACK@195..196 "}"
+    WHITESPACE@196..198 "\n\n"
+    BLOCK_TYPE_ITEM@198..208
+        BLOCK_TYPE@198..205 "OnClose"
+        WHITESPACE@205..206 " "
+        BLOCK_STMT@206..208
+            LBRACK@206..207 "{"
+            RBRACK@207..208 "}"
+    WHITESPACE@208..210 "\n\n"
+    BLOCK_TYPE_ITEM@210..224
+        BLOCK_TYPE@210..221 "OnCombatEnd"
+        WHITESPACE@221..222 " "
+        BLOCK_STMT@222..224
+            LBRACK@222..223 "{"
+            RBRACK@223..224 "}"
+    WHITESPACE@224..226 "\n\n"
+    BLOCK_TYPE_ITEM@226..253
+        BLOCK_TYPE@226..250 "OnDestructionStageChange"
+        WHITESPACE@250..251 " "
+        BLOCK_STMT@251..253
+            LBRACK@251..252 "{"
+            RBRACK@252..253 "}"
+    WHITESPACE@253..255 "\n\n"
+    BLOCK_TYPE_ITEM@255..265
+        BLOCK_TYPE@255..262 "OnEquip"
+        WHITESPACE@262..263 " "
+        BLOCK_STMT@263..265
+            LBRACK@263..264 "{"
+            RBRACK@264..265 "}"
+    WHITESPACE@265..267 "\n\n"
+    BLOCK_TYPE_ITEM@267..276
+        BLOCK_TYPE@267..273 "OnFire"
+        WHITESPACE@273..274 " "
+        BLOCK_STMT@274..276
+            LBRACK@274..275 "{"
+            RBRACK@275..276 "}"
+    WHITESPACE@276..278 "\n\n"
+    BLOCK_TYPE_ITEM@278..287
+        BLOCK_TYPE@278..284 "OnGrab"
+        WHITESPACE@284..285 " "
+        BLOCK_STMT@285..287
+            LBRACK@285..286 "{"
+            RBRACK@286..287 "}"
+    WHITESPACE@287..289 "\n\n"
+    BLOCK_TYPE_ITEM@289..297
+        BLOCK_TYPE@289..294 "OnHit"
+        WHITESPACE@294..295 " "
+        BLOCK_STMT@295..297
+            LBRACK@295..296 "{"
+            RBRACK@296..297 "}"
+    WHITESPACE@297..299 "\n\n"
+    BLOCK_TYPE_ITEM@299..311
+        BLOCK_TYPE@299..308 "OnHitWith"
+        WHITESPACE@308..309 " "
+        BLOCK_STMT@309..311
+            LBRACK@309..310 "{"
+            RBRACK@310..311 "}"
+    WHITESPACE@311..313 "\n\n"
+    BLOCK_TYPE_ITEM@313..332
+        BLOCK_TYPE@313..329 "OnMagicEffectHit"
+        WHITESPACE@329..330 " "
+        BLOCK_STMT@330..332
+            LBRACK@330..331 "{"
+            RBRACK@331..332 "}"
+    WHITESPACE@332..334 "\n\n"
+    BLOCK_TYPE_ITEM@334..345
+        BLOCK_TYPE@334..342 "OnMurder"
+        WHITESPACE@342..343 " "
+        BLOCK_STMT@343..345
+            LBRACK@343..344 "{"
+            RBRACK@344..345 "}"
+    WHITESPACE@345..347 "\n\n"
+    BLOCK_TYPE_ITEM@347..363
+        BLOCK_TYPE@347..360 "OnNPCActivate"
+        WHITESPACE@360..361 " "
+        BLOCK_STMT@361..363
+            LBRACK@361..362 "{"
+            RBRACK@362..363 "}"
+    WHITESPACE@363..365 "\n\n"
+    BLOCK_TYPE_ITEM@365..396
+        BLOCK_TYPE@365..380 "OnPackageChange"
+        COLON_2@380..382 "::"
+        NAME_REF@382..393
+            IDENT@382..393 "SomePackage"
+        WHITESPACE@393..394 " "
+        BLOCK_STMT@394..396
+            LBRACK@394..395 "{"
+            RBRACK@395..396 "}"
+    WHITESPACE@396..398 "\n\n"
+    BLOCK_TYPE_ITEM@398..427
+        BLOCK_TYPE@398..411 "OnPackageDone"
+        COLON_2@411..413 "::"
+        NAME_REF@413..424
+            IDENT@413..424 "SomePackage"
+        WHITESPACE@424..425 " "
+        BLOCK_STMT@425..427
+            LBRACK@425..426 "{"
+            RBRACK@426..427 "}"
+    WHITESPACE@427..429 "\n\n"
+    BLOCK_TYPE_ITEM@429..459
+        BLOCK_TYPE@429..443 "OnPackageStart"
+        COLON_2@443..445 "::"
+        NAME_REF@445..456
+            IDENT@445..456 "SomePackage"
+        WHITESPACE@456..457 " "
+        BLOCK_STMT@457..459
+            LBRACK@457..458 "{"
+            RBRACK@458..459 "}"
+    WHITESPACE@459..461 "\n\n"
+    BLOCK_TYPE_ITEM@461..473
+        BLOCK_TYPE@461..470 "OnRelease"
+        WHITESPACE@470..471 " "
+        BLOCK_STMT@471..473
+            LBRACK@471..472 "{"
+            RBRACK@472..473 "}"
+    WHITESPACE@473..475 "\n\n"
+    BLOCK_TYPE_ITEM@475..485
+        BLOCK_TYPE@475..482 "OnReset"
+        WHITESPACE@482..483 " "
+        BLOCK_STMT@483..485
+            LBRACK@483..484 "{"
+            RBRACK@484..485 "}"
+    WHITESPACE@485..487 "\n\n"
+    BLOCK_TYPE_ITEM@487..496
+        BLOCK_TYPE@487..493 "OnSell"
+        WHITESPACE@493..494 " "
+        BLOCK_STMT@494..496
+            LBRACK@494..495 "{"
+            RBRACK@495..496 "}"
+    WHITESPACE@496..498 "\n\n"
+    BLOCK_TYPE_ITEM@498..514
+        BLOCK_TYPE@498..511 "OnStartCombat"
+        WHITESPACE@511..512 " "
+        BLOCK_STMT@512..514
+            LBRACK@512..513 "{"
+            RBRACK@513..514 "}"
+    WHITESPACE@514..516 "\n\n"
+    BLOCK_TYPE_ITEM@516..528
+        BLOCK_TYPE@516..525 "OnTrigger"
+        WHITESPACE@525..526 " "
+        BLOCK_STMT@526..528
+            LBRACK@526..527 "{"
+            RBRACK@527..528 "}"
+    WHITESPACE@528..530 "\n\n"
+    BLOCK_TYPE_ITEM@530..547
+        BLOCK_TYPE@530..544 "OnTriggerEnter"
+        WHITESPACE@544..545 " "
+        BLOCK_STMT@545..547
+            LBRACK@545..546 "{"
+            RBRACK@546..547 "}"
+    WHITESPACE@547..549 "\n\n"
+    BLOCK_TYPE_ITEM@549..566
+        BLOCK_TYPE@549..563 "OnTriggerLeave"
+        WHITESPACE@563..564 " "
+        BLOCK_STMT@564..566
+            LBRACK@564..565 "{"
+            RBRACK@565..566 "}"
+    WHITESPACE@566..568 "\n\n"
+    BLOCK_TYPE_ITEM@568..580
+        BLOCK_TYPE@568..577 "OnUnequip"
+        WHITESPACE@577..578 " "
+        BLOCK_STMT@578..580
+            LBRACK@578..579 "{"
+            RBRACK@579..580 "}"
+    WHITESPACE@580..582 "\n\n"
+    BLOCK_TYPE_ITEM@582..594
+        BLOCK_TYPE@582..591 "SayToDone"
+        WHITESPACE@591..592 " "
+        BLOCK_STMT@592..594
+            LBRACK@592..593 "{"
+            RBRACK@593..594 "}"
+    WHITESPACE@594..596 "\n\n"
+    BLOCK_TYPE_ITEM@596..617
+        BLOCK_TYPE@596..614 "ScriptEffectFinish"
+        WHITESPACE@614..615 " "
+        BLOCK_STMT@615..617
+            LBRACK@615..616 "{"
+            RBRACK@616..617 "}"
+    WHITESPACE@617..619 "\n\n"
+    BLOCK_TYPE_ITEM@619..639
+        BLOCK_TYPE@619..636 "ScriptEffectStart"
+        WHITESPACE@636..637 " "
+        BLOCK_STMT@637..639
+            LBRACK@637..638 "{"
+            RBRACK@638..639 "}"
+    WHITESPACE@639..641 "\n\n"
+    BLOCK_TYPE_ITEM@641..662
+        BLOCK_TYPE@641..659 "ScriptEffectUpdate"
+        WHITESPACE@659..660 " "
+        BLOCK_STMT@660..662
+            LBRACK@660..661 "{"
+            RBRACK@661..662 "}"
+    WHITESPACE@662..664 "\n\n"
+    BLOCK_TYPE_ITEM@664..675
+        BLOCK_TYPE@664..672 "Function"
+        WHITESPACE@672..673 " "
+        BLOCK_STMT@673..675
+            LBRACK@673..674 "{"
+            RBRACK@674..675 "}"
+    WHITESPACE@675..677 "\n\n"
+    BLOCK_TYPE_ITEM@677..687
+        BLOCK_TYPE@677..684 "Unused2"
+        WHITESPACE@684..685 " "
+        BLOCK_STMT@685..687
+            LBRACK@685..686 "{"
+            RBRACK@686..687 "}"
+    WHITESPACE@687..689 "\n\n"
+    COMMENT@689..712 "// Block type with body"
+    WHITESPACE@712..713 "\n"
+    BLOCK_TYPE_ITEM@713..778
+        BLOCK_TYPE@713..721 "GameMode"
+        WHITESPACE@721..722 " "
+        BLOCK_STMT@722..778
+            LBRACK@722..723 "{"
+            WHITESPACE@723..728 "\n    "
+            VAR_DECL_STMT@728..738
+                VAR_DECL@728..737
+                    INT_TY@728..731 "int"
+                    WHITESPACE@731..732 " "
+                    NAME@732..733
+                        IDENT@732..733 "x"
+                    WHITESPACE@733..734 " "
+                    EQ@734..735 "="
+                    WHITESPACE@735..736 " "
+                    LITERAL@736..737
+                        NUMBER@736..737 "1"
+                SEMICOLON@737..738 ";"
+            WHITESPACE@738..743 "\n    "
+            VAR_DECL_STMT@743..753
+                VAR_DECL@743..752
+                    INT_TY@743..746 "int"
+                    WHITESPACE@746..747 " "
+                    NAME@747..748
+                        IDENT@747..748 "y"
+                    WHITESPACE@748..749 " "
+                    EQ@749..750 "="
+                    WHITESPACE@750..751 " "
+                    LITERAL@751..752
+                        NUMBER@751..752 "2"
+                SEMICOLON@752..753 ";"
+            WHITESPACE@753..758 "\n    "
+            EXPR_STMT@758..776
+                CALL_EXPR@758..775
+                    NAME_REF@758..765
+                        IDENT@758..765 "Message"
+                    ARG_LIST@765..775
+                        LPAREN@765..766 "("
+                        UNARY_EXPR@766..774
+                            DOLLAR@766..767 "$"
+                            PAREN_EXPR@767..774
+                                LPAREN@767..768 "("
+                                BIN_EXPR@768..773
+                                    NAME_REF@768..769
+                                        IDENT@768..769 "x"
+                                    WHITESPACE@769..770 " "
+                                    PLUS@770..771 "+"
+                                    WHITESPACE@771..772 " "
+                                    NAME_REF@772..773
+                                        IDENT@772..773 "y"
+                                RPAREN@773..774 ")"
+                        RPAREN@774..775 ")"
+                SEMICOLON@775..776 ";"
+            WHITESPACE@776..777 "\n"
             RBRACK@777..778 "}"
     WHITESPACE@778..780 "\n\n"
-    COMMENT@780..825 "// Block type with comment inside empty block"
-    WHITESPACE@825..826 "\n"
-    BLOCK_TYPE_ITEM@826..842
-        BLOCK_TYPE@826..832 "OnLoad"
-        WHITESPACE@832..833 " "
-        BLOCK_STMT@833..842
-            LBRACK@833..834 "{"
-            COMMENT@834..841 "/* c */"
-            RBRACK@841..842 "}"
-    WHITESPACE@842..844 "\n\n"
-    COMMENT@844..888 "// Block type with comment before first stmt"
-    WHITESPACE@888..889 "\n"
-    BLOCK_TYPE_ITEM@889..929
-        BLOCK_TYPE@889..899 "OnActivate"
-        WHITESPACE@899..900 " "
-        BLOCK_STMT@900..929
-            LBRACK@900..901 "{"
-            WHITESPACE@901..906 "\n    "
-            COMMENT@906..920 "// before stmt"
-            WHITESPACE@920..925 "\n    "
-            EXPR_STMT@925..927
-                NAME_REF@925..926
-                    IDENT@925..926 "x"
-                SEMICOLON@926..927 ";"
-            WHITESPACE@927..928 "\n"
-            RBRACK@928..929 "}"
-    WHITESPACE@929..931 "\n\n"
-    COMMENT@931..973 "// Block type with comment after last stmt"
-    WHITESPACE@973..974 "\n"
-    BLOCK_TYPE_ITEM@974..1009
-        BLOCK_TYPE@974..980 "OnDrop"
-        WHITESPACE@980..981 " "
-        BLOCK_STMT@981..1009
-            LBRACK@981..982 "{"
-            WHITESPACE@982..987 "\n    "
-            EXPR_STMT@987..989
-                NAME_REF@987..988
-                    IDENT@987..988 "x"
-                SEMICOLON@988..989 ";"
-            WHITESPACE@989..994 "\n    "
-            COMMENT@994..1007 "// after stmt"
-            WHITESPACE@1007..1008 "\n"
-            RBRACK@1008..1009 "}"
-    WHITESPACE@1009..1011 "\n\n"
-    COMMENT@1011..1051 "// Block type with comment between stmts"
-    WHITESPACE@1051..1052 "\n"
-    BLOCK_TYPE_ITEM@1052..1104
-        BLOCK_TYPE@1052..1058 "OnOpen"
-        WHITESPACE@1058..1059 " "
-        BLOCK_STMT@1059..1104
-            LBRACK@1059..1060 "{"
-            WHITESPACE@1060..1065 "\n    "
-            EXPR_STMT@1065..1067
-                NAME_REF@1065..1066
-                    IDENT@1065..1066 "x"
-                SEMICOLON@1066..1067 ";"
-            WHITESPACE@1067..1068 " "
-            COMMENT@1068..1077 "// inline"
-            WHITESPACE@1077..1082 "\n    "
-            COMMENT@1082..1095 "// standalone"
-            WHITESPACE@1095..1100 "\n    "
-            EXPR_STMT@1100..1102
-                NAME_REF@1100..1101
-                    IDENT@1100..1101 "y"
-                SEMICOLON@1101..1102 ";"
-            WHITESPACE@1102..1103 "\n"
-            RBRACK@1103..1104 "}"
-    WHITESPACE@1104..1105 "\n"
+    COMMENT@780..832 "// Block type with comment between keyword and block"
+    WHITESPACE@832..833 "\n"
+    BLOCK_TYPE_ITEM@833..848
+        BLOCK_TYPE@833..840 "OnDeath"
+        WHITESPACE@840..841 " "
+        COMMENT@841..845 "// c"
+        WHITESPACE@845..846 "\n"
+        BLOCK_STMT@846..848
+            LBRACK@846..847 "{"
+            RBRACK@847..848 "}"
+    WHITESPACE@848..850 "\n\n"
+    COMMENT@850..895 "// Block type with comment inside empty block"
+    WHITESPACE@895..896 "\n"
+    BLOCK_TYPE_ITEM@896..910
+        BLOCK_TYPE@896..902 "OnLoad"
+        WHITESPACE@902..903 " "
+        BLOCK_STMT@903..910
+            LBRACK@903..904 "{"
+            COMMENT@904..908 "// c"
+            WHITESPACE@908..909 "\n"
+            RBRACK@909..910 "}"
+    WHITESPACE@910..912 "\n\n"
+    COMMENT@912..956 "// Block type with comment before first stmt"
+    WHITESPACE@956..957 "\n"
+    BLOCK_TYPE_ITEM@957..997
+        BLOCK_TYPE@957..967 "OnActivate"
+        WHITESPACE@967..968 " "
+        BLOCK_STMT@968..997
+            LBRACK@968..969 "{"
+            WHITESPACE@969..974 "\n    "
+            COMMENT@974..988 "// before stmt"
+            WHITESPACE@988..993 "\n    "
+            EXPR_STMT@993..995
+                NAME_REF@993..994
+                    IDENT@993..994 "x"
+                SEMICOLON@994..995 ";"
+            WHITESPACE@995..996 "\n"
+            RBRACK@996..997 "}"
+    WHITESPACE@997..999 "\n\n"
+    COMMENT@999..1041 "// Block type with comment after last stmt"
+    WHITESPACE@1041..1042 "\n"
+    BLOCK_TYPE_ITEM@1042..1077
+        BLOCK_TYPE@1042..1048 "OnDrop"
+        WHITESPACE@1048..1049 " "
+        BLOCK_STMT@1049..1077
+            LBRACK@1049..1050 "{"
+            WHITESPACE@1050..1055 "\n    "
+            EXPR_STMT@1055..1057
+                NAME_REF@1055..1056
+                    IDENT@1055..1056 "x"
+                SEMICOLON@1056..1057 ";"
+            WHITESPACE@1057..1062 "\n    "
+            COMMENT@1062..1075 "// after stmt"
+            WHITESPACE@1075..1076 "\n"
+            RBRACK@1076..1077 "}"
+    WHITESPACE@1077..1079 "\n\n"
+    COMMENT@1079..1119 "// Block type with comment between stmts"
+    WHITESPACE@1119..1120 "\n"
+    BLOCK_TYPE_ITEM@1120..1172
+        BLOCK_TYPE@1120..1126 "OnOpen"
+        WHITESPACE@1126..1127 " "
+        BLOCK_STMT@1127..1172
+            LBRACK@1127..1128 "{"
+            WHITESPACE@1128..1133 "\n    "
+            EXPR_STMT@1133..1135
+                NAME_REF@1133..1134
+                    IDENT@1133..1134 "x"
+                SEMICOLON@1134..1135 ";"
+            WHITESPACE@1135..1136 " "
+            COMMENT@1136..1145 "// inline"
+            WHITESPACE@1145..1150 "\n    "
+            COMMENT@1150..1163 "// standalone"
+            WHITESPACE@1163..1168 "\n    "
+            EXPR_STMT@1168..1170
+                NAME_REF@1168..1169
+                    IDENT@1168..1169 "y"
+                SEMICOLON@1169..1170 ";"
+            WHITESPACE@1170..1171 "\n"
+            RBRACK@1171..1172 "}"
+    WHITESPACE@1172..1174 "\n\n"
+    COMMENT@1174..1217 "// Block type with a number for a parameter"
+    WHITESPACE@1217..1218 "\n"
+    BLOCK_TYPE_ITEM@1218..1235
+        BLOCK_TYPE@1218..1226 "MenuMode"
+        COLON_2@1226..1228 "::"
+        LITERAL@1228..1232
+            NUMBER@1228..1232 "1012"
+        WHITESPACE@1232..1233 " "
+        BLOCK_STMT@1233..1235
+            LBRACK@1233..1234 "{"
+            RBRACK@1234..1235 "}"
+    WHITESPACE@1235..1237 "\n\n"
+    COMMENT@1237..1278 "// Block type with a name for a parameter"
+    WHITESPACE@1278..1279 "\n"
+    BLOCK_TYPE_ITEM@1279..1311
+        BLOCK_TYPE@1279..1288 "OnHitWith"
+        COLON_2@1288..1290 "::"
+        NAME_REF@1290..1300
+            IDENT@1290..1300 "SomeWeapon"
+        WHITESPACE@1300..1301 " "
+        BLOCK_STMT@1301..1311
+            LBRACK@1301..1302 "{"
+            WHITESPACE@1302..1307 "\n    "
+            EXPR_STMT@1307..1309
+                NAME_REF@1307..1308
+                    IDENT@1307..1308 "x"
+                SEMICOLON@1308..1309 ";"
+            WHITESPACE@1309..1310 "\n"
+            RBRACK@1310..1311 "}"
+    WHITESPACE@1311..1313 "\n\n"
+    COMMENT@1313..1361 "// Block type with comments around its parameter"
+    WHITESPACE@1361..1362 "\n"
+    BLOCK_TYPE_ITEM@1362..1388
+        BLOCK_TYPE@1362..1371 "OnTrigger"
+        WHITESPACE@1371..1372 " "
+        COMMENT@1372..1376 "// c"
+        WHITESPACE@1376..1377 "\n"
+        COLON_2@1377..1379 "::"
+        NAME_REF@1379..1385
+            IDENT@1379..1385 "player"
+        WHITESPACE@1385..1386 " "
+        BLOCK_STMT@1386..1388
+            LBRACK@1386..1387 "{"
+            RBRACK@1387..1388 "}"
+    WHITESPACE@1388..1390 "\n\n"
+    BLOCK_TYPE_ITEM@1390..1421
+        BLOCK_TYPE@1390..1404 "OnTriggerEnter"
+        COLON_2@1404..1406 "::"
+        WHITESPACE@1406..1407 " "
+        COMMENT@1407..1411 "// c"
+        WHITESPACE@1411..1412 "\n"
+        NAME_REF@1412..1418
+            IDENT@1412..1418 "player"
+        WHITESPACE@1418..1419 " "
+        BLOCK_STMT@1419..1421
+            LBRACK@1419..1420 "{"
+            RBRACK@1420..1421 "}"
+    WHITESPACE@1421..1423 "\n\n"
+    BLOCK_TYPE_ITEM@1423..1453
+        BLOCK_TYPE@1423..1437 "OnTriggerLeave"
+        COLON_2@1437..1439 "::"
+        NAME_REF@1439..1445
+            IDENT@1439..1445 "player"
+        WHITESPACE@1445..1446 " "
+        COMMENT@1446..1450 "// c"
+        WHITESPACE@1450..1451 "\n"
+        BLOCK_STMT@1451..1453
+            LBRACK@1451..1452 "{"
+            RBRACK@1452..1453 "}"
+    WHITESPACE@1453..1454 "\n"

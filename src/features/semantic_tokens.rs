@@ -113,14 +113,18 @@ static LEGEND: &[SemanticTokenTypes] = &[
     SemanticTokenTypes::Variable,
     SemanticTokenTypeCustom::BOOLEAN,
     SemanticTokenTypeCustom::ESCAPE_SEQUENCE,
+    SemanticTokenTypeCustom::NULL,
     SemanticTokenTypeCustom::PUNCTUATION,
 ];
 
+/// The token types that LSP has no name for. A client knows them by what its
+/// extension says of them: `vscode/package.json` and `nvse-lsp.nvim`.
 pub struct SemanticTokenTypeCustom;
 
 impl SemanticTokenTypeCustom {
     pub const BOOLEAN: SemanticTokenTypes = SemanticTokenTypes::new("boolean");
     pub const ESCAPE_SEQUENCE: SemanticTokenTypes = SemanticTokenTypes::new("escapeSequence");
+    pub const NULL: SemanticTokenTypes = SemanticTokenTypes::new("null");
     pub const PUNCTUATION: SemanticTokenTypes = SemanticTokenTypes::new("punctuation");
 }
 
@@ -205,13 +209,14 @@ mod test {
     }
 
     #[test]
-    fn a_backslash_ends_a_line() {
+    fn a_string_ends_with_a_line_that_a_backslash_ends() {
         let line = [(0, 1, "variable"), (2, 1, "operator"), (4, 1, "string"), (5, 3, "string")];
         let escape = (8, 1, "escapeSequence");
 
         let text = "name a; fn () {\nx = \"abc\\\ndef\";\n}";
         assert_eq!(tokens(text, 1), [&line[..], &[escape]].concat());
-        assert_eq!(tokens(text, 2), [(0, 3, "string"), (3, 1, "string"), (4, 1, "punctuation")]);
+        // The next line is code, and its quote starts another string.
+        assert_eq!(tokens(text, 2), [(0, 3, "variable"), (3, 1, "string"), (4, 1, "string")]);
 
         // The same line while it is being typed.
         assert_eq!(tokens("name a; fn () {\nx = \"abc\\", 1), [&line[..], &[escape]].concat());
@@ -229,6 +234,21 @@ mod test {
             (13, 1, "string"),
             (14, 1, "string"),
             (15, 1, "punctuation"),
+        ]);
+    }
+
+    #[test]
+    fn null_is_no_boolean() {
+        let text = "name a; fn () {\nx = true; r = NULL;\n}";
+        assert_eq!(tokens(text, 1), [
+            (0, 1, "variable"),
+            (2, 1, "operator"),
+            (4, 4, "boolean"),
+            (8, 1, "punctuation"),
+            (10, 1, "variable"),
+            (12, 1, "operator"),
+            (14, 4, "null"),
+            (18, 1, "punctuation"),
         ]);
     }
 

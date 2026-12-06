@@ -18,20 +18,24 @@ fn () {
     // Method call chain
     obj.method(a, b);
 
-    // Call on call result
-    foo()(x);
+    // Call of a method on a call result
+    foo().bar(x);
 
     // Comment between callee and arg list
-    foo /* c */(x);
+    foo // c
+    (x);
 
     // Comment before first arg
-    foo( /* c */x);
+    foo( // c
+    x);
 
     // Comment after last arg
-    foo(x /* c */);
+    foo(x // c
+    );
 
     // Comment between args — only end-of-args comment survives (between-arg comments are dropped)
-    foo(a, b /* c */);
+    foo(a, b // c
+    );
 
     // === Field access ===
 
@@ -45,10 +49,12 @@ fn () {
     int z = foo().field;
 
     // Comment between lhs and dot
-    int r1 = obj /* c */.field;
+    int r1 = obj // c
+    .field;
 
     // Comment between dot and field name
-    int r2 = obj./* c */field;
+    int r2 = obj.// c
+    field;
 
     // === Subscript ===
 
@@ -65,21 +71,24 @@ fn () {
     int s4 = arr[arr[0]];
 
     // Comment between lhs and opening bracket
-    int r3 = arr /* c */[0];
+    int r3 = arr // c
+    [0];
 
     // Comment between opening bracket and index
-    int r4 = arr[ /* c */0];
+    int r4 = arr[ // c
+    0];
 
     // Comment between index and closing bracket
-    int r5 = arr[0 /* c */];
+    int r5 = arr[0 // c
+    ];
 
     // === Combined ===
 
     // Call result subscripted
     int r6 = foo()[0];
 
-    // Field of subscript result
-    int r7 = arr[0].field;
+    // Field of subscript result, which takes parentheses
+    int r7 = (arr[0]).field;
 
     // Subscript of field
     int r8 = obj.arr[0];

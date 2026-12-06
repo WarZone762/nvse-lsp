@@ -91,24 +91,50 @@ mod test {
     #[test]
     fn a_script_can_be_typed() {
         let text = r#"name Скрипт;
-int count = 0;
+#version("nvse", 6, 3, 5)
+int count, total;
 fn () {
 fn helper(int a, array arr) {
     for (int i = 0; i < a; i++) { count += arr[i] * -2; }
     for ([int k, _] in arr) { if (k in [1, 2] && !-$k) { continue; } else if (k not in arr) { break; } }
-    match (a) { 1 -> { return "a\tb ${count + 1} мир\
-"; } _ -> {} }
+    match (a) { 1 -> { return "a\nb ${count + 1} мир\\"; } n: n > 0xFF -> {} _ -> {} }
     счёт = count ? {1::2} : player.GetAV("Health");
     ref f = fn (string s) -> s + "привет" + player; // конец
     while (count) { count--; }
 };
 helper(1, [2]);
 }
-GameMode { count = 0; /* ок */ }
+GameMode { count = null; // ок
+}
+MenuMode::1012 {}
 "#;
         // The whole script parses, which is what it takes for the formatter
         // to run on it.
         assert!(parse_str(text).1.is_empty());
+
+        for (end, _) in text.char_indices() {
+            open(&text[..end]);
+        }
+        open(text);
+    }
+
+    #[test]
+    fn a_script_with_errors_can_be_typed() {
+        // What the compiler rejects is still a script to the server.
+        let text = r#"name OnSell;
+#version("nvse" 6)
+int count = 0;
+fn () {
+    /* ок */ string s = "a\tb ${count +
+1} мир\
+";
+    ++count; x = +count; y = [1 2,]; f()().g[0].h++ ++;
+    for (i = 0;; ) { match (i) { int n -> {} _ -> {} _ -> {} } }
+    for ([[int k], int v, int w] in a) {}
+};
+MenuMode:1012 { /* не закрыт
+"#;
+        assert!(!parse_str(text).1.is_empty());
 
         for (end, _) in text.char_indices() {
             open(&text[..end]);

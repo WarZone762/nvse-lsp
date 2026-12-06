@@ -14,19 +14,27 @@ fn () {
     foo(x ? a : b);
 
     // Comment between condition and question mark
-    int r1 = x /* c */ ? y : z;
+    int r1 = x // c
+    ? y : z;
 
     // Comment between question mark and true branch
-    int r2 = x ? /* c */ y : z;
+    int r2 = x ? // c
+    y : z;
 
     // Comment between true branch and colon
-    int r3 = x ? y /* c */ : z;
+    int r3 = x ? y // c
+    : z;
 
     // Comment between colon and false branch
-    int r4 = x ? y : /* c */ z;
+    int r4 = x ? y : // c
+    z;
 
     // Comments on all sides
-    int r5 = x /* a */ ? /* b */ y /* c */ : /* d */ z;
+    int r5 = x // a
+    ? // b
+    y // c
+    : // d
+    z;
 
     // Ternary in assignment
     x = flag ? a : b;

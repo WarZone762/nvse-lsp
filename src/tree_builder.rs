@@ -6,8 +6,9 @@ use tower_lsp_server::gen_lsp_types::DiagnosticSeverity;
 use crate::{
     ast::{self, AstNode},
     lexer::Lexer,
-    parser::{DiagnosticAt, Event, parse},
+    parser::{DiagnosticAt, Event, Input, parse},
     syntax_node::{Node, NodeKind, NodeOrToken, Token, TokenKind},
+    validation::validate,
 };
 
 pub fn generate_ast(text: &str) -> String {
@@ -17,11 +18,27 @@ pub fn generate_ast(text: &str) -> String {
 }
 
 pub fn parse_str(string: &str) -> (ast::Script, Vec<Diagnostic>) {
-    let tokens = Lexer::new(string).collect_vec();
+    let mut lexer = Lexer::new(string);
+    let tokens = lexer.by_ref().collect_vec();
 
-    let (root, diagnostics) =
-        output_to_tree(process_events(parse(tokens.iter().map(|x| x.kind).collect())), tokens);
-    (AstNode::cast(root).expect("first node of a file is not a Script"), diagnostics)
+    let input = Input::new(tokens.iter().map(|x| x.kind), lexer.string_ends());
+    let (root, parsed) = output_to_tree(process_events(parse(input)), tokens);
+    let script = ast::Script::cast(root).expect("first node of a file is not a Script");
+    // The lexer's come before the parser's for the same place, which they
+    // are the reason for: a string that ends with its line has things open.
+    let lexed = lexer.into_errors().into_iter().map(|x| Diagnostic {
+        msg: format!("parsing error: {}", x.msg),
+        severity: DiagnosticSeverity::Error,
+        offset: x.offset,
+        len: x.len,
+    });
+    let mut diagnostics = lexed.chain(parsed).collect_vec();
+    let validated = validate(&script, string, &diagnostics);
+    diagnostics.extend(validated);
+    // The parser's are in the order of the text, and the sort keeps them so.
+    diagnostics.sort_by_key(|x| x.offset);
+
+    (script, diagnostics)
 }
 
 pub fn output_to_tree(output: Vec<Event>, tokens: Vec<Token>) -> (Arc<Node>, Vec<Diagnostic>) {
@@ -110,13 +127,21 @@ impl TreeBuilder {
 pub struct TriviaBuilder {
     tokens: Vec<Token>,
     token_pos: usize,
+    /// Where the last token ends that the parser took.
+    gap: u32,
     diagnostics: Vec<Diagnostic>,
     tree_builder: TreeBuilder,
 }
 
 impl TriviaBuilder {
     pub fn new(tokens: Vec<Token>) -> Self {
-        Self { tokens, token_pos: 0, diagnostics: vec![], tree_builder: TreeBuilder::default() }
+        Self {
+            tokens,
+            token_pos: 0,
+            gap: 0,
+            diagnostics: vec![],
+            tree_builder: TreeBuilder::default(),
+        }
     }
 
     pub fn process(mut self, events: Vec<Event>) -> (Arc<Node>, Vec<Diagnostic>) {
@@ -124,7 +149,7 @@ impl TriviaBuilder {
             match e {
                 Event::Start(kind, _) => self.start_node(kind),
                 Event::Diagnostic(msg, severity, at) => self.diagnostic(msg, severity, at),
-                Event::Token(_) => self.token(),
+                Event::Token(kind) => self.token(kind),
                 Event::Finish => self.finish_node(false),
             }
         }
@@ -133,8 +158,12 @@ impl TriviaBuilder {
         self.finish()
     }
 
-    fn token(&mut self) {
+    /// Adds the next token of the lexer as the kind that the parser took it
+    /// for, which is another one for a word that is only a keyword in places.
+    fn token(&mut self, kind: TokenKind) {
         self.attach_trivia();
+        self.tokens[self.token_pos].kind = kind;
+        self.gap = self.tokens[self.token_pos].end();
         self.do_token();
     }
 
@@ -155,7 +184,8 @@ impl TriviaBuilder {
         let rest = self.tokens.get(self.token_pos..).unwrap_or_default();
         // The token that the parser is at comes after the trivia that isn't
         // in the tree yet. The end of the file has none, and a diagnostic for
-        // it is where one for a gap is.
+        // it is where one for a gap is: after the last token, before the
+        // trivia that follows it, whether that is in the tree yet or not.
         let token = match at {
             DiagnosticAt::Token => {
                 rest.iter().find(|x| !is_trivia(x.kind)).filter(|x| x.kind != TokenKind::EOF)
@@ -164,7 +194,7 @@ impl TriviaBuilder {
         };
         let (offset, len) = match token {
             Some(token) => (token.offset, token.len),
-            None => (rest.first().or(self.tokens.last()).map_or(0, |x| x.offset), 1),
+            None => (self.gap, 1),
         };
 
         self.diagnostics.push(Diagnostic { msg, severity, offset, len });

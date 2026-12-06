@@ -1,18 +1,18 @@
-SCRIPT@0..724
+SCRIPT@0..732
     NAME_KW@0..4 "name"
     WHITESPACE@4..5 " "
     NAME@5..17
         IDENT@5..17 "expr_ternary"
     SEMICOLON@17..18 ";"
     WHITESPACE@18..20 "\n\n"
-    FN_DECL_ITEM@20..723
+    FN_DECL_ITEM@20..731
         FN_KW@20..22 "fn"
         WHITESPACE@22..23 " "
         PARAM_LIST@23..25
             LPAREN@23..24 "("
             RPAREN@24..25 ")"
         WHITESPACE@25..26 " "
-        BLOCK_STMT@26..723
+        BLOCK_STMT@26..731
             LBRACK@26..27 "{"
             WHITESPACE@27..32 "\n    "
             COMMENT@32..49 "// Simple ternary"
@@ -144,8 +144,8 @@ SCRIPT@0..724
             WHITESPACE@256..262 "\n\n    "
             COMMENT@262..308 "// Comment between condition and question mark"
             WHITESPACE@308..313 "\n    "
-            VAR_DECL_STMT@313..340
-                VAR_DECL@313..339
+            VAR_DECL_STMT@313..341
+                VAR_DECL@313..340
                     INT_TY@313..316 "int"
                     WHITESPACE@316..317 " "
                     NAME@317..319
@@ -153,164 +153,164 @@ SCRIPT@0..724
                     WHITESPACE@319..320 " "
                     EQ@320..321 "="
                     WHITESPACE@321..322 " "
-                    TERNARY_EXPR@322..339
+                    TERNARY_EXPR@322..340
                         NAME_REF@322..323
                             IDENT@322..323 "x"
                         WHITESPACE@323..324 " "
-                        COMMENT@324..331 "/* c */"
-                        WHITESPACE@331..332 " "
-                        QUESTION_MARK@332..333 "?"
-                        WHITESPACE@333..334 " "
-                        NAME_REF@334..335
-                            IDENT@334..335 "y"
-                        WHITESPACE@335..336 " "
-                        COLON@336..337 ":"
-                        WHITESPACE@337..338 " "
-                        NAME_REF@338..339
-                            IDENT@338..339 "z"
-                SEMICOLON@339..340 ";"
-            WHITESPACE@340..346 "\n\n    "
-            COMMENT@346..394 "// Comment between question mark and true branch"
-            WHITESPACE@394..399 "\n    "
-            VAR_DECL_STMT@399..426
-                VAR_DECL@399..425
-                    INT_TY@399..402 "int"
-                    WHITESPACE@402..403 " "
-                    NAME@403..405
-                        IDENT@403..405 "r2"
-                    WHITESPACE@405..406 " "
-                    EQ@406..407 "="
-                    WHITESPACE@407..408 " "
-                    TERNARY_EXPR@408..425
-                        NAME_REF@408..409
-                            IDENT@408..409 "x"
-                        WHITESPACE@409..410 " "
-                        QUESTION_MARK@410..411 "?"
-                        WHITESPACE@411..412 " "
-                        COMMENT@412..419 "/* c */"
-                        WHITESPACE@419..420 " "
-                        NAME_REF@420..421
-                            IDENT@420..421 "y"
-                        WHITESPACE@421..422 " "
-                        COLON@422..423 ":"
+                        COMMENT@324..328 "// c"
+                        WHITESPACE@328..333 "\n    "
+                        QUESTION_MARK@333..334 "?"
+                        WHITESPACE@334..335 " "
+                        NAME_REF@335..336
+                            IDENT@335..336 "y"
+                        WHITESPACE@336..337 " "
+                        COLON@337..338 ":"
+                        WHITESPACE@338..339 " "
+                        NAME_REF@339..340
+                            IDENT@339..340 "z"
+                SEMICOLON@340..341 ";"
+            WHITESPACE@341..347 "\n\n    "
+            COMMENT@347..395 "// Comment between question mark and true branch"
+            WHITESPACE@395..400 "\n    "
+            VAR_DECL_STMT@400..428
+                VAR_DECL@400..427
+                    INT_TY@400..403 "int"
+                    WHITESPACE@403..404 " "
+                    NAME@404..406
+                        IDENT@404..406 "r2"
+                    WHITESPACE@406..407 " "
+                    EQ@407..408 "="
+                    WHITESPACE@408..409 " "
+                    TERNARY_EXPR@409..427
+                        NAME_REF@409..410
+                            IDENT@409..410 "x"
+                        WHITESPACE@410..411 " "
+                        QUESTION_MARK@411..412 "?"
+                        WHITESPACE@412..413 " "
+                        COMMENT@413..417 "// c"
+                        WHITESPACE@417..422 "\n    "
+                        NAME_REF@422..423
+                            IDENT@422..423 "y"
                         WHITESPACE@423..424 " "
-                        NAME_REF@424..425
-                            IDENT@424..425 "z"
-                SEMICOLON@425..426 ";"
-            WHITESPACE@426..432 "\n\n    "
-            COMMENT@432..472 "// Comment between true branch and colon"
-            WHITESPACE@472..477 "\n    "
-            VAR_DECL_STMT@477..504
-                VAR_DECL@477..503
-                    INT_TY@477..480 "int"
-                    WHITESPACE@480..481 " "
-                    NAME@481..483
-                        IDENT@481..483 "r3"
-                    WHITESPACE@483..484 " "
-                    EQ@484..485 "="
+                        COLON@424..425 ":"
+                        WHITESPACE@425..426 " "
+                        NAME_REF@426..427
+                            IDENT@426..427 "z"
+                SEMICOLON@427..428 ";"
+            WHITESPACE@428..434 "\n\n    "
+            COMMENT@434..474 "// Comment between true branch and colon"
+            WHITESPACE@474..479 "\n    "
+            VAR_DECL_STMT@479..507
+                VAR_DECL@479..506
+                    INT_TY@479..482 "int"
+                    WHITESPACE@482..483 " "
+                    NAME@483..485
+                        IDENT@483..485 "r3"
                     WHITESPACE@485..486 " "
-                    TERNARY_EXPR@486..503
-                        NAME_REF@486..487
-                            IDENT@486..487 "x"
-                        WHITESPACE@487..488 " "
-                        QUESTION_MARK@488..489 "?"
+                    EQ@486..487 "="
+                    WHITESPACE@487..488 " "
+                    TERNARY_EXPR@488..506
+                        NAME_REF@488..489
+                            IDENT@488..489 "x"
                         WHITESPACE@489..490 " "
-                        NAME_REF@490..491
-                            IDENT@490..491 "y"
+                        QUESTION_MARK@490..491 "?"
                         WHITESPACE@491..492 " "
-                        COMMENT@492..499 "/* c */"
-                        WHITESPACE@499..500 " "
-                        COLON@500..501 ":"
-                        WHITESPACE@501..502 " "
-                        NAME_REF@502..503
-                            IDENT@502..503 "z"
-                SEMICOLON@503..504 ";"
-            WHITESPACE@504..510 "\n\n    "
-            COMMENT@510..551 "// Comment between colon and false branch"
-            WHITESPACE@551..556 "\n    "
-            VAR_DECL_STMT@556..583
-                VAR_DECL@556..582
-                    INT_TY@556..559 "int"
-                    WHITESPACE@559..560 " "
-                    NAME@560..562
-                        IDENT@560..562 "r4"
+                        NAME_REF@492..493
+                            IDENT@492..493 "y"
+                        WHITESPACE@493..494 " "
+                        COMMENT@494..498 "// c"
+                        WHITESPACE@498..503 "\n    "
+                        COLON@503..504 ":"
+                        WHITESPACE@504..505 " "
+                        NAME_REF@505..506
+                            IDENT@505..506 "z"
+                SEMICOLON@506..507 ";"
+            WHITESPACE@507..513 "\n\n    "
+            COMMENT@513..554 "// Comment between colon and false branch"
+            WHITESPACE@554..559 "\n    "
+            VAR_DECL_STMT@559..587
+                VAR_DECL@559..586
+                    INT_TY@559..562 "int"
                     WHITESPACE@562..563 " "
-                    EQ@563..564 "="
-                    WHITESPACE@564..565 " "
-                    TERNARY_EXPR@565..582
-                        NAME_REF@565..566
-                            IDENT@565..566 "x"
-                        WHITESPACE@566..567 " "
-                        QUESTION_MARK@567..568 "?"
-                        WHITESPACE@568..569 " "
-                        NAME_REF@569..570
-                            IDENT@569..570 "y"
-                        WHITESPACE@570..571 " "
-                        COLON@571..572 ":"
-                        WHITESPACE@572..573 " "
-                        COMMENT@573..580 "/* c */"
-                        WHITESPACE@580..581 " "
-                        NAME_REF@581..582
-                            IDENT@581..582 "z"
-                SEMICOLON@582..583 ";"
-            WHITESPACE@583..589 "\n\n    "
-            COMMENT@589..613 "// Comments on all sides"
-            WHITESPACE@613..618 "\n    "
-            VAR_DECL_STMT@618..669
-                VAR_DECL@618..668
-                    INT_TY@618..621 "int"
-                    WHITESPACE@621..622 " "
-                    NAME@622..624
-                        IDENT@622..624 "r5"
-                    WHITESPACE@624..625 " "
-                    EQ@625..626 "="
-                    WHITESPACE@626..627 " "
-                    TERNARY_EXPR@627..668
-                        NAME_REF@627..628
-                            IDENT@627..628 "x"
-                        WHITESPACE@628..629 " "
-                        COMMENT@629..636 "/* a */"
-                        WHITESPACE@636..637 " "
-                        QUESTION_MARK@637..638 "?"
-                        WHITESPACE@638..639 " "
-                        COMMENT@639..646 "/* b */"
-                        WHITESPACE@646..647 " "
-                        NAME_REF@647..648
-                            IDENT@647..648 "y"
-                        WHITESPACE@648..649 " "
-                        COMMENT@649..656 "/* c */"
-                        WHITESPACE@656..657 " "
-                        COLON@657..658 ":"
-                        WHITESPACE@658..659 " "
-                        COMMENT@659..666 "/* d */"
-                        WHITESPACE@666..667 " "
-                        NAME_REF@667..668
-                            IDENT@667..668 "z"
-                SEMICOLON@668..669 ";"
-            WHITESPACE@669..675 "\n\n    "
-            COMMENT@675..699 "// Ternary in assignment"
-            WHITESPACE@699..704 "\n    "
-            EXPR_STMT@704..721
-                BIN_EXPR@704..720
-                    NAME_REF@704..705
-                        IDENT@704..705 "x"
-                    WHITESPACE@705..706 " "
-                    EQ@706..707 "="
-                    WHITESPACE@707..708 " "
-                    TERNARY_EXPR@708..720
-                        NAME_REF@708..712
-                            IDENT@708..712 "flag"
-                        WHITESPACE@712..713 " "
-                        QUESTION_MARK@713..714 "?"
-                        WHITESPACE@714..715 " "
-                        NAME_REF@715..716
-                            IDENT@715..716 "a"
-                        WHITESPACE@716..717 " "
-                        COLON@717..718 ":"
-                        WHITESPACE@718..719 " "
-                        NAME_REF@719..720
-                            IDENT@719..720 "b"
-                SEMICOLON@720..721 ";"
-            WHITESPACE@721..722 "\n"
-            RBRACK@722..723 "}"
-    WHITESPACE@723..724 "\n"
+                    NAME@563..565
+                        IDENT@563..565 "r4"
+                    WHITESPACE@565..566 " "
+                    EQ@566..567 "="
+                    WHITESPACE@567..568 " "
+                    TERNARY_EXPR@568..586
+                        NAME_REF@568..569
+                            IDENT@568..569 "x"
+                        WHITESPACE@569..570 " "
+                        QUESTION_MARK@570..571 "?"
+                        WHITESPACE@571..572 " "
+                        NAME_REF@572..573
+                            IDENT@572..573 "y"
+                        WHITESPACE@573..574 " "
+                        COLON@574..575 ":"
+                        WHITESPACE@575..576 " "
+                        COMMENT@576..580 "// c"
+                        WHITESPACE@580..585 "\n    "
+                        NAME_REF@585..586
+                            IDENT@585..586 "z"
+                SEMICOLON@586..587 ";"
+            WHITESPACE@587..593 "\n\n    "
+            COMMENT@593..617 "// Comments on all sides"
+            WHITESPACE@617..622 "\n    "
+            VAR_DECL_STMT@622..677
+                VAR_DECL@622..676
+                    INT_TY@622..625 "int"
+                    WHITESPACE@625..626 " "
+                    NAME@626..628
+                        IDENT@626..628 "r5"
+                    WHITESPACE@628..629 " "
+                    EQ@629..630 "="
+                    WHITESPACE@630..631 " "
+                    TERNARY_EXPR@631..676
+                        NAME_REF@631..632
+                            IDENT@631..632 "x"
+                        WHITESPACE@632..633 " "
+                        COMMENT@633..637 "// a"
+                        WHITESPACE@637..642 "\n    "
+                        QUESTION_MARK@642..643 "?"
+                        WHITESPACE@643..644 " "
+                        COMMENT@644..648 "// b"
+                        WHITESPACE@648..653 "\n    "
+                        NAME_REF@653..654
+                            IDENT@653..654 "y"
+                        WHITESPACE@654..655 " "
+                        COMMENT@655..659 "// c"
+                        WHITESPACE@659..664 "\n    "
+                        COLON@664..665 ":"
+                        WHITESPACE@665..666 " "
+                        COMMENT@666..670 "// d"
+                        WHITESPACE@670..675 "\n    "
+                        NAME_REF@675..676
+                            IDENT@675..676 "z"
+                SEMICOLON@676..677 ";"
+            WHITESPACE@677..683 "\n\n    "
+            COMMENT@683..707 "// Ternary in assignment"
+            WHITESPACE@707..712 "\n    "
+            EXPR_STMT@712..729
+                BIN_EXPR@712..728
+                    NAME_REF@712..713
+                        IDENT@712..713 "x"
+                    WHITESPACE@713..714 " "
+                    EQ@714..715 "="
+                    WHITESPACE@715..716 " "
+                    TERNARY_EXPR@716..728
+                        NAME_REF@716..720
+                            IDENT@716..720 "flag"
+                        WHITESPACE@720..721 " "
+                        QUESTION_MARK@721..722 "?"
+                        WHITESPACE@722..723 " "
+                        NAME_REF@723..724
+                            IDENT@723..724 "a"
+                        WHITESPACE@724..725 " "
+                        COLON@725..726 ":"
+                        WHITESPACE@726..727 " "
+                        NAME_REF@727..728
+                            IDENT@727..728 "b"
+                SEMICOLON@728..729 ";"
+            WHITESPACE@729..730 "\n"
+            RBRACK@730..731 "}"
+    WHITESPACE@731..732 "\n"

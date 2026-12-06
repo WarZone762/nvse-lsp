@@ -1,24 +1,24 @@
-SCRIPT@0..1422
+SCRIPT@0..1373
     NAME_KW@0..4 "name"
     WHITESPACE@4..5 " "
     NAME@5..22
         IDENT@5..22 "comments_in_exprs"
     SEMICOLON@22..23 ";"
     WHITESPACE@23..25 "\n\n"
-    FN_DECL_ITEM@25..1421
+    FN_DECL_ITEM@25..1372
         FN_KW@25..27 "fn"
         WHITESPACE@27..28 " "
         PARAM_LIST@28..30
             LPAREN@28..29 "("
             RPAREN@29..30 ")"
         WHITESPACE@30..31 " "
-        BLOCK_STMT@31..1421
+        BLOCK_STMT@31..1372
             LBRACK@31..32 "{"
             WHITESPACE@32..37 "\n    "
             COMMENT@37..82 "// === Binary: comment between lhs and op ==="
             WHITESPACE@82..87 "\n    "
-            VAR_DECL_STMT@87..109
-                VAR_DECL@87..108
+            VAR_DECL_STMT@87..110
+                VAR_DECL@87..109
                     INT_TY@87..90 "int"
                     WHITESPACE@90..91 " "
                     NAME@91..92
@@ -26,589 +26,565 @@ SCRIPT@0..1422
                     WHITESPACE@92..93 " "
                     EQ@93..94 "="
                     WHITESPACE@94..95 " "
-                    BIN_EXPR@95..108
+                    BIN_EXPR@95..109
                         NAME_REF@95..96
                             IDENT@95..96 "x"
                         WHITESPACE@96..97 " "
-                        COMMENT@97..104 "/* c */"
-                        WHITESPACE@104..105 " "
-                        PLUS@105..106 "+"
-                        WHITESPACE@106..107 " "
-                        NAME_REF@107..108
-                            IDENT@107..108 "y"
-                SEMICOLON@108..109 ";"
-            WHITESPACE@109..115 "\n\n    "
-            COMMENT@115..160 "// === Binary: comment between op and rhs ==="
-            WHITESPACE@160..165 "\n    "
-            VAR_DECL_STMT@165..187
-                VAR_DECL@165..186
-                    INT_TY@165..168 "int"
-                    WHITESPACE@168..169 " "
-                    NAME@169..170
-                        IDENT@169..170 "b"
-                    WHITESPACE@170..171 " "
-                    EQ@171..172 "="
-                    WHITESPACE@172..173 " "
-                    BIN_EXPR@173..186
-                        NAME_REF@173..174
-                            IDENT@173..174 "x"
-                        WHITESPACE@174..175 " "
-                        PLUS@175..176 "+"
-                        WHITESPACE@176..177 " "
-                        COMMENT@177..184 "/* c */"
-                        WHITESPACE@184..185 " "
-                        NAME_REF@185..186
-                            IDENT@185..186 "y"
-                SEMICOLON@186..187 ";"
-            WHITESPACE@187..193 "\n\n    "
-            COMMENT@193..241 "// === Unary: comment between op and operand ==="
-            WHITESPACE@241..246 "\n    "
-            VAR_DECL_STMT@246..266
-                VAR_DECL@246..265
-                    INT_TY@246..249 "int"
-                    WHITESPACE@249..250 " "
-                    NAME@250..251
-                        IDENT@250..251 "c"
+                        COMMENT@97..101 "// c"
+                        WHITESPACE@101..106 "\n    "
+                        PLUS@106..107 "+"
+                        WHITESPACE@107..108 " "
+                        NAME_REF@108..109
+                            IDENT@108..109 "y"
+                SEMICOLON@109..110 ";"
+            WHITESPACE@110..116 "\n\n    "
+            COMMENT@116..161 "// === Binary: comment between op and rhs ==="
+            WHITESPACE@161..166 "\n    "
+            VAR_DECL_STMT@166..189
+                VAR_DECL@166..188
+                    INT_TY@166..169 "int"
+                    WHITESPACE@169..170 " "
+                    NAME@170..171
+                        IDENT@170..171 "b"
+                    WHITESPACE@171..172 " "
+                    EQ@172..173 "="
+                    WHITESPACE@173..174 " "
+                    BIN_EXPR@174..188
+                        NAME_REF@174..175
+                            IDENT@174..175 "x"
+                        WHITESPACE@175..176 " "
+                        PLUS@176..177 "+"
+                        WHITESPACE@177..178 " "
+                        COMMENT@178..182 "// c"
+                        WHITESPACE@182..187 "\n    "
+                        NAME_REF@187..188
+                            IDENT@187..188 "y"
+                SEMICOLON@188..189 ";"
+            WHITESPACE@189..195 "\n\n    "
+            COMMENT@195..243 "// === Unary: comment between op and operand ==="
+            WHITESPACE@243..248 "\n    "
+            VAR_DECL_STMT@248..269
+                VAR_DECL@248..268
+                    INT_TY@248..251 "int"
                     WHITESPACE@251..252 " "
-                    EQ@252..253 "="
+                    NAME@252..253
+                        IDENT@252..253 "c"
                     WHITESPACE@253..254 " "
-                    UNARY_EXPR@254..265
-                        MINUS@254..255 "-"
-                        WHITESPACE@255..256 " "
-                        COMMENT@256..263 "/* c */"
-                        WHITESPACE@263..264 " "
-                        NAME_REF@264..265
-                            IDENT@264..265 "x"
-                SEMICOLON@265..266 ";"
-            WHITESPACE@266..271 "\n    "
-            VAR_DECL_STMT@271..291
-                VAR_DECL@271..290
-                    INT_TY@271..274 "int"
-                    WHITESPACE@274..275 " "
-                    NAME@275..276
-                        IDENT@275..276 "d"
-                    WHITESPACE@276..277 " "
-                    EQ@277..278 "="
-                    WHITESPACE@278..279 " "
-                    UNARY_EXPR@279..290
-                        EXCLAMATION@279..280 "!"
-                        WHITESPACE@280..281 " "
-                        COMMENT@281..288 "/* c */"
-                        WHITESPACE@288..289 " "
-                        NAME_REF@289..290
-                            IDENT@289..290 "x"
-                SEMICOLON@290..291 ";"
-            WHITESPACE@291..297 "\n\n    "
-            COMMENT@297..347 "// === Postfix: comment between operand and op ==="
-            WHITESPACE@347..352 "\n    "
-            EXPR_STMT@352..364
-                POSTFIX_EXPR@352..363
-                    NAME_REF@352..353
-                        IDENT@352..353 "x"
-                    WHITESPACE@353..354 " "
-                    COMMENT@354..361 "/* c */"
-                    PLUS_2@361..363 "++"
-                SEMICOLON@363..364 ";"
-            WHITESPACE@364..369 "\n    "
-            EXPR_STMT@369..381
-                POSTFIX_EXPR@369..380
-                    NAME_REF@369..370
-                        IDENT@369..370 "x"
-                    WHITESPACE@370..371 " "
-                    COMMENT@371..378 "/* c */"
-                    MINUS_2@378..380 "--"
-                SEMICOLON@380..381 ";"
-            WHITESPACE@381..387 "\n\n    "
-            COMMENT@387..433 "// === Ternary: comments around all tokens ==="
-            WHITESPACE@433..438 "\n    "
-            VAR_DECL_STMT@438..492
-                VAR_DECL@438..491
-                    INT_TY@438..441 "int"
-                    WHITESPACE@441..442 " "
-                    NAME@442..443
-                        IDENT@442..443 "e"
-                    WHITESPACE@443..444 " "
-                    EQ@444..445 "="
-                    WHITESPACE@445..446 " "
-                    TERNARY_EXPR@446..491
-                        NAME_REF@446..447
-                            IDENT@446..447 "a"
-                        WHITESPACE@447..448 " "
-                        COMMENT@448..456 "/* c1 */"
-                        WHITESPACE@456..457 " "
-                        QUESTION_MARK@457..458 "?"
-                        WHITESPACE@458..459 " "
-                        COMMENT@459..467 "/* c2 */"
+                    EQ@254..255 "="
+                    WHITESPACE@255..256 " "
+                    UNARY_EXPR@256..268
+                        MINUS@256..257 "-"
+                        WHITESPACE@257..258 " "
+                        COMMENT@258..262 "// c"
+                        WHITESPACE@262..267 "\n    "
+                        NAME_REF@267..268
+                            IDENT@267..268 "x"
+                SEMICOLON@268..269 ";"
+            WHITESPACE@269..274 "\n    "
+            VAR_DECL_STMT@274..295
+                VAR_DECL@274..294
+                    INT_TY@274..277 "int"
+                    WHITESPACE@277..278 " "
+                    NAME@278..279
+                        IDENT@278..279 "d"
+                    WHITESPACE@279..280 " "
+                    EQ@280..281 "="
+                    WHITESPACE@281..282 " "
+                    UNARY_EXPR@282..294
+                        EXCLAMATION@282..283 "!"
+                        WHITESPACE@283..284 " "
+                        COMMENT@284..288 "// c"
+                        WHITESPACE@288..293 "\n    "
+                        NAME_REF@293..294
+                            IDENT@293..294 "x"
+                SEMICOLON@294..295 ";"
+            WHITESPACE@295..301 "\n\n    "
+            COMMENT@301..351 "// === Postfix: comment between operand and op ==="
+            WHITESPACE@351..356 "\n    "
+            EXPR_STMT@356..370
+                POSTFIX_EXPR@356..369
+                    NAME_REF@356..357
+                        IDENT@356..357 "x"
+                    WHITESPACE@357..358 " "
+                    COMMENT@358..362 "// c"
+                    WHITESPACE@362..367 "\n    "
+                    PLUS_2@367..369 "++"
+                SEMICOLON@369..370 ";"
+            WHITESPACE@370..375 "\n    "
+            EXPR_STMT@375..389
+                POSTFIX_EXPR@375..388
+                    NAME_REF@375..376
+                        IDENT@375..376 "x"
+                    WHITESPACE@376..377 " "
+                    COMMENT@377..381 "// c"
+                    WHITESPACE@381..386 "\n    "
+                    MINUS_2@386..388 "--"
+                SEMICOLON@388..389 ";"
+            WHITESPACE@389..395 "\n\n    "
+            COMMENT@395..441 "// === Ternary: comments around all tokens ==="
+            WHITESPACE@441..446 "\n    "
+            VAR_DECL_STMT@446..504
+                VAR_DECL@446..503
+                    INT_TY@446..449 "int"
+                    WHITESPACE@449..450 " "
+                    NAME@450..451
+                        IDENT@450..451 "e"
+                    WHITESPACE@451..452 " "
+                    EQ@452..453 "="
+                    WHITESPACE@453..454 " "
+                    TERNARY_EXPR@454..503
+                        NAME_REF@454..455
+                            IDENT@454..455 "a"
+                        WHITESPACE@455..456 " "
+                        COMMENT@456..461 "// c1"
+                        WHITESPACE@461..466 "\n    "
+                        QUESTION_MARK@466..467 "?"
                         WHITESPACE@467..468 " "
-                        NAME_REF@468..469
-                            IDENT@468..469 "b"
-                        WHITESPACE@469..470 " "
-                        COMMENT@470..478 "/* c3 */"
-                        WHITESPACE@478..479 " "
-                        COLON@479..480 ":"
-                        WHITESPACE@480..481 " "
-                        COMMENT@481..489 "/* c4 */"
-                        WHITESPACE@489..490 " "
-                        NAME_REF@490..491
-                            IDENT@490..491 "c"
-                SEMICOLON@491..492 ";"
-            WHITESPACE@492..498 "\n\n    "
-            COMMENT@498..531 "// === Paren: comments inside ==="
-            WHITESPACE@531..536 "\n    "
-            VAR_DECL_STMT@536..560
-                VAR_DECL@536..559
-                    INT_TY@536..539 "int"
-                    WHITESPACE@539..540 " "
-                    NAME@540..541
-                        IDENT@540..541 "f"
-                    WHITESPACE@541..542 " "
-                    EQ@542..543 "="
-                    WHITESPACE@543..544 " "
-                    PAREN_EXPR@544..559
-                        LPAREN@544..545 "("
-                        WHITESPACE@545..546 " "
-                        COMMENT@546..553 "/* c */"
-                        BIN_EXPR@553..558
-                            NAME_REF@553..554
-                                IDENT@553..554 "x"
-                            WHITESPACE@554..555 " "
-                            PLUS@555..556 "+"
-                            WHITESPACE@556..557 " "
-                            NAME_REF@557..558
-                                IDENT@557..558 "y"
-                        RPAREN@558..559 ")"
-                SEMICOLON@559..560 ";"
-            WHITESPACE@560..565 "\n    "
-            VAR_DECL_STMT@565..589
-                VAR_DECL@565..588
-                    INT_TY@565..568 "int"
-                    WHITESPACE@568..569 " "
-                    NAME@569..570
-                        IDENT@569..570 "g"
-                    WHITESPACE@570..571 " "
-                    EQ@571..572 "="
-                    WHITESPACE@572..573 " "
-                    PAREN_EXPR@573..588
-                        LPAREN@573..574 "("
-                        BIN_EXPR@574..579
-                            NAME_REF@574..575
-                                IDENT@574..575 "x"
-                            WHITESPACE@575..576 " "
-                            PLUS@576..577 "+"
-                            WHITESPACE@577..578 " "
-                            NAME_REF@578..579
-                                IDENT@578..579 "y"
-                        WHITESPACE@579..580 " "
-                        COMMENT@580..587 "/* c */"
-                        RPAREN@587..588 ")"
-                SEMICOLON@588..589 ";"
-            WHITESPACE@589..595 "\n\n    "
-            COMMENT@595..636 "// === Call: comments around arg list ==="
-            WHITESPACE@636..641 "\n    "
-            EXPR_STMT@641..656
-                CALL_EXPR@641..655
-                    NAME_REF@641..644
-                        IDENT@641..644 "foo"
-                    WHITESPACE@644..645 " "
-                    COMMENT@645..652 "/* c */"
-                    ARG_LIST@652..655
-                        LPAREN@652..653 "("
-                        NAME_REF@653..654
-                            IDENT@653..654 "x"
-                        RPAREN@654..655 ")"
-                SEMICOLON@655..656 ";"
-            WHITESPACE@656..661 "\n    "
-            EXPR_STMT@661..676
-                CALL_EXPR@661..675
-                    NAME_REF@661..664
-                        IDENT@661..664 "foo"
-                    ARG_LIST@664..675
-                        LPAREN@664..665 "("
-                        WHITESPACE@665..666 " "
-                        COMMENT@666..673 "/* c */"
-                        NAME_REF@673..674
-                            IDENT@673..674 "x"
-                        RPAREN@674..675 ")"
-                SEMICOLON@675..676 ";"
-            WHITESPACE@676..681 "\n    "
-            EXPR_STMT@681..696
-                CALL_EXPR@681..695
-                    NAME_REF@681..684
-                        IDENT@681..684 "foo"
-                    ARG_LIST@684..695
-                        LPAREN@684..685 "("
-                        NAME_REF@685..686
-                            IDENT@685..686 "x"
-                        WHITESPACE@686..687 " "
-                        COMMENT@687..694 "/* c */"
+                        COMMENT@468..473 "// c2"
+                        WHITESPACE@473..478 "\n    "
+                        NAME_REF@478..479
+                            IDENT@478..479 "b"
+                        WHITESPACE@479..480 " "
+                        COMMENT@480..485 "// c3"
+                        WHITESPACE@485..490 "\n    "
+                        COLON@490..491 ":"
+                        WHITESPACE@491..492 " "
+                        COMMENT@492..497 "// c4"
+                        WHITESPACE@497..502 "\n    "
+                        NAME_REF@502..503
+                            IDENT@502..503 "c"
+                SEMICOLON@503..504 ";"
+            WHITESPACE@504..510 "\n\n    "
+            COMMENT@510..543 "// === Paren: comments inside ==="
+            WHITESPACE@543..548 "\n    "
+            VAR_DECL_STMT@548..574
+                VAR_DECL@548..573
+                    INT_TY@548..551 "int"
+                    WHITESPACE@551..552 " "
+                    NAME@552..553
+                        IDENT@552..553 "f"
+                    WHITESPACE@553..554 " "
+                    EQ@554..555 "="
+                    WHITESPACE@555..556 " "
+                    PAREN_EXPR@556..573
+                        LPAREN@556..557 "("
+                        WHITESPACE@557..558 " "
+                        COMMENT@558..562 "// c"
+                        WHITESPACE@562..567 "\n    "
+                        BIN_EXPR@567..572
+                            NAME_REF@567..568
+                                IDENT@567..568 "x"
+                            WHITESPACE@568..569 " "
+                            PLUS@569..570 "+"
+                            WHITESPACE@570..571 " "
+                            NAME_REF@571..572
+                                IDENT@571..572 "y"
+                        RPAREN@572..573 ")"
+                SEMICOLON@573..574 ";"
+            WHITESPACE@574..579 "\n    "
+            VAR_DECL_STMT@579..605
+                VAR_DECL@579..604
+                    INT_TY@579..582 "int"
+                    WHITESPACE@582..583 " "
+                    NAME@583..584
+                        IDENT@583..584 "g"
+                    WHITESPACE@584..585 " "
+                    EQ@585..586 "="
+                    WHITESPACE@586..587 " "
+                    PAREN_EXPR@587..604
+                        LPAREN@587..588 "("
+                        BIN_EXPR@588..593
+                            NAME_REF@588..589
+                                IDENT@588..589 "x"
+                            WHITESPACE@589..590 " "
+                            PLUS@590..591 "+"
+                            WHITESPACE@591..592 " "
+                            NAME_REF@592..593
+                                IDENT@592..593 "y"
+                        WHITESPACE@593..594 " "
+                        COMMENT@594..598 "// c"
+                        WHITESPACE@598..603 "\n    "
+                        RPAREN@603..604 ")"
+                SEMICOLON@604..605 ";"
+            WHITESPACE@605..611 "\n\n    "
+            COMMENT@611..652 "// === Call: comments around arg list ==="
+            WHITESPACE@652..657 "\n    "
+            EXPR_STMT@657..674
+                CALL_EXPR@657..673
+                    NAME_REF@657..660
+                        IDENT@657..660 "foo"
+                    WHITESPACE@660..661 " "
+                    COMMENT@661..665 "// c"
+                    WHITESPACE@665..670 "\n    "
+                    ARG_LIST@670..673
+                        LPAREN@670..671 "("
+                        NAME_REF@671..672
+                            IDENT@671..672 "x"
+                        RPAREN@672..673 ")"
+                SEMICOLON@673..674 ";"
+            WHITESPACE@674..679 "\n    "
+            EXPR_STMT@679..696
+                CALL_EXPR@679..695
+                    NAME_REF@679..682
+                        IDENT@679..682 "foo"
+                    ARG_LIST@682..695
+                        LPAREN@682..683 "("
+                        WHITESPACE@683..684 " "
+                        COMMENT@684..688 "// c"
+                        WHITESPACE@688..693 "\n    "
+                        NAME_REF@693..694
+                            IDENT@693..694 "x"
                         RPAREN@694..695 ")"
                 SEMICOLON@695..696 ";"
-            WHITESPACE@696..702 "\n\n    "
-            COMMENT@702..745 "// === Subscript: comments around index ==="
-            WHITESPACE@745..750 "\n    "
-            VAR_DECL_STMT@750..773
-                VAR_DECL@750..772
-                    INT_TY@750..753 "int"
-                    WHITESPACE@753..754 " "
-                    NAME@754..755
-                        IDENT@754..755 "h"
-                    WHITESPACE@755..756 " "
-                    EQ@756..757 "="
-                    WHITESPACE@757..758 " "
-                    SUBSCRIPT_EXPR@758..772
-                        NAME_REF@758..761
-                            IDENT@758..761 "arr"
-                        WHITESPACE@761..762 " "
-                        COMMENT@762..769 "/* c */"
-                        LSQ_BRACK@769..770 "["
-                        LITERAL@770..771
-                            NUMBER@770..771 "0"
-                        RSQ_BRACK@771..772 "]"
-                SEMICOLON@772..773 ";"
-            WHITESPACE@773..778 "\n    "
-            VAR_DECL_STMT@778..801
-                VAR_DECL@778..800
-                    INT_TY@778..781 "int"
-                    WHITESPACE@781..782 " "
-                    NAME@782..783
-                        IDENT@782..783 "i"
-                    WHITESPACE@783..784 " "
-                    EQ@784..785 "="
-                    WHITESPACE@785..786 " "
-                    SUBSCRIPT_EXPR@786..800
-                        NAME_REF@786..789
-                            IDENT@786..789 "arr"
-                        LSQ_BRACK@789..790 "["
-                        WHITESPACE@790..791 " "
-                        COMMENT@791..798 "/* c */"
-                        LITERAL@798..799
-                            NUMBER@798..799 "0"
-                        RSQ_BRACK@799..800 "]"
-                SEMICOLON@800..801 ";"
-            WHITESPACE@801..806 "\n    "
-            VAR_DECL_STMT@806..829
-                VAR_DECL@806..828
-                    INT_TY@806..809 "int"
+            WHITESPACE@696..701 "\n    "
+            EXPR_STMT@701..718
+                CALL_EXPR@701..717
+                    NAME_REF@701..704
+                        IDENT@701..704 "foo"
+                    ARG_LIST@704..717
+                        LPAREN@704..705 "("
+                        NAME_REF@705..706
+                            IDENT@705..706 "x"
+                        WHITESPACE@706..707 " "
+                        COMMENT@707..711 "// c"
+                        WHITESPACE@711..716 "\n    "
+                        RPAREN@716..717 ")"
+                SEMICOLON@717..718 ";"
+            WHITESPACE@718..724 "\n\n    "
+            COMMENT@724..767 "// === Subscript: comments around index ==="
+            WHITESPACE@767..772 "\n    "
+            VAR_DECL_STMT@772..797
+                VAR_DECL@772..796
+                    INT_TY@772..775 "int"
+                    WHITESPACE@775..776 " "
+                    NAME@776..777
+                        IDENT@776..777 "h"
+                    WHITESPACE@777..778 " "
+                    EQ@778..779 "="
+                    WHITESPACE@779..780 " "
+                    SUBSCRIPT_EXPR@780..796
+                        NAME_REF@780..783
+                            IDENT@780..783 "arr"
+                        WHITESPACE@783..784 " "
+                        COMMENT@784..788 "// c"
+                        WHITESPACE@788..793 "\n    "
+                        LSQ_BRACK@793..794 "["
+                        LITERAL@794..795
+                            NUMBER@794..795 "0"
+                        RSQ_BRACK@795..796 "]"
+                SEMICOLON@796..797 ";"
+            WHITESPACE@797..802 "\n    "
+            VAR_DECL_STMT@802..827
+                VAR_DECL@802..826
+                    INT_TY@802..805 "int"
+                    WHITESPACE@805..806 " "
+                    NAME@806..807
+                        IDENT@806..807 "i"
+                    WHITESPACE@807..808 " "
+                    EQ@808..809 "="
                     WHITESPACE@809..810 " "
-                    NAME@810..811
-                        IDENT@810..811 "j"
-                    WHITESPACE@811..812 " "
-                    EQ@812..813 "="
-                    WHITESPACE@813..814 " "
-                    SUBSCRIPT_EXPR@814..828
-                        NAME_REF@814..817
-                            IDENT@814..817 "arr"
-                        LSQ_BRACK@817..818 "["
-                        LITERAL@818..819
-                            NUMBER@818..819 "0"
-                        WHITESPACE@819..820 " "
-                        COMMENT@820..827 "/* c */"
-                        RSQ_BRACK@827..828 "]"
-                SEMICOLON@828..829 ";"
-            WHITESPACE@829..835 "\n\n    "
-            COMMENT@835..872 "// === Field: comments around dot ==="
-            WHITESPACE@872..877 "\n    "
-            VAR_DECL_STMT@877..903
-                VAR_DECL@877..902
-                    INT_TY@877..880 "int"
-                    WHITESPACE@880..881 " "
-                    NAME@881..882
-                        IDENT@881..882 "k"
-                    WHITESPACE@882..883 " "
-                    EQ@883..884 "="
-                    WHITESPACE@884..885 " "
-                    FIELD_EXPR@885..902
-                        NAME_REF@885..888
-                            IDENT@885..888 "obj"
-                        WHITESPACE@888..889 " "
-                        COMMENT@889..896 "/* c */"
-                        DOT@896..897 "."
-                        NAME_REF@897..902
-                            IDENT@897..902 "field"
-                SEMICOLON@902..903 ";"
-            WHITESPACE@903..908 "\n    "
-            VAR_DECL_STMT@908..933
-                VAR_DECL@908..932
-                    INT_TY@908..911 "int"
-                    WHITESPACE@911..912 " "
-                    NAME@912..913
-                        IDENT@912..913 "l"
-                    WHITESPACE@913..914 " "
-                    EQ@914..915 "="
-                    WHITESPACE@915..916 " "
-                    FIELD_EXPR@916..932
-                        NAME_REF@916..919
-                            IDENT@916..919 "obj"
-                        DOT@919..920 "."
-                        COMMENT@920..927 "/* c */"
+                    SUBSCRIPT_EXPR@810..826
+                        NAME_REF@810..813
+                            IDENT@810..813 "arr"
+                        LSQ_BRACK@813..814 "["
+                        WHITESPACE@814..815 " "
+                        COMMENT@815..819 "// c"
+                        WHITESPACE@819..824 "\n    "
+                        LITERAL@824..825
+                            NUMBER@824..825 "0"
+                        RSQ_BRACK@825..826 "]"
+                SEMICOLON@826..827 ";"
+            WHITESPACE@827..832 "\n    "
+            VAR_DECL_STMT@832..857
+                VAR_DECL@832..856
+                    INT_TY@832..835 "int"
+                    WHITESPACE@835..836 " "
+                    NAME@836..837
+                        IDENT@836..837 "j"
+                    WHITESPACE@837..838 " "
+                    EQ@838..839 "="
+                    WHITESPACE@839..840 " "
+                    SUBSCRIPT_EXPR@840..856
+                        NAME_REF@840..843
+                            IDENT@840..843 "arr"
+                        LSQ_BRACK@843..844 "["
+                        LITERAL@844..845
+                            NUMBER@844..845 "0"
+                        WHITESPACE@845..846 " "
+                        COMMENT@846..850 "// c"
+                        WHITESPACE@850..855 "\n    "
+                        RSQ_BRACK@855..856 "]"
+                SEMICOLON@856..857 ";"
+            WHITESPACE@857..863 "\n\n    "
+            COMMENT@863..900 "// === Field: comments around dot ==="
+            WHITESPACE@900..905 "\n    "
+            VAR_DECL_STMT@905..933
+                VAR_DECL@905..932
+                    INT_TY@905..908 "int"
+                    WHITESPACE@908..909 " "
+                    NAME@909..910
+                        IDENT@909..910 "k"
+                    WHITESPACE@910..911 " "
+                    EQ@911..912 "="
+                    WHITESPACE@912..913 " "
+                    FIELD_EXPR@913..932
+                        NAME_REF@913..916
+                            IDENT@913..916 "obj"
+                        WHITESPACE@916..917 " "
+                        COMMENT@917..921 "// c"
+                        WHITESPACE@921..926 "\n    "
+                        DOT@926..927 "."
                         NAME_REF@927..932
                             IDENT@927..932 "field"
                 SEMICOLON@932..933 ";"
-            WHITESPACE@933..939 "\n\n    "
-            COMMENT@939..963 "// === Array literal ==="
-            WHITESPACE@963..968 "\n    "
-            VAR_DECL_STMT@968..993
-                VAR_DECL@968..992
-                    ARRAY_TY@968..973 "array"
-                    WHITESPACE@973..974 " "
-                    NAME@974..975
-                        IDENT@974..975 "m"
-                    WHITESPACE@975..976 " "
-                    EQ@976..977 "="
-                    WHITESPACE@977..978 " "
-                    LIT_ARR@978..992
-                        LSQ_BRACK@978..979 "["
-                        WHITESPACE@979..980 " "
-                        COMMENT@980..987 "/* c */"
-                        LITERAL@987..988
-                            NUMBER@987..988 "1"
-                        COMMA@988..989 ","
-                        WHITESPACE@989..990 " "
-                        LITERAL@990..991
-                            NUMBER@990..991 "2"
-                        RSQ_BRACK@991..992 "]"
-                SEMICOLON@992..993 ";"
-            WHITESPACE@993..998 "\n    "
-            VAR_DECL_STMT@998..1023
-                VAR_DECL@998..1022
-                    ARRAY_TY@998..1003 "array"
-                    WHITESPACE@1003..1004 " "
-                    NAME@1004..1005
-                        IDENT@1004..1005 "n"
+            WHITESPACE@933..938 "\n    "
+            VAR_DECL_STMT@938..965
+                VAR_DECL@938..964
+                    INT_TY@938..941 "int"
+                    WHITESPACE@941..942 " "
+                    NAME@942..943
+                        IDENT@942..943 "l"
+                    WHITESPACE@943..944 " "
+                    EQ@944..945 "="
+                    WHITESPACE@945..946 " "
+                    FIELD_EXPR@946..964
+                        NAME_REF@946..949
+                            IDENT@946..949 "obj"
+                        DOT@949..950 "."
+                        COMMENT@950..954 "// c"
+                        WHITESPACE@954..959 "\n    "
+                        NAME_REF@959..964
+                            IDENT@959..964 "field"
+                SEMICOLON@964..965 ";"
+            WHITESPACE@965..971 "\n\n    "
+            COMMENT@971..995 "// === Array literal ==="
+            WHITESPACE@995..1000 "\n    "
+            VAR_DECL_STMT@1000..1027
+                VAR_DECL@1000..1026
+                    ARRAY_TY@1000..1005 "array"
                     WHITESPACE@1005..1006 " "
-                    EQ@1006..1007 "="
+                    NAME@1006..1007
+                        IDENT@1006..1007 "m"
                     WHITESPACE@1007..1008 " "
-                    LIT_ARR@1008..1022
-                        LSQ_BRACK@1008..1009 "["
-                        LITERAL@1009..1010
-                            NUMBER@1009..1010 "1"
-                        COMMA@1010..1011 ","
+                    EQ@1008..1009 "="
+                    WHITESPACE@1009..1010 " "
+                    LIT_ARR@1010..1026
+                        LSQ_BRACK@1010..1011 "["
                         WHITESPACE@1011..1012 " "
-                        LITERAL@1012..1013
-                            NUMBER@1012..1013 "2"
-                        WHITESPACE@1013..1014 " "
-                        COMMENT@1014..1021 "/* c */"
-                        RSQ_BRACK@1021..1022 "]"
-                SEMICOLON@1022..1023 ";"
-            WHITESPACE@1023..1029 "\n\n    "
-            COMMENT@1029..1051 "// === Map literal ==="
-            WHITESPACE@1051..1056 "\n    "
-            VAR_DECL_STMT@1056..1083
-                VAR_DECL@1056..1082
-                    ARRAY_TY@1056..1061 "array"
-                    WHITESPACE@1061..1062 " "
-                    NAME@1062..1063
-                        IDENT@1062..1063 "o"
-                    WHITESPACE@1063..1064 " "
-                    EQ@1064..1065 "="
-                    WHITESPACE@1065..1066 " "
-                    LIT_MAP@1066..1082
-                        LBRACK@1066..1067 "{"
-                        WHITESPACE@1067..1068 " "
-                        COMMENT@1068..1075 "/* c */"
-                        KV_PAIR@1075..1081
-                            STR_EXPR@1075..1078
-                                QUOTE_DOUBLE@1075..1076 "\""
-                                STR_SHARD_LITERAL@1076..1077
-                                    STR_SHARD@1076..1077 "k"
-                                QUOTE_DOUBLE@1077..1078 "\""
-                            COLON_2@1078..1080 "::"
-                            NAME_REF@1080..1081
-                                IDENT@1080..1081 "v"
-                        RBRACK@1081..1082 "}"
-                SEMICOLON@1082..1083 ";"
-            WHITESPACE@1083..1088 "\n    "
-            VAR_DECL_STMT@1088..1115
-                VAR_DECL@1088..1114
-                    ARRAY_TY@1088..1093 "array"
-                    WHITESPACE@1093..1094 " "
-                    NAME@1094..1095
-                        IDENT@1094..1095 "p"
-                    WHITESPACE@1095..1096 " "
-                    EQ@1096..1097 "="
+                        COMMENT@1012..1016 "// c"
+                        WHITESPACE@1016..1021 "\n    "
+                        LITERAL@1021..1022
+                            NUMBER@1021..1022 "1"
+                        COMMA@1022..1023 ","
+                        WHITESPACE@1023..1024 " "
+                        LITERAL@1024..1025
+                            NUMBER@1024..1025 "2"
+                        RSQ_BRACK@1025..1026 "]"
+                SEMICOLON@1026..1027 ";"
+            WHITESPACE@1027..1032 "\n    "
+            VAR_DECL_STMT@1032..1059
+                VAR_DECL@1032..1058
+                    ARRAY_TY@1032..1037 "array"
+                    WHITESPACE@1037..1038 " "
+                    NAME@1038..1039
+                        IDENT@1038..1039 "n"
+                    WHITESPACE@1039..1040 " "
+                    EQ@1040..1041 "="
+                    WHITESPACE@1041..1042 " "
+                    LIT_ARR@1042..1058
+                        LSQ_BRACK@1042..1043 "["
+                        LITERAL@1043..1044
+                            NUMBER@1043..1044 "1"
+                        COMMA@1044..1045 ","
+                        WHITESPACE@1045..1046 " "
+                        LITERAL@1046..1047
+                            NUMBER@1046..1047 "2"
+                        WHITESPACE@1047..1048 " "
+                        COMMENT@1048..1052 "// c"
+                        WHITESPACE@1052..1057 "\n    "
+                        RSQ_BRACK@1057..1058 "]"
+                SEMICOLON@1058..1059 ";"
+            WHITESPACE@1059..1065 "\n\n    "
+            COMMENT@1065..1087 "// === Map literal ==="
+            WHITESPACE@1087..1092 "\n    "
+            VAR_DECL_STMT@1092..1121
+                VAR_DECL@1092..1120
+                    ARRAY_TY@1092..1097 "array"
                     WHITESPACE@1097..1098 " "
-                    LIT_MAP@1098..1114
-                        LBRACK@1098..1099 "{"
-                        KV_PAIR@1099..1113
-                            STR_EXPR@1099..1102
-                                QUOTE_DOUBLE@1099..1100 "\""
-                                STR_SHARD_LITERAL@1100..1101
-                                    STR_SHARD@1100..1101 "k"
-                                QUOTE_DOUBLE@1101..1102 "\""
-                            WHITESPACE@1102..1103 " "
-                            COMMENT@1103..1110 "/* c */"
-                            COLON_2@1110..1112 "::"
-                            NAME_REF@1112..1113
-                                IDENT@1112..1113 "v"
-                        RBRACK@1113..1114 "}"
-                SEMICOLON@1114..1115 ";"
-            WHITESPACE@1115..1120 "\n    "
-            VAR_DECL_STMT@1120..1147
-                VAR_DECL@1120..1146
-                    ARRAY_TY@1120..1125 "array"
-                    WHITESPACE@1125..1126 " "
-                    NAME@1126..1127
-                        IDENT@1126..1127 "q"
-                    WHITESPACE@1127..1128 " "
-                    EQ@1128..1129 "="
-                    WHITESPACE@1129..1130 " "
-                    LIT_MAP@1130..1146
-                        LBRACK@1130..1131 "{"
-                        KV_PAIR@1131..1145
-                            STR_EXPR@1131..1134
-                                QUOTE_DOUBLE@1131..1132 "\""
-                                STR_SHARD_LITERAL@1132..1133
-                                    STR_SHARD@1132..1133 "k"
-                                QUOTE_DOUBLE@1133..1134 "\""
-                            COLON_2@1134..1136 "::"
-                            WHITESPACE@1136..1137 " "
-                            COMMENT@1137..1144 "/* c */"
-                            NAME_REF@1144..1145
-                                IDENT@1144..1145 "v"
-                        RBRACK@1145..1146 "}"
-                SEMICOLON@1146..1147 ";"
-            WHITESPACE@1147..1152 "\n    "
-            VAR_DECL_STMT@1152..1179
-                VAR_DECL@1152..1178
-                    ARRAY_TY@1152..1157 "array"
-                    WHITESPACE@1157..1158 " "
-                    NAME@1158..1159
-                        IDENT@1158..1159 "r"
-                    WHITESPACE@1159..1160 " "
-                    EQ@1160..1161 "="
-                    WHITESPACE@1161..1162 " "
-                    LIT_MAP@1162..1178
-                        LBRACK@1162..1163 "{"
-                        KV_PAIR@1163..1169
-                            STR_EXPR@1163..1166
-                                QUOTE_DOUBLE@1163..1164 "\""
-                                STR_SHARD_LITERAL@1164..1165
-                                    STR_SHARD@1164..1165 "k"
-                                QUOTE_DOUBLE@1165..1166 "\""
-                            COLON_2@1166..1168 "::"
-                            NAME_REF@1168..1169
-                                IDENT@1168..1169 "v"
-                        WHITESPACE@1169..1170 " "
-                        COMMENT@1170..1177 "/* c */"
-                        RBRACK@1177..1178 "}"
-                SEMICOLON@1178..1179 ";"
-            WHITESPACE@1179..1185 "\n\n    "
-            COMMENT@1185..1216 "// === String interpolation ==="
-            WHITESPACE@1216..1221 "\n    "
-            VAR_DECL_STMT@1221..1247
-                VAR_DECL@1221..1246
-                    STRING_TY@1221..1227 "string"
-                    WHITESPACE@1227..1228 " "
-                    NAME@1228..1229
-                        IDENT@1228..1229 "s"
-                    WHITESPACE@1229..1230 " "
-                    EQ@1230..1231 "="
-                    WHITESPACE@1231..1232 " "
-                    STR_EXPR@1232..1246
-                        QUOTE_DOUBLE@1232..1233 "\""
-                        STR_SHARD_EXPR@1233..1245
-                            DOLLAR_LBRACK@1233..1235 "${"
-                            WHITESPACE@1235..1236 " "
-                            COMMENT@1236..1243 "/* c */"
-                            NAME_REF@1243..1244
-                                IDENT@1243..1244 "x"
-                            RBRACK@1244..1245 "}"
-                        QUOTE_DOUBLE@1245..1246 "\""
-                SEMICOLON@1246..1247 ";"
-            WHITESPACE@1247..1252 "\n    "
-            VAR_DECL_STMT@1252..1278
-                VAR_DECL@1252..1277
-                    STRING_TY@1252..1258 "string"
-                    WHITESPACE@1258..1259 " "
-                    NAME@1259..1260
-                        IDENT@1259..1260 "t"
-                    WHITESPACE@1260..1261 " "
-                    EQ@1261..1262 "="
-                    WHITESPACE@1262..1263 " "
-                    STR_EXPR@1263..1277
-                        QUOTE_DOUBLE@1263..1264 "\""
-                        STR_SHARD_EXPR@1264..1276
-                            DOLLAR_LBRACK@1264..1266 "${"
-                            NAME_REF@1266..1267
-                                IDENT@1266..1267 "x"
-                            WHITESPACE@1267..1268 " "
-                            COMMENT@1268..1275 "/* c */"
-                            RBRACK@1275..1276 "}"
-                        QUOTE_DOUBLE@1276..1277 "\""
-                SEMICOLON@1277..1278 ";"
-            WHITESPACE@1278..1284 "\n\n    "
-            COMMENT@1284..1329 "// === Nested: comment deep in expression ==="
-            WHITESPACE@1329..1334 "\n    "
-            VAR_DECL_STMT@1334..1378
-                VAR_DECL@1334..1377
-                    INT_TY@1334..1337 "int"
-                    WHITESPACE@1337..1338 " "
-                    NAME@1338..1339
-                        IDENT@1338..1339 "u"
-                    WHITESPACE@1339..1340 " "
-                    EQ@1340..1341 "="
-                    WHITESPACE@1341..1342 " "
-                    BIN_EXPR@1342..1377
-                        PAREN_EXPR@1342..1358
-                            LPAREN@1342..1343 "("
-                            BIN_EXPR@1343..1357
-                                NAME_REF@1343..1344
-                                    IDENT@1343..1344 "a"
-                                WHITESPACE@1344..1345 " "
-                                COMMENT@1345..1353 "/* c1 */"
-                                WHITESPACE@1353..1354 " "
-                                PLUS@1354..1355 "+"
-                                WHITESPACE@1355..1356 " "
-                                NAME_REF@1356..1357
-                                    IDENT@1356..1357 "b"
-                            RPAREN@1357..1358 ")"
-                        WHITESPACE@1358..1359 " "
-                        ASTERISK@1359..1360 "*"
-                        WHITESPACE@1360..1361 " "
-                        PAREN_EXPR@1361..1377
-                            LPAREN@1361..1362 "("
-                            BIN_EXPR@1362..1376
-                                NAME_REF@1362..1363
-                                    IDENT@1362..1363 "c"
-                                WHITESPACE@1363..1364 " "
-                                COMMENT@1364..1372 "/* c2 */"
-                                WHITESPACE@1372..1373 " "
-                                MINUS@1373..1374 "-"
-                                WHITESPACE@1374..1375 " "
-                                NAME_REF@1375..1376
-                                    IDENT@1375..1376 "d"
-                            RPAREN@1376..1377 ")"
-                SEMICOLON@1377..1378 ";"
-            WHITESPACE@1378..1383 "\n    "
-            EXPR_STMT@1383..1419
-                CALL_EXPR@1383..1418
-                    NAME_REF@1383..1386
-                        IDENT@1383..1386 "foo"
-                    ARG_LIST@1386..1418
-                        LPAREN@1386..1387 "("
-                        CALL_EXPR@1387..1401
-                            NAME_REF@1387..1390
-                                IDENT@1387..1390 "bar"
-                            WHITESPACE@1390..1391 " "
-                            COMMENT@1391..1398 "/* c */"
-                            ARG_LIST@1398..1401
-                                LPAREN@1398..1399 "("
-                                NAME_REF@1399..1400
-                                    IDENT@1399..1400 "x"
-                                RPAREN@1400..1401 ")"
-                        COMMA@1401..1402 ","
-                        WHITESPACE@1402..1403 " "
-                        SUBSCRIPT_EXPR@1403..1417
-                            NAME_REF@1403..1406
-                                IDENT@1403..1406 "baz"
-                            LSQ_BRACK@1406..1407 "["
-                            LITERAL@1407..1408
-                                NUMBER@1407..1408 "0"
-                            WHITESPACE@1408..1409 " "
-                            COMMENT@1409..1416 "/* c */"
-                            RSQ_BRACK@1416..1417 "]"
-                        RPAREN@1417..1418 ")"
-                SEMICOLON@1418..1419 ";"
-            WHITESPACE@1419..1420 "\n"
-            RBRACK@1420..1421 "}"
-    WHITESPACE@1421..1422 "\n"
+                    NAME@1098..1099
+                        IDENT@1098..1099 "o"
+                    WHITESPACE@1099..1100 " "
+                    EQ@1100..1101 "="
+                    WHITESPACE@1101..1102 " "
+                    LIT_MAP@1102..1120
+                        LBRACK@1102..1103 "{"
+                        WHITESPACE@1103..1104 " "
+                        COMMENT@1104..1108 "// c"
+                        WHITESPACE@1108..1113 "\n    "
+                        KV_PAIR@1113..1119
+                            STR_EXPR@1113..1116
+                                QUOTE_DOUBLE@1113..1114 "\""
+                                STR_SHARD_LITERAL@1114..1115
+                                    STR_SHARD@1114..1115 "k"
+                                QUOTE_DOUBLE@1115..1116 "\""
+                            COLON_2@1116..1118 "::"
+                            NAME_REF@1118..1119
+                                IDENT@1118..1119 "v"
+                        RBRACK@1119..1120 "}"
+                SEMICOLON@1120..1121 ";"
+            WHITESPACE@1121..1126 "\n    "
+            VAR_DECL_STMT@1126..1155
+                VAR_DECL@1126..1154
+                    ARRAY_TY@1126..1131 "array"
+                    WHITESPACE@1131..1132 " "
+                    NAME@1132..1133
+                        IDENT@1132..1133 "p"
+                    WHITESPACE@1133..1134 " "
+                    EQ@1134..1135 "="
+                    WHITESPACE@1135..1136 " "
+                    LIT_MAP@1136..1154
+                        LBRACK@1136..1137 "{"
+                        KV_PAIR@1137..1153
+                            STR_EXPR@1137..1140
+                                QUOTE_DOUBLE@1137..1138 "\""
+                                STR_SHARD_LITERAL@1138..1139
+                                    STR_SHARD@1138..1139 "k"
+                                QUOTE_DOUBLE@1139..1140 "\""
+                            WHITESPACE@1140..1141 " "
+                            COMMENT@1141..1145 "// c"
+                            WHITESPACE@1145..1150 "\n    "
+                            COLON_2@1150..1152 "::"
+                            NAME_REF@1152..1153
+                                IDENT@1152..1153 "v"
+                        RBRACK@1153..1154 "}"
+                SEMICOLON@1154..1155 ";"
+            WHITESPACE@1155..1160 "\n    "
+            VAR_DECL_STMT@1160..1189
+                VAR_DECL@1160..1188
+                    ARRAY_TY@1160..1165 "array"
+                    WHITESPACE@1165..1166 " "
+                    NAME@1166..1167
+                        IDENT@1166..1167 "q"
+                    WHITESPACE@1167..1168 " "
+                    EQ@1168..1169 "="
+                    WHITESPACE@1169..1170 " "
+                    LIT_MAP@1170..1188
+                        LBRACK@1170..1171 "{"
+                        KV_PAIR@1171..1187
+                            STR_EXPR@1171..1174
+                                QUOTE_DOUBLE@1171..1172 "\""
+                                STR_SHARD_LITERAL@1172..1173
+                                    STR_SHARD@1172..1173 "k"
+                                QUOTE_DOUBLE@1173..1174 "\""
+                            COLON_2@1174..1176 "::"
+                            WHITESPACE@1176..1177 " "
+                            COMMENT@1177..1181 "// c"
+                            WHITESPACE@1181..1186 "\n    "
+                            NAME_REF@1186..1187
+                                IDENT@1186..1187 "v"
+                        RBRACK@1187..1188 "}"
+                SEMICOLON@1188..1189 ";"
+            WHITESPACE@1189..1194 "\n    "
+            VAR_DECL_STMT@1194..1223
+                VAR_DECL@1194..1222
+                    ARRAY_TY@1194..1199 "array"
+                    WHITESPACE@1199..1200 " "
+                    NAME@1200..1201
+                        IDENT@1200..1201 "r"
+                    WHITESPACE@1201..1202 " "
+                    EQ@1202..1203 "="
+                    WHITESPACE@1203..1204 " "
+                    LIT_MAP@1204..1222
+                        LBRACK@1204..1205 "{"
+                        KV_PAIR@1205..1211
+                            STR_EXPR@1205..1208
+                                QUOTE_DOUBLE@1205..1206 "\""
+                                STR_SHARD_LITERAL@1206..1207
+                                    STR_SHARD@1206..1207 "k"
+                                QUOTE_DOUBLE@1207..1208 "\""
+                            COLON_2@1208..1210 "::"
+                            NAME_REF@1210..1211
+                                IDENT@1210..1211 "v"
+                        WHITESPACE@1211..1212 " "
+                        COMMENT@1212..1216 "// c"
+                        WHITESPACE@1216..1221 "\n    "
+                        RBRACK@1221..1222 "}"
+                SEMICOLON@1222..1223 ";"
+            WHITESPACE@1223..1229 "\n\n    "
+            COMMENT@1229..1274 "// === Nested: comment deep in expression ==="
+            WHITESPACE@1274..1279 "\n    "
+            VAR_DECL_STMT@1279..1325
+                VAR_DECL@1279..1324
+                    INT_TY@1279..1282 "int"
+                    WHITESPACE@1282..1283 " "
+                    NAME@1283..1284
+                        IDENT@1283..1284 "u"
+                    WHITESPACE@1284..1285 " "
+                    EQ@1285..1286 "="
+                    WHITESPACE@1286..1287 " "
+                    BIN_EXPR@1287..1324
+                        PAREN_EXPR@1287..1304
+                            LPAREN@1287..1288 "("
+                            BIN_EXPR@1288..1303
+                                NAME_REF@1288..1289
+                                    IDENT@1288..1289 "a"
+                                WHITESPACE@1289..1290 " "
+                                COMMENT@1290..1295 "// c1"
+                                WHITESPACE@1295..1300 "\n    "
+                                PLUS@1300..1301 "+"
+                                WHITESPACE@1301..1302 " "
+                                NAME_REF@1302..1303
+                                    IDENT@1302..1303 "b"
+                            RPAREN@1303..1304 ")"
+                        WHITESPACE@1304..1305 " "
+                        ASTERISK@1305..1306 "*"
+                        WHITESPACE@1306..1307 " "
+                        PAREN_EXPR@1307..1324
+                            LPAREN@1307..1308 "("
+                            BIN_EXPR@1308..1323
+                                NAME_REF@1308..1309
+                                    IDENT@1308..1309 "c"
+                                WHITESPACE@1309..1310 " "
+                                COMMENT@1310..1315 "// c2"
+                                WHITESPACE@1315..1320 "\n    "
+                                MINUS@1320..1321 "-"
+                                WHITESPACE@1321..1322 " "
+                                NAME_REF@1322..1323
+                                    IDENT@1322..1323 "d"
+                            RPAREN@1323..1324 ")"
+                SEMICOLON@1324..1325 ";"
+            WHITESPACE@1325..1330 "\n    "
+            EXPR_STMT@1330..1370
+                CALL_EXPR@1330..1369
+                    NAME_REF@1330..1333
+                        IDENT@1330..1333 "foo"
+                    ARG_LIST@1333..1369
+                        LPAREN@1333..1334 "("
+                        CALL_EXPR@1334..1350
+                            NAME_REF@1334..1337
+                                IDENT@1334..1337 "bar"
+                            WHITESPACE@1337..1338 " "
+                            COMMENT@1338..1342 "// c"
+                            WHITESPACE@1342..1347 "\n    "
+                            ARG_LIST@1347..1350
+                                LPAREN@1347..1348 "("
+                                NAME_REF@1348..1349
+                                    IDENT@1348..1349 "x"
+                                RPAREN@1349..1350 ")"
+                        COMMA@1350..1351 ","
+                        WHITESPACE@1351..1352 " "
+                        SUBSCRIPT_EXPR@1352..1368
+                            NAME_REF@1352..1355
+                                IDENT@1352..1355 "baz"
+                            LSQ_BRACK@1355..1356 "["
+                            LITERAL@1356..1357
+                                NUMBER@1356..1357 "0"
+                            WHITESPACE@1357..1358 " "
+                            COMMENT@1358..1362 "// c"
+                            WHITESPACE@1362..1367 "\n    "
+                            RSQ_BRACK@1367..1368 "]"
+                        RPAREN@1368..1369 ")"
+                SEMICOLON@1369..1370 ";"
+            WHITESPACE@1370..1371 "\n"
+            RBRACK@1371..1372 "}"
+    WHITESPACE@1372..1373 "\n"
