@@ -50,6 +50,27 @@
             {
                 "id": "escapeSequence",
                 "description": "Style for char escapes in strings"
+            },
+            {
+                "id": "boolean",
+                "description": "Style for 'true' and 'false'"
+            },
+            {
+                "id": "null",
+                "description": "Style for 'null'"
+            }
+        ],
+        "semanticTokenScopes": [
+            {
+                "language": "nvsescript",
+                "scopes": {
+                    "boolean": [
+                        "constant.language"
+                    ],
+                    "null": [
+                        "constant.language"
+                    ]
+                }
             }
         ]
     },

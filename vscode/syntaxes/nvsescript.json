@@ -6,47 +6,190 @@
     ],
     "patterns": [
         {
-            "name": "comment.line",
-            "match": "//.*"
+            "include": "#version"
         },
         {
-            "name": "string.quoted.double",
-            "begin": "\"",
-            "end": "\"",
+            "include": "#block-type"
+        },
+        {
+            "include": "#code"
+        }
+    ],
+    "repository": {
+        "version": {
+            "comment": "'version' is a keyword after a '#' that is in no braces, where it is an item of a script. In an expression the '#' is an operator, and 'version' a name as in any other place. The rule ends at what follows the '#', which is on another line at times.",
+            "begin": "#",
+            "end": "(?i)(version)(?![\\p{Alphabetic}\\p{N}_])|(?=\\S)",
+            "beginCaptures": {
+                "0": {
+                    "name": "keyword.operator"
+                }
+            },
+            "endCaptures": {
+                "1": {
+                    "name": "keyword.other"
+                }
+            }
+        },
+        "block-type": {
+            "comment": "The type of a block is a keyword where it starts one, in no braces, which is before a '{' or the '::' of its parameter. After a '::' it is that parameter, and a name as in any other place. The names are the ones of 'BlockParam::of' in 'src/syntax_node.rs'.",
+            "name": "keyword.other",
+            "match": "(?i)(?<!::)(?:gamemode|menumode|function|onactivate|onactorequip|onactorunequip|onadd|onclose|oncombatend|ondeath|ondestructionstagechange|ondrop|onequip|onfire|ongrab|onhit|onhitwith|onload|onmagiceffecthit|onmurder|onnpcactivate|onopen|onpackagechange|onpackagedone|onpackagestart|onrelease|onreset|onsell|onstartcombat|ontrigger|ontriggerenter|ontriggerleave|onunequip|saytodone|scripteffectfinish|scripteffectstart|scripteffectupdate|unused2)(?![\\p{Alphabetic}\\p{N}_])(?=\\s*(?:\\{|::))"
+        },
+        "code": {
+            "comment": "What is in no string, where braces are over lines.",
             "patterns": [
                 {
-                    "name": "constant.character.escape",
-                    "match": "\\\\\\\\|\\\\."
+                    "include": "#braces"
+                },
+                {
+                    "include": "#tokens"
                 }
             ]
         },
-        {
-            "name": "storage.type",
-            "match": "\\b(int|float|double|ref|string|array)\\b"
+        "braces": {
+            "comment": "What is in braces is code that is no item of a script.",
+            "begin": "\\{",
+            "end": "\\}",
+            "beginCaptures": {
+                "0": {
+                    "name": "keyword.operator"
+                }
+            },
+            "endCaptures": {
+                "0": {
+                    "name": "keyword.operator"
+                }
+            },
+            "patterns": [
+                {
+                    "include": "#code"
+                }
+            ]
         },
-        {
-            "name": "keyword.other",
-            "match": "\\b(name|fn)\\b"
+        "inline": {
+            "comment": "The code of an interpolation, which the line ends with all that is open in it.",
+            "patterns": [
+                {
+                    "include": "#inline-braces"
+                },
+                {
+                    "include": "#tokens"
+                }
+            ]
         },
-        {
-            "name": "keyword.control",
-            "match": "\\b(if|else|while|return|for|continue|break)\\b"
+        "inline-braces": {
+            "begin": "\\{",
+            "end": "\\}|(?=$)",
+            "beginCaptures": {
+                "0": {
+                    "name": "keyword.operator"
+                }
+            },
+            "endCaptures": {
+                "0": {
+                    "name": "keyword.operator"
+                }
+            },
+            "patterns": [
+                {
+                    "include": "#inline"
+                }
+            ]
         },
-        {
-            "name": "keyword.operator",
-            "match": "\\+=|-=|\\*=|\\/=|%=|\\^=|\\|\\||&&|==|!=|>=|<=|<<|>>|\\$|#|\\(|\\)|\\[|\\]|{|}|->|\\.|!|>|<|=|\\+|-|\\*|\\/|%|\\^|\\||&|:|\\?|~"
+        "string": {
+            "name": "string.quoted.double",
+            "begin": "\"",
+            "end": "\"|$",
+            "patterns": [
+                {
+                    "name": "constant.character.escape",
+                    "match": "\\\\[\\\\n\"]"
+                },
+                {
+                    "name": "invalid.illegal",
+                    "match": "\\\\.?"
+                },
+                {
+                    "comment": "Not after a backslash, which is an escaped one there: NVSE reads that '${' as text. The code ends at the brace that pairs with the first one, and with the line, as the string does.",
+                    "name": "meta.interpolation",
+                    "contentName": "meta.embedded.line",
+                    "begin": "(?<!\\\\)\\$\\{",
+                    "end": "\\}|(?=$)",
+                    "beginCaptures": {
+                        "0": {
+                            "name": "constant.character.escape"
+                        }
+                    },
+                    "endCaptures": {
+                        "0": {
+                            "name": "constant.character.escape"
+                        }
+                    },
+                    "patterns": [
+                        {
+                            "include": "#inline"
+                        }
+                    ]
+                }
+            ]
         },
-        {
-            "name": "constant.numeric",
-            "match": "(?i)\\d*\\.?\\d+"
-        },
-        {
-            "name": "support.function",
-            "match": "\\b\\w+(?=\\s*\\(.*\\))\\b"
-        },
-        {
-            "name": "variable.name",
-            "match": "\\b\\w[\\w\\d]*\\b"
+        "tokens": {
+            "patterns": [
+                {
+                    "name": "comment.line",
+                    "match": "//.*"
+                },
+                {
+                    "comment": "NVSE has no block comments. The server reads one as a comment still, and reports it.",
+                    "name": "comment.block",
+                    "begin": "/\\*",
+                    "end": "\\*/"
+                },
+                {
+                    "include": "#string"
+                },
+                {
+                    "comment": "A word is one from where it starts, which is where a name would start too, to its last letter, digit or '_'.",
+                    "name": "storage.type",
+                    "match": "(?i)(?:int|bool|float|double|ref|string|array)(?![\\p{Alphabetic}\\p{N}_])"
+                },
+                {
+                    "name": "keyword.other",
+                    "match": "(?i)(?:name|fn)(?![\\p{Alphabetic}\\p{N}_])"
+                },
+                {
+                    "name": "keyword.control",
+                    "match": "(?i)(?:if|else|while|return|for|continue|break|match|in|not)(?![\\p{Alphabetic}\\p{N}_])"
+                },
+                {
+                    "name": "constant.language",
+                    "match": "(?i)(?:true|false|null)(?![\\p{Alphabetic}\\p{N}_])"
+                },
+                {
+                    "name": "keyword.operator",
+                    "match": "\\+=|-=|\\*=|\\/=|%=|\\^=|\\|\\||&&|==|!=|>=|<=|<<|>>|\\$|#|\\(|\\)|\\[|\\]|{|}|->|\\.|!|>|<|=|\\+|-|\\*|\\/|%|\\^|\\||&|:|\\?|~"
+                },
+                {
+                    "name": "support.function",
+                    "match": "(?:_*\\p{Alphabetic}[\\p{Alphabetic}\\p{N}_]*|\\d(?>x[0-9a-fA-F]*|b[01a-fA-F]*|[0-9a-fA-F]*)[a-zA-Z0-9][a-zA-Z0-9_]*)(?=\\s*\\()"
+                },
+                {
+                    "comment": "A name has a letter after the underscores that it starts with. It starts with a digit when a number goes on with what is no digit of its base, as in '3dNpc', '0b12' and '0xg'.",
+                    "name": "variable.name",
+                    "match": "_*\\p{Alphabetic}[\\p{Alphabetic}\\p{N}_]*|\\d(?>x[0-9a-fA-F]*|b[01a-fA-F]*|[0-9a-fA-F]*)[a-zA-Z0-9][a-zA-Z0-9_]*"
+                },
+                {
+                    "comment": "A '.' that is no part of the number makes a name of the digits before it: '3D.x' is the 'x' of '3D'. A digit after the '.' makes it the one of a decimal number.",
+                    "name": "variable.name",
+                    "match": "\\d(?>(?:x[0-9a-fA-F]*|b[01a-fA-F]*)(?=\\.)|[0-9a-fA-F]*(?=\\.(?!\\d)))"
+                },
+                {
+                    "comment": "After the names, which a number is the start of otherwise. The letters that are hex digits are part of a number in any base, so '1e5' and '0b1a' are numbers. A dot is for a decimal number only.",
+                    "name": "constant.numeric",
+                    "match": "\\d(?>x[0-9a-fA-F]*|b[01a-fA-F]*|[0-9a-fA-F]*(?:\\.\\d[0-9a-fA-F]*)?)"
+                }
+            ]
         }
-    ]
+    }
 }
