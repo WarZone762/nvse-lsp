@@ -567,7 +567,7 @@
     "opcode": 4134,
     "isCondFunc": false,
     "reqRef": false,
-    "desc": "Play a 2D sound. (Optional: 1 to indicate a system sound, 0 otherwise"
+    "desc": "Play a 2D sound. (Optional: 1 to indicate a system sound, 0 otherwise)"
   },
   {
     "name": "GetDisease",
@@ -3023,7 +3023,7 @@
     "opcode": 4315,
     "isCondFunc": true,
     "reqRef": true,
-    "desc": "Return the actors current anim action"
+    "desc": "Return the actor's current anim action"
   },
   {
     "name": "ShowNameMenu",
@@ -3345,7 +3345,7 @@
     "opcode": 4341,
     "isCondFunc": false,
     "reqRef": true,
-    "desc": "Forces a actor to flee if destination or cell is passed in uses them"
+    "desc": "Forces an actor to flee. If destination or cell is passed in, uses them"
   },
   {
     "name": "GetIsUsedItem",
@@ -3519,7 +3519,7 @@
     "opcode": 4357,
     "isCondFunc": false,
     "reqRef": true,
-    "desc": "Forces a actor to move away from the target actor for a period of time"
+    "desc": "Forces an actor to move away from the target actor for a period of time"
   },
   {
     "name": "ModBarterGold",
@@ -3648,7 +3648,7 @@
     "opcode": 4367,
     "isCondFunc": false,
     "reqRef": false,
-    "desc": "Modify the Players Skill. [modpcs Blunt, 10]"
+    "desc": "Modify the Player's Skill. [modpcs Blunt, 10]"
   },
   {
     "name": "ModPCAttribute",
@@ -5134,7 +5134,7 @@
     "opcode": 4484,
     "isCondFunc": false,
     "reqRef": true,
-    "desc": "Sets the dispostion with modifiers"
+    "desc": "Sets the disposition with modifiers"
   },
   {
     "name": "ShowComputersInterface",
@@ -5262,7 +5262,7 @@
     "opcode": 4494,
     "isCondFunc": true,
     "reqRef": true,
-    "desc": "Is BGSBodyPart::LIMB_ENUM been dismembered"
+    "desc": "Has BGSBodyPart::LIMB_ENUM been dismembered"
   },
   {
     "name": "IsWeaponInList",
@@ -8605,7 +8605,7 @@
     "opcode": 4720,
     "isCondFunc": false,
     "reqRef": false,
-    "desc": "Enable or disables the loading menu"
+    "desc": "Enables or disables the loading menu"
   },
   {
     "name": "IsLoadingMenuEnabled",
@@ -8648,7 +8648,7 @@
     "opcode": 4724,
     "isCondFunc": false,
     "reqRef": false,
-    "desc": "Is this exe build with no gore"
+    "desc": "Is this exe built with no gore"
   },
   {
     "name": "IncrementScriptedChallenge",

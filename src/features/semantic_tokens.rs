@@ -20,7 +20,7 @@ impl Doc<'_> {
     pub fn semantic_tokens(&self) -> Vec<SemanticToken> {
         let mut builder = SemanticTokenBuilder::new();
 
-        for t in self.hir.node.syntax().leafs() {
+        for t in self.hir.node.syntax().leaves() {
             let kind = if t
                 .parent()
                 .and_then(|x| {

@@ -37,6 +37,8 @@ priority = 100
 [[repos.hooks]]
 id = "trailing-whitespace"
 args = ["--markdown-linebreak-ext=md"]
+# The `.ast` snapshots hold byte offsets into these fixtures.
+exclude = { glob = ["test_data/**"] }
 
 [[repos]]
 repo = "https://github.com/tombi-toml/tombi-pre-commit"

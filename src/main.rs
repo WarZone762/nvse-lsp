@@ -29,7 +29,7 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Genarate AST for a file
+    /// Generate AST for a file
     GenerateAst {
         /// Input file path
         file: PathBuf,

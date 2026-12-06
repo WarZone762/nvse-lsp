@@ -49,16 +49,16 @@ impl Node {
         }
     }
 
-    pub fn leafs(&self) -> impl Iterator<Item = &Token> {
+    pub fn leaves(&self) -> impl Iterator<Item = &Token> {
         self.dfs().filter_map(|x| x.token())
     }
 
     pub fn token_at_offset(&self, offset: u32) -> Option<&Token> {
-        self.leafs().find(|x| x.offset <= offset && offset < x.offset + x.len)
+        self.leaves().find(|x| x.offset <= offset && offset < x.offset + x.len)
     }
 
     pub fn nearest_token(&self, offset: u32) -> Option<&Token> {
-        self.leafs().take_while(|x| x.offset <= offset).last()
+        self.leaves().take_while(|x| x.offset <= offset).last()
     }
 }
 

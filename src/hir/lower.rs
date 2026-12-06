@@ -115,7 +115,7 @@ impl<'a> LowerCtx<'a> {
             ast::Stmt::While(x) => self.stmt_while(x)?.into(),
             ast::Stmt::Return(x) => self.stmt_return(x).into(),
             ast::Stmt::Break(x) => self.stmt_break(x).into(),
-            ast::Stmt::Continue(x) => self.stmt_contiue(x).into(),
+            ast::Stmt::Continue(x) => self.stmt_continue(x).into(),
             ast::Stmt::Empty(_) => return None,
         };
         Some(self.script_db.add_stmt(stmt))
@@ -202,7 +202,7 @@ impl<'a> LowerCtx<'a> {
         BreakStmt { node }
     }
 
-    fn stmt_contiue(&mut self, node: ast::ContinueStmt) -> ContinueStmt {
+    fn stmt_continue(&mut self, node: ast::ContinueStmt) -> ContinueStmt {
         ContinueStmt { node }
     }
 

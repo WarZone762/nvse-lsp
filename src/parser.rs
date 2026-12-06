@@ -473,7 +473,7 @@ pub mod test {
             assert_eq!(diagnostics.len(), 1, "{start}: {diagnostics:?}");
             assert!(diagnostics[0].msg.contains("nested deeper"), "{start}: {diagnostics:?}");
 
-            let tokens = script.syntax().leafs().map(|x| x.text(&text)).collect::<String>();
+            let tokens = script.syntax().leaves().map(|x| x.text(&text)).collect::<String>();
             assert_eq!(tokens, text);
         }
     }

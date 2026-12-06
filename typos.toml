@@ -1,0 +1,16 @@
+[files]
+# `resources` is game and plugin data: editor IDs and upstream descriptions that
+# have to stay as they ship. `test_data` holds parser fixtures, most of them
+# upstream xNVSE tests, with `.ast` snapshots that depend on their exact bytes.
+extend-exclude = ["resources/", "test_data/"]
+
+# Record signatures of the game's form types. They have to match the game.
+[default.extend-identifiers]
+ALOC = "ALOC"
+CLAS = "CLAS"
+LIGH = "LIGH"
+QUST = "QUST"
+
+[default.extend-words]
+# Short for "literals", next to `prims` in `TySet`.
+lits = "lits"

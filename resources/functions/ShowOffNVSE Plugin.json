@@ -2208,7 +2208,7 @@
     "opcode": 15634,
     "isCondFunc": false,
     "reqRef": false,
-    "desc": "Applies the chosen easing function to a progress value (situtated between 0 and 1)"
+    "desc": "Applies the chosen easing function to a progress value (situated between 0 and 1)"
   },
   {
     "name": "Matrix_IsMatrix_OLD",
