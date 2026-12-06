@@ -1,4 +1,4 @@
-SCRIPT@0..738
+SCRIPT@0..673
     NAME_KW@0..4 "name"
     WHITESPACE@4..5 " "
     NAME@5..27
@@ -7,192 +7,162 @@ SCRIPT@0..738
     WHITESPACE@28..30 "\n\n"
     COMMENT@30..106 "// Comment immediately after script header (no blank line before first item)"
     WHITESPACE@106..107 "\n"
-    FN_DECL_ITEM@107..121
+    FN_DECL_ITEM@107..115
         FN_KW@107..109 "fn"
         WHITESPACE@109..110 " "
-        NAME@110..115
-            IDENT@110..115 "first"
-        WHITESPACE@115..116 " "
-        PARAM_LIST@116..118
-            LPAREN@116..117 "("
-            RPAREN@117..118 ")"
-        WHITESPACE@118..119 " "
-        BLOCK_STMT@119..121
-            LBRACK@119..120 "{"
-            RBRACK@120..121 "}"
-    WHITESPACE@121..123 "\n\n"
-    COMMENT@123..162 "// Comment with blank line on each side"
-    WHITESPACE@162..164 "\n\n"
-    FN_DECL_ITEM@164..179
-        FN_KW@164..166 "fn"
-        WHITESPACE@166..167 " "
-        NAME@167..173
-            IDENT@167..173 "second"
-        WHITESPACE@173..174 " "
-        PARAM_LIST@174..176
-            LPAREN@174..175 "("
-            RPAREN@175..176 ")"
-        WHITESPACE@176..177 " "
-        BLOCK_STMT@177..179
-            LBRACK@177..178 "{"
-            RBRACK@178..179 "}"
-    WHITESPACE@179..181 "\n\n"
-    COMMENT@181..218 "// Multiple comment lines before item"
-    WHITESPACE@218..219 "\n"
-    COMMENT@219..230 "// line one"
-    WHITESPACE@230..231 "\n"
-    COMMENT@231..242 "// line two"
-    WHITESPACE@242..243 "\n"
-    FN_DECL_ITEM@243..257
-        FN_KW@243..245 "fn"
-        WHITESPACE@245..246 " "
-        NAME@246..251
-            IDENT@246..251 "third"
-        WHITESPACE@251..252 " "
-        PARAM_LIST@252..254
-            LPAREN@252..253 "("
-            RPAREN@253..254 ")"
-        WHITESPACE@254..255 " "
-        BLOCK_STMT@255..257
-            LBRACK@255..256 "{"
-            RBRACK@256..257 "}"
-    WHITESPACE@257..259 "\n\n"
-    COMMENT@259..287 "// Block comment before item"
-    WHITESPACE@287..288 "\n"
-    COMMENT@288..307 "/* block comment */"
+        PARAM_LIST@110..112
+            LPAREN@110..111 "("
+            RPAREN@111..112 ")"
+        WHITESPACE@112..113 " "
+        BLOCK_STMT@113..115
+            LBRACK@113..114 "{"
+            RBRACK@114..115 "}"
+    WHITESPACE@115..117 "\n\n"
+    COMMENT@117..156 "// Comment with blank line on each side"
+    WHITESPACE@156..158 "\n\n"
+    FN_DECL_ITEM@158..166
+        FN_KW@158..160 "fn"
+        WHITESPACE@160..161 " "
+        PARAM_LIST@161..163
+            LPAREN@161..162 "("
+            RPAREN@162..163 ")"
+        WHITESPACE@163..164 " "
+        BLOCK_STMT@164..166
+            LBRACK@164..165 "{"
+            RBRACK@165..166 "}"
+    WHITESPACE@166..168 "\n\n"
+    COMMENT@168..205 "// Multiple comment lines before item"
+    WHITESPACE@205..206 "\n"
+    COMMENT@206..217 "// line one"
+    WHITESPACE@217..218 "\n"
+    COMMENT@218..229 "// line two"
+    WHITESPACE@229..230 "\n"
+    FN_DECL_ITEM@230..238
+        FN_KW@230..232 "fn"
+        WHITESPACE@232..233 " "
+        PARAM_LIST@233..235
+            LPAREN@233..234 "("
+            RPAREN@234..235 ")"
+        WHITESPACE@235..236 " "
+        BLOCK_STMT@236..238
+            LBRACK@236..237 "{"
+            RBRACK@237..238 "}"
+    WHITESPACE@238..240 "\n\n"
+    COMMENT@240..268 "// Block comment before item"
+    WHITESPACE@268..269 "\n"
+    COMMENT@269..288 "/* block comment */"
+    WHITESPACE@288..289 "\n"
+    FN_DECL_ITEM@289..297
+        FN_KW@289..291 "fn"
+        WHITESPACE@291..292 " "
+        PARAM_LIST@292..294
+            LPAREN@292..293 "("
+            RPAREN@293..294 ")"
+        WHITESPACE@294..295 " "
+        BLOCK_STMT@295..297
+            LBRACK@295..296 "{"
+            RBRACK@296..297 "}"
+    WHITESPACE@297..299 "\n\n"
+    FN_DECL_ITEM@299..307
+        FN_KW@299..301 "fn"
+        WHITESPACE@301..302 " "
+        PARAM_LIST@302..304
+            LPAREN@302..303 "("
+            RPAREN@303..304 ")"
+        WHITESPACE@304..305 " "
+        BLOCK_STMT@305..307
+            LBRACK@305..306 "{"
+            RBRACK@306..307 "}"
     WHITESPACE@307..308 "\n"
-    FN_DECL_ITEM@308..323
-        FN_KW@308..310 "fn"
-        WHITESPACE@310..311 " "
-        NAME@311..317
-            IDENT@311..317 "fourth"
-        WHITESPACE@317..318 " "
-        PARAM_LIST@318..320
-            LPAREN@318..319 "("
-            RPAREN@319..320 ")"
-        WHITESPACE@320..321 " "
-        BLOCK_STMT@321..323
-            LBRACK@321..322 "{"
-            RBRACK@322..323 "}"
-    WHITESPACE@323..325 "\n\n"
-    FN_DECL_ITEM@325..339
-        FN_KW@325..327 "fn"
-        WHITESPACE@327..328 " "
-        NAME@328..333
-            IDENT@328..333 "fifth"
-        WHITESPACE@333..334 " "
-        PARAM_LIST@334..336
-            LPAREN@334..335 "("
-            RPAREN@335..336 ")"
-        WHITESPACE@336..337 " "
-        BLOCK_STMT@337..339
-            LBRACK@337..338 "{"
-            RBRACK@338..339 "}"
-    WHITESPACE@339..340 "\n"
-    COMMENT@340..389 "// Comment immediately after item (no blank line)"
-    WHITESPACE@389..390 "\n"
-    FN_DECL_ITEM@390..404
-        FN_KW@390..392 "fn"
-        WHITESPACE@392..393 " "
-        NAME@393..398
-            IDENT@393..398 "sixth"
-        WHITESPACE@398..399 " "
-        PARAM_LIST@399..401
-            LPAREN@399..400 "("
-            RPAREN@400..401 ")"
-        WHITESPACE@401..402 " "
-        BLOCK_STMT@402..404
-            LBRACK@402..403 "{"
-            RBRACK@403..404 "}"
-    WHITESPACE@404..406 "\n\n"
-    FN_DECL_ITEM@406..422
-        FN_KW@406..408 "fn"
-        WHITESPACE@408..409 " "
-        NAME@409..416
-            IDENT@409..416 "seventh"
-        WHITESPACE@416..417 " "
-        PARAM_LIST@417..419
-            LPAREN@417..418 "("
-            RPAREN@418..419 ")"
-        WHITESPACE@419..420 " "
-        BLOCK_STMT@420..422
-            LBRACK@420..421 "{"
-            RBRACK@421..422 "}"
-    WHITESPACE@422..424 "\n\n"
-    COMMENT@424..461 "// Comment with blank line after item"
-    WHITESPACE@461..462 "\n"
-    FN_DECL_ITEM@462..477
-        FN_KW@462..464 "fn"
-        WHITESPACE@464..465 " "
-        NAME@465..471
-            IDENT@465..471 "eighth"
-        WHITESPACE@471..472 " "
-        PARAM_LIST@472..474
-            LPAREN@472..473 "("
-            RPAREN@473..474 ")"
-        WHITESPACE@474..475 " "
-        BLOCK_STMT@475..477
-            LBRACK@475..476 "{"
-            RBRACK@476..477 "}"
-    WHITESPACE@477..479 "\n\n"
-    COMMENT@479..513 "// Comment between two block types"
-    WHITESPACE@513..514 "\n"
-    BLOCK_TYPE_ITEM@514..525
-        BLOCK_TYPE@514..522 "GameMode"
-        WHITESPACE@522..523 " "
-        BLOCK_STMT@523..525
-            LBRACK@523..524 "{"
-            RBRACK@524..525 "}"
-    WHITESPACE@525..527 "\n\n"
-    COMMENT@527..558 "// between GameMode and OnDeath"
-    WHITESPACE@558..560 "\n\n"
-    BLOCK_TYPE_ITEM@560..570
-        BLOCK_TYPE@560..567 "OnDeath"
-        WHITESPACE@567..568 " "
-        BLOCK_STMT@568..570
-            LBRACK@568..569 "{"
-            RBRACK@569..570 "}"
-    WHITESPACE@570..572 "\n\n"
-    COMMENT@572..608 "// Comment between fn and block type"
-    WHITESPACE@608..609 "\n"
-    FN_DECL_ITEM@609..623
-        FN_KW@609..611 "fn"
-        WHITESPACE@611..612 " "
-        NAME@612..617
-            IDENT@612..617 "ninth"
-        WHITESPACE@617..618 " "
-        PARAM_LIST@618..620
-            LPAREN@618..619 "("
-            RPAREN@619..620 ")"
-        WHITESPACE@620..621 " "
-        BLOCK_STMT@621..623
-            LBRACK@621..622 "{"
-            RBRACK@622..623 "}"
-    WHITESPACE@623..625 "\n\n"
-    COMMENT@625..645 "// before block type"
-    WHITESPACE@645..646 "\n"
-    BLOCK_TYPE_ITEM@646..657
-        BLOCK_TYPE@646..654 "GameMode"
+    COMMENT@308..357 "// Comment immediately after item (no blank line)"
+    WHITESPACE@357..358 "\n"
+    FN_DECL_ITEM@358..366
+        FN_KW@358..360 "fn"
+        WHITESPACE@360..361 " "
+        PARAM_LIST@361..363
+            LPAREN@361..362 "("
+            RPAREN@362..363 ")"
+        WHITESPACE@363..364 " "
+        BLOCK_STMT@364..366
+            LBRACK@364..365 "{"
+            RBRACK@365..366 "}"
+    WHITESPACE@366..368 "\n\n"
+    FN_DECL_ITEM@368..376
+        FN_KW@368..370 "fn"
+        WHITESPACE@370..371 " "
+        PARAM_LIST@371..373
+            LPAREN@371..372 "("
+            RPAREN@372..373 ")"
+        WHITESPACE@373..374 " "
+        BLOCK_STMT@374..376
+            LBRACK@374..375 "{"
+            RBRACK@375..376 "}"
+    WHITESPACE@376..378 "\n\n"
+    COMMENT@378..415 "// Comment with blank line after item"
+    WHITESPACE@415..416 "\n"
+    FN_DECL_ITEM@416..424
+        FN_KW@416..418 "fn"
+        WHITESPACE@418..419 " "
+        PARAM_LIST@419..421
+            LPAREN@419..420 "("
+            RPAREN@420..421 ")"
+        WHITESPACE@421..422 " "
+        BLOCK_STMT@422..424
+            LBRACK@422..423 "{"
+            RBRACK@423..424 "}"
+    WHITESPACE@424..426 "\n\n"
+    COMMENT@426..460 "// Comment between two block types"
+    WHITESPACE@460..461 "\n"
+    BLOCK_TYPE_ITEM@461..472
+        BLOCK_TYPE@461..469 "GameMode"
+        WHITESPACE@469..470 " "
+        BLOCK_STMT@470..472
+            LBRACK@470..471 "{"
+            RBRACK@471..472 "}"
+    WHITESPACE@472..474 "\n\n"
+    COMMENT@474..505 "// between GameMode and OnDeath"
+    WHITESPACE@505..507 "\n\n"
+    BLOCK_TYPE_ITEM@507..517
+        BLOCK_TYPE@507..514 "OnDeath"
+        WHITESPACE@514..515 " "
+        BLOCK_STMT@515..517
+            LBRACK@515..516 "{"
+            RBRACK@516..517 "}"
+    WHITESPACE@517..519 "\n\n"
+    COMMENT@519..555 "// Comment between fn and block type"
+    WHITESPACE@555..556 "\n"
+    FN_DECL_ITEM@556..564
+        FN_KW@556..558 "fn"
+        WHITESPACE@558..559 " "
+        PARAM_LIST@559..561
+            LPAREN@559..560 "("
+            RPAREN@560..561 ")"
+        WHITESPACE@561..562 " "
+        BLOCK_STMT@562..564
+            LBRACK@562..563 "{"
+            RBRACK@563..564 "}"
+    WHITESPACE@564..566 "\n\n"
+    COMMENT@566..586 "// before block type"
+    WHITESPACE@586..587 "\n"
+    BLOCK_TYPE_ITEM@587..598
+        BLOCK_TYPE@587..595 "GameMode"
+        WHITESPACE@595..596 " "
+        BLOCK_STMT@596..598
+            LBRACK@596..597 "{"
+            RBRACK@597..598 "}"
+    WHITESPACE@598..600 "\n\n"
+    COMMENT@600..648 "// Comment at end of script, no trailing newline"
+    WHITESPACE@648..649 "\n"
+    FN_DECL_ITEM@649..657
+        FN_KW@649..651 "fn"
+        WHITESPACE@651..652 " "
+        PARAM_LIST@652..654
+            LPAREN@652..653 "("
+            RPAREN@653..654 ")"
         WHITESPACE@654..655 " "
         BLOCK_STMT@655..657
             LBRACK@655..656 "{"
             RBRACK@656..657 "}"
-    WHITESPACE@657..659 "\n\n"
-    COMMENT@659..707 "// Comment at end of script, no trailing newline"
-    WHITESPACE@707..708 "\n"
-    FN_DECL_ITEM@708..722
-        FN_KW@708..710 "fn"
-        WHITESPACE@710..711 " "
-        NAME@711..716
-            IDENT@711..716 "tenth"
-        WHITESPACE@716..717 " "
-        PARAM_LIST@717..719
-            LPAREN@717..718 "("
-            RPAREN@718..719 ")"
-        WHITESPACE@719..720 " "
-        BLOCK_STMT@720..722
-            LBRACK@720..721 "{"
-            RBRACK@721..722 "}"
-    WHITESPACE@722..723 "\n"
-    COMMENT@723..737 "// end comment"
-    WHITESPACE@737..738 "\n"
+    WHITESPACE@657..658 "\n"
+    COMMENT@658..672 "// end comment"
+    WHITESPACE@672..673 "\n"

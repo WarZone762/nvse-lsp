@@ -31,15 +31,34 @@ pub fn begin(p: &mut Parser) {
     m.complete(p, NodeKind::BLOCK_TYPE_ITEM);
 }
 
+/// The function that a script is, which has no name.
 pub fn fn_decl(p: &mut Parser) {
     let m = p.start();
 
     p.next(TokenKind::FN_KW);
     if p.at(TokenKind::IDENT) {
-        name(p);
+        p.err_and_next("a function outside of a block can't have a name");
     }
     param_list(p);
     stmt_block(p);
+
+    m.complete(p, NodeKind::FN_DECL_ITEM);
+}
+
+/// A function that a statement declares, which is a variable that holds a
+/// lambda.
+pub fn stmt_fn_decl(p: &mut Parser) {
+    let m = p.start();
+
+    p.next(TokenKind::FN_KW);
+    if p.at(TokenKind::IDENT) {
+        name(p);
+    } else {
+        p.err("expected the name of the function");
+    }
+    param_list(p);
+    stmt_block(p);
+    p.expect(TokenKind::SEMICOLON);
 
     m.complete(p, NodeKind::FN_DECL_ITEM);
 }

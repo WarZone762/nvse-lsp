@@ -1,29 +1,29 @@
 name comments_between_items;
 
 // Comment immediately after script header (no blank line before first item)
-fn first () {}
+fn () {}
 
 // Comment with blank line on each side
 
-fn second () {}
+fn () {}
 
 // Multiple comment lines before item
 // line one
 // line two
-fn third () {}
+fn () {}
 
 // Block comment before item
 /* block comment */
-fn fourth () {}
+fn () {}
 
-fn fifth () {}
+fn () {}
 // Comment immediately after item (no blank line)
-fn sixth () {}
+fn () {}
 
-fn seventh () {}
+fn () {}
 
 // Comment with blank line after item
-fn eighth () {}
+fn () {}
 
 // Comment between two block types
 GameMode {}
@@ -33,11 +33,11 @@ GameMode {}
 OnDeath {}
 
 // Comment between fn and block type
-fn ninth () {}
+fn () {}
 
 // before block type
 GameMode {}
 
 // Comment at end of script, no trailing newline
-fn tenth () {}
+fn () {}
 // end comment

@@ -437,6 +437,31 @@ pub mod test {
         }
     }
 
+    fn messages(text: &str) -> Vec<String> {
+        parse_str(text).1.into_iter().map(|x| x.msg).collect()
+    }
+
+    #[test]
+    fn a_function_outside_of_a_block_has_no_name() {
+        assert_eq!(messages("name a; fn (int x) {} GameMode {}"), [""; 0]);
+        // The rest of the function and of the script still parses.
+        assert_eq!(messages("name a; fn foo(int x) { x = 1; } GameMode {}"), ["parsing error: a \
+                                                                               function outside \
+                                                                               of a block can't \
+                                                                               have a name"]);
+    }
+
+    #[test]
+    fn a_function_in_a_block_is_a_statement_with_a_name() {
+        assert_eq!(messages("name a; fn () { fn foo(int x) {}; foo(1); }"), [""; 0]);
+        assert_eq!(messages("name a; fn () { fn foo(int x) {} foo(1); }"), [
+            "parsing error: expected ';'"
+        ]);
+        assert_eq!(messages("name a; fn () { fn (int x) {}; foo(1); }"), ["parsing error: \
+                                                                           expected the name of \
+                                                                           the function"]);
+    }
+
     #[test]
     fn rules_look_past_the_end_of_the_file() {
         // `for` looks two tokens ahead for an `in`.

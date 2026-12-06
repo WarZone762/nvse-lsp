@@ -190,10 +190,7 @@ impl<'a> InferCtx<'a> {
     fn item(&mut self, node: ItemId, script: &Script) {
         match node.lookup(self.script_db) {
             Item::FnDecl(x) => {
-                let root = match (x.name, script.name) {
-                    (None, Some(name)) => Some(TyVar::global(&name.lookup(self.script_db).name)),
-                    _ => None,
-                };
+                let root = script.name.map(|x| TyVar::global(&x.lookup(self.script_db).name));
                 self.fn_decl(x, root);
             }
             Item::BlockType(x) => self.in_new_body(None, |ctx| ctx.block(x.block)),
@@ -1528,26 +1525,17 @@ fn declarations(doc: &Doc<'_>) -> HashMap<NameId, Ty> {
         declared.insert(name, doc.script_ty());
     }
 
-    let fn_decl = |declared: &mut HashMap<NameId, Ty>, node: &FnDeclItem| {
-        if let Some(name) = node.name {
-            declared.insert(name, fn_decl_ty(node, script_db));
-        }
-    };
-
     for node in HirNode::Script(doc.file_id).dfs(doc.db, script_db) {
         match node {
             HirNode::VarDecl(x) => {
                 let var_decl = x.lookup(script_db);
                 declared.insert(var_decl.name, Ty::from(var_decl.decl_type));
             }
-            HirNode::Item(x) => {
-                if let Item::FnDecl(x) = x.lookup(script_db) {
-                    fn_decl(&mut declared, x);
-                }
-            }
             HirNode::Stmt(x) => {
-                if let Stmt::FnDecl(x) = x.lookup(script_db) {
-                    fn_decl(&mut declared, x);
+                if let Stmt::FnDecl(x) = x.lookup(script_db)
+                    && let Some(name) = x.name
+                {
+                    declared.insert(name, fn_decl_ty(x, script_db));
                 }
             }
             _ => (),
@@ -1580,7 +1568,7 @@ impl Doc<'_> {
             .items
             .iter()
             .find_map(|x| match x.lookup(script_db) {
-                Item::FnDecl(x) if x.name.is_none() => Some(fn_decl_ty(x, script_db)),
+                Item::FnDecl(x) => Some(fn_decl_ty(x, script_db)),
                 _ => None,
             })
             .unwrap_or(Ty::form(FormType::SCPT))
@@ -2257,9 +2245,8 @@ mod test {
 
     #[test]
     fn user_function_params_are_checked() {
-        let script =
-            "name a; fn foo(int x) {} fn () { foo(\"\"); ref f = fn (string s) -> s; call(f, 1); }";
-        assert_eq!(diagnostics(script).len(), 2);
+        let stmts = "fn foo(int x) {}; foo(\"\"); ref f = fn (string s) -> s; call(f, 1);";
+        assert_eq!(errors(stmts).len(), 2);
     }
 
     #[test]
@@ -2787,7 +2774,7 @@ mod test {
             []
         );
         assert_eq!(
-            errors("fn foo(int x) { int y = x + 1; } fn bar(string x) { string s = x; }"),
+            errors("fn foo(int x) { int y = x + 1; }; fn bar(string x) { string s = x; };"),
             []
         );
         assert_eq!(errors("ref f = fn (int x) -> x + 1; ref g = fn (string x) -> x;"), []);

@@ -98,12 +98,12 @@ mod test {
     #[test]
     fn params_are_renamed_with_their_uses() {
         assert_eq!(
-            renamed("name a; fn () { fn foo(int §x) { x; } fn bar(string x) { x; } }"),
-            "name a; fn () { fn foo(int new) { new; } fn bar(string x) { x; } }"
+            renamed("name a; fn () { fn foo(int §x) { x; }; fn bar(string x) { x; }; }"),
+            "name a; fn () { fn foo(int new) { new; }; fn bar(string x) { x; }; }"
         );
         assert_eq!(
-            renamed("name a; fn () { fn foo(int x) { x; } fn bar(string x) { §x; } }"),
-            "name a; fn () { fn foo(int x) { x; } fn bar(string new) { new; } }"
+            renamed("name a; fn () { fn foo(int x) { x; }; fn bar(string x) { §x; }; }"),
+            "name a; fn () { fn foo(int x) { x; }; fn bar(string new) { new; }; }"
         );
     }
 

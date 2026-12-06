@@ -6,7 +6,7 @@ name whitespace_normalization;
 
 // Extra spaces in script header are collapsed: "name  test  ;" -> "name test;"
 
-fn noExtraSpaces () {}
+fn () {}
 
 fn () {
     // Spacing around binary operators

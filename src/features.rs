@@ -15,6 +15,7 @@ mod test {
         STACK_SIZE,
         db::Database,
         parser::{Parser, test::nested_scripts},
+        tree_builder::parse_str,
     };
 
     /// Opens a script and asks for everything a client asks for, at the end
@@ -53,6 +54,7 @@ mod test {
     fn a_script_can_be_typed() {
         let text = r#"name Скрипт;
 int count = 0;
+fn () {
 fn helper(int a, array arr) {
     for (int i = 0; i < a; i++) { count += arr[i] * -2; }
     for ([int k, _] in arr) { if (k in [1, 2] && !-$k) { continue; } else if (k not in arr) { break; } }
@@ -61,9 +63,15 @@ fn helper(int a, array arr) {
     счёт = count ? {1::2} : player.GetAV("Health");
     ref f = fn (string s) -> s + "привет" + player; // конец
     while (count) { count--; }
+};
+helper(1, [2]);
 }
-GameMode { helper(1, [2]); /* ок */ }
+GameMode { count = 0; /* ок */ }
 "#;
+        // The whole script parses, which is what it takes for the formatter
+        // to run on it.
+        assert!(parse_str(text).1.is_empty());
+
         for (end, _) in text.char_indices() {
             open(&text[..end]);
         }

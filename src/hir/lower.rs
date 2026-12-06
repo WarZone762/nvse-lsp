@@ -91,11 +91,11 @@ impl<'a> LowerCtx<'a> {
             })
         };
 
-        // A script that is a function has a `fn` without a name, whose
-        // parameters are variables of the script. A function with a name is a
-        // variable that holds a lambda, which has a scope of its own. NVSE
-        // only has one in a statement.
-        if is_item && name.is_none() { lower(self) } else { self.in_scope(&syntax, lower) }
+        // A `fn` of the script is the script as a function, and its
+        // parameters are variables of the script. A function that a statement
+        // declares is a variable that holds a lambda, which has a scope of
+        // its own.
+        if is_item { lower(self) } else { self.in_scope(&syntax, lower) }
     }
 
     fn block_type(&mut self, node: ast::BlockTypeItem) -> Option<BlockTypeItem> {
@@ -551,13 +551,13 @@ mod test {
 
     #[test]
     fn params_are_declared_in_their_function() {
-        let stmts = "fn foo(int x) { x; } fn bar(string x) { x; } x;";
+        let stmts = "fn foo(int x) { x; }; fn bar(string x) { x; }; x;";
         assert_eq!(bindings_in_fn(stmts, "x"), "Int String -");
         let stmts = "ref f = fn (int x) -> x + 1; ref g = fn (string x) { x; }; x;";
         assert_eq!(bindings_in_fn(stmts, "x"), "Int String -");
         // A function is declared where its statement is, so that it can call
         // itself.
-        assert_eq!(bindings_in_fn("foo; fn foo() { foo; } foo;", "foo"), "- Fn Fn");
+        assert_eq!(bindings_in_fn("foo; fn foo() { foo; }; foo;", "foo"), "- Fn Fn");
     }
 
     #[test]
@@ -602,18 +602,18 @@ mod test {
     #[test]
     fn a_scope_declares_a_name_once() {
         assert_eq!(redeclared_in_fn("int x; string x; int a, b, a;"), "x a");
-        let stmts = "fn f(int x, string x) {} ref g = fn (int y, int y) -> 1;";
+        let stmts = "fn f(int x, string x) {}; ref g = fn (int y, int y) -> 1;";
         assert_eq!(redeclared_in_fn(stmts), "x y");
         assert_eq!(redeclared_in_fn("for ([int k, int k] in a) {}"), "k");
         // A function that a statement declares is a variable.
-        assert_eq!(redeclared_in_fn("int f; fn f() {}"), "f");
+        assert_eq!(redeclared_in_fn("int f; fn f() {};"), "f");
     }
 
     #[test]
     fn another_scope_declares_a_name_again() {
         assert_eq!(redeclared_in_fn("int x; { int x; } if (c) { int x; } else { int x; }"), "");
         assert_eq!(redeclared_in_fn("int i; for (int i = 0;;) { int i; } for (int i in a) {}"), "");
-        assert_eq!(redeclared_in_fn("int x; fn f(int x) { int x; } ref g = fn (int x) -> x;"), "");
+        assert_eq!(redeclared_in_fn("int x; fn f(int x) { int x; }; ref g = fn (int x) -> x;"), "");
         assert_eq!(redeclared_in_fn("match (v) { int n -> {} int n -> {} }"), "");
         // Names are as they are spelled.
         assert_eq!(redeclared_in_fn("int x; int X;"), "");
@@ -627,10 +627,6 @@ mod test {
         assert_eq!(redeclared("name a; fn (int g) {} int g;"), "g");
         assert_eq!(redeclared("name a; fn (int x) {} fn (string x) {}"), "x");
         assert_eq!(redeclared("name a; fn (int x) { int x; }"), "");
-        // A function with a name has a scope of its own, and is a variable of
-        // the script itself.
-        assert_eq!(redeclared("name a; int x; fn f(int x) {} fn g(string x) {}"), "");
-        assert_eq!(redeclared("name a; int f; fn f() {} fn f() {}"), "f f");
     }
 
     #[test]
@@ -654,8 +650,6 @@ mod test {
         // Each function is lowered before the next one declares the name
         // again.
         assert_eq!(bindings("name a; fn (int x) { x; } fn (string x) { x; }", "x"), "Int String");
-        // A function with a name keeps its parameters to itself.
-        assert_eq!(bindings("name a; fn foo(int x) { x; } GameMode { x; }", "x"), "Int -");
     }
 
     #[test]

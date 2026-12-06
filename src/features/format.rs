@@ -529,7 +529,7 @@ mod test {
         assert_eq!(body("foo(a, // c\nb);\nbar();"), "foo(a, // c\n    b);\nbar();");
         assert_eq!(body("foo(a,\n// c\nb);"), "foo(a,\n    // c\n    b);");
         assert_eq!(body("foo( // c\na);"), "foo( // c\n    a);");
-        assert_eq!(format("name a;\nfn foo() // c\n{\n}\n"), "name a;\nfn foo() // c\n{}\n");
+        assert_eq!(format("name a;\nfn () // c\n{\n}\n"), "name a;\nfn () // c\n{}\n");
     }
 
     #[test]
@@ -565,7 +565,8 @@ mod test {
 
     #[test]
     fn nested_functions_start_a_line() {
-        assert_eq!(body("int a = 1; fn foo() {} foo();"), "int a = 1;\nfn foo() {}\nfoo();");
+        assert_eq!(body("int a = 1; fn foo() {}; foo();"), "int a = 1;\nfn foo() {};\nfoo();");
+        assert_eq!(body("fn foo(int x){return x;}  ;"), "fn foo(int x) {\n    return x;\n};");
     }
 
     #[test]

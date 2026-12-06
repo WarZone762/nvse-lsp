@@ -31,7 +31,7 @@ pub fn stmt(p: &mut Parser) {
             p.next_any();
             m.complete(p, NodeKind::EMPTY_EXPR);
         }
-        TokenKind::FN_KW => fn_decl(p),
+        TokenKind::FN_KW => stmt_fn_decl(p),
         x if x.is_type() || p.at(TokenKind::EXPORT_KW) => stmt_var_decl(p),
         _ => stmt_expr(p),
     }

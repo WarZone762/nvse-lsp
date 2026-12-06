@@ -6,32 +6,32 @@ string gStatus = "init";
 ref gPlayer = player;
 array gLog = [];
 
-// === Named utility functions ===
-
-fn clamp (int val, int lo, int hi) {
-    if (val < lo) {
-        return lo;
-    }
-    if (val > hi) {
-        return hi;
-    }
-    return val;
-}
-
-fn factorial (int n) {
-    if (n <= 1) {
-        return 1;
-    }
-    return n * factorial(n - 1);
-}
-
-fn joinStrings (string a, string b, string sep) {
-    return a + sep + b;
-}
-
 // === Anonymous startup handler ===
 
 fn () {
+    // === Named utility functions ===
+
+    fn clamp (int val, int lo, int hi) {
+        if (val < lo) {
+            return lo;
+        }
+        if (val > hi) {
+            return hi;
+        }
+        return val;
+    };
+
+    fn factorial (int n) {
+        if (n <= 1) {
+            return 1;
+        }
+        return n * factorial(n - 1);
+    };
+
+    fn joinStrings (string a, string b, string sep) {
+        return a + sep + b;
+    };
+
     // Lambda stored in ref
     ref doubler = fn (int x) {
         return x * 2;

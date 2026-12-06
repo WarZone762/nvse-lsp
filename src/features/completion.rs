@@ -139,7 +139,7 @@ mod test {
     #[test]
     fn names_complete_in_the_scope_that_declares_them() {
         let mut db = Database::new();
-        let text = "name a; fn () { fn foo(int MyParam) { My; } for (int MyIndex = 0;;) { My; } }";
+        let text = "name a; fn () { fn foo(int MyParam) { My; }; for (int MyIndex = 0;;) { My; } }";
         let file_id = add_doc(&mut db, "a", text);
         for _ in db.analyze_workspace() {}
 
