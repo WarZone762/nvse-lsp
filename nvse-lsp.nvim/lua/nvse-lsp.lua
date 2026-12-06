@@ -100,7 +100,10 @@ function M.setup(opts)
         }
     })
 
+    -- The token types of the server that Neovim has no group for.
     vim.cmd("hi link @lsp.type.punctuation @punctuation")
+    vim.cmd("hi link @lsp.type.boolean @boolean")
+    vim.cmd("hi link @lsp.type.null @constant.builtin")
 
     local util = require("lspconfig.util")
     local cmd = { "nvse-lsp", "--stdio" }

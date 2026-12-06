@@ -1,1 +1,7 @@
 /target
+/nvse-lsp.nvim/parser/
+# What `tree-sitter generate` writes that the parser is not compiled from.
+/nvse-lsp.nvim/tree-sitter-nvsescript/src/grammar.json
+/nvse-lsp.nvim/tree-sitter-nvsescript/src/node-types.json
+/nvse-lsp.nvim/tree-sitter-nvsescript/src/tree_sitter/alloc.h
+/nvse-lsp.nvim/tree-sitter-nvsescript/src/tree_sitter/array.h
