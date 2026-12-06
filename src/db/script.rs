@@ -4,7 +4,10 @@ use super::Lookup;
 use crate::{
     ast::AstNode,
     doc::Doc,
-    hir::{ty::Ty, *},
+    hir::{
+        ty::{SymbolTable, Ty},
+        *,
+    },
     syntax_node::Node,
 };
 
@@ -19,6 +22,12 @@ pub struct ScriptDatabase {
     pub str_shards: Vec<StrShard>,
 
     pub syntax_to_hir_map: HashMap<usize, HirNode>,
+    /// What each scope declares, by the syntax node that opens it. A scope
+    /// that declares nothing isn't here.
+    scopes: HashMap<usize, SymbolTable>,
+    /// The names that are declared again in the scope that already declares
+    /// them, which NVSE doesn't compile.
+    pub redeclarations: Vec<NameId>,
 }
 
 impl ScriptDatabase {
@@ -32,11 +41,24 @@ impl ScriptDatabase {
             names: vec![],
             str_shards: vec![],
             syntax_to_hir_map: HashMap::new(),
+            scopes: HashMap::new(),
+            redeclarations: vec![],
         }
     }
 
     pub fn syntax_to_hir(&self, syntax: &Arc<Node>) -> Option<HirNode> {
         self.syntax_to_hir_map.get(&(Arc::as_ptr(syntax) as usize)).copied()
+    }
+
+    pub fn add_scope(&mut self, syntax: &Arc<Node>, scope: SymbolTable) {
+        if !scope.map.is_empty() {
+            self.scopes.insert(Arc::as_ptr(syntax) as usize, scope);
+        }
+    }
+
+    /// The names that the scope of a syntax node declares, if it opens one.
+    pub fn scope(&self, syntax: &Arc<Node>) -> Option<&SymbolTable> {
+        self.scopes.get(&(Arc::as_ptr(syntax) as usize))
     }
 
     pub fn add_item(&mut self, item: Item) -> ItemId {

@@ -37,6 +37,16 @@ impl Doc<'_> {
             message: d.msg.clone(),
             ..Default::default()
         });
+        let redeclarations = self.script_db.redeclarations.iter().map(move |name| {
+            let node = name.lookup(&self.script_db).node.syntax();
+            Diagnostic {
+                range: range(node.offset, node.end() - node.offset),
+                severity: Some(DiagnosticSeverity::ERROR),
+                message: "Variable with this name already exists in this scope".into(),
+                source: Some("nvse-lsp".into()),
+                ..Default::default()
+            }
+        });
         let types = self.type_diagnostics.iter().map(move |d| Diagnostic {
             range: range(d.offset, d.len),
             severity: Some(match d.source {
@@ -56,7 +66,7 @@ impl Doc<'_> {
             ..Default::default()
         });
 
-        syntax.chain(types)
+        syntax.chain(redeclarations).chain(types)
     }
 
     pub fn resolve(&self, node: HirNode) -> Option<Symbol> {
@@ -64,7 +74,7 @@ impl Doc<'_> {
 
         match node {
             HirNode::Expr(x) => match x.lookup(script_db) {
-                Expr::NameRef(x) => self.resolve_name_ref(x).cloned(),
+                Expr::NameRef(x) => self.resolve_name_ref(x),
                 _ => None,
             },
             HirNode::Name(x) => Some(Symbol::Local(self.file_id, x)),
@@ -72,19 +82,11 @@ impl Doc<'_> {
         }
     }
 
-    pub fn resolve_name_ref(&self, name_ref: &hir::NameRef) -> Option<&Symbol> {
-        let script_db = &self.script_db;
-        name_ref
-            .node
-            .syntax()
-            .clone()
-            .ancestors()
-            .find_map(|x| match self.syntax_to_hir(x)? {
-                HirNode::Block(x) => x.lookup(script_db).sym_table.map.get(&name_ref.name),
-                HirNode::Script(x) => self.db[x].hir.sym_table.map.get(&name_ref.name),
-                _ => None,
-            })
-            .or_else(|| self.db.globals.get(&fold_name(&name_ref.name)))
+    pub fn resolve_name_ref(&self, name_ref: &hir::NameRef) -> Option<Symbol> {
+        match name_ref.decl {
+            Some(name) => Some(Symbol::Local(self.file_id, name)),
+            None => self.db.globals.get(&fold_name(&name_ref.name)).cloned(),
+        }
     }
 
     pub fn references(&self, sym: Symbol) -> impl Iterator<Item = HirNode> {
@@ -221,9 +223,32 @@ impl DocMeta {
 
 #[cfg(test)]
 mod test {
-    use tower_lsp::lsp_types::Position;
+    use tower_lsp::lsp_types::{DiagnosticSeverity, Position, Range, TextDocumentItem, Url};
 
     use super::LineIndex;
+    use crate::db::Database;
+
+    #[test]
+    fn redeclarations_are_errors_at_the_new_name() {
+        let mut db = Database::new();
+        let file_id = db.add_doc(TextDocumentItem {
+            uri: Url::parse("file://a").unwrap(),
+            language_id: "NVSEScript".into(),
+            version: 0,
+            text: "name a;\nfn () { int x; string x; }".into(),
+        });
+        for _ in db.analyze_workspace() {}
+
+        let diagnostics = db.doc(file_id).diagnostics().collect::<Vec<_>>();
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        let diagnostic = &diagnostics[0];
+        assert_eq!(diagnostic.message, "Variable with this name already exists in this scope");
+        assert_eq!(diagnostic.severity, Some(DiagnosticSeverity::ERROR));
+        assert_eq!(diagnostic.range, Range::new(Position::new(1, 22), Position::new(1, 23)));
+
+        // The file still parses, which is what it takes to format it.
+        assert!(db[file_id].meta.diagnostics.is_empty());
+    }
 
     #[test]
     fn positions_and_offsets_turn_into_each_other() {

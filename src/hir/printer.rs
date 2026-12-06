@@ -546,7 +546,9 @@ impl Print for BlockId {
         let block = self.lookup(p.script_db);
         p.push("{\n");
         p.indent();
-        block.sym_table.print(p);
+        if let Some(scope) = p.script_db.scope(block.node.syntax()) {
+            scope.print(p);
+        }
         block.stmts.iter().print_delimited(p, "\n");
         p.unindent();
         p.push("\n");

@@ -3,7 +3,7 @@ use db::FileId;
 use super::*;
 use crate::{
     ast,
-    syntax_node::{Token, TokenKind},
+    syntax_node::{Node, Token, TokenKind},
 };
 
 pub fn lower(text: &str, file_id: db::FileId, script: ast::Script) -> (Script, ScriptDatabase) {
@@ -14,17 +14,21 @@ pub fn lower(text: &str, file_id: db::FileId, script: ast::Script) -> (Script, S
     (script, script_db)
 }
 
+/// Names are bound while lowering, in the order of the source and by the
+/// scopes of NVSE's `VariableResolution` pass. A name is bound to the last
+/// declaration before it, in the innermost scope that has one.
 #[derive(Debug)]
 struct LowerCtx<'a> {
     text: &'a str,
     file_id: FileId,
     script_db: ScriptDatabase,
-    sym_tbl_stack: Vec<SymbolTable>,
+    /// The scopes around what is being lowered, the innermost one last.
+    scopes: Vec<SymbolTable>,
 }
 
 impl<'a> LowerCtx<'a> {
     fn new(text: &'a str, file_id: FileId) -> Self {
-        Self { text, file_id, script_db: ScriptDatabase::new(), sym_tbl_stack: vec![] }
+        Self { text, file_id, script_db: ScriptDatabase::new(), scopes: vec![] }
     }
 
     fn finish(self) -> ScriptDatabase {
@@ -32,50 +36,66 @@ impl<'a> LowerCtx<'a> {
     }
 
     fn script(&mut self, node: ast::Script) -> Script {
-        self.push_sym_tbl();
-        Script {
-            name: self.name(node.name()),
-            items: self.items(node.items()),
-            sym_table: self.pop_sym_tbl(),
+        let syntax = node.syntax().clone();
+        self.in_scope(&syntax, |ctx| Script {
+            name: ctx.name(node.name()),
+            items: ctx.items(node.items()),
             node,
-        }
+        })
     }
 
+    /// The variables of the script are declared before anything that uses
+    /// them, wherever they are in it.
     fn items(&mut self, items: ast::AstChildren<ast::Item>) -> Vec<ItemId> {
-        items.filter_map(|x| self.item(x)).collect()
+        let items = items.collect::<Vec<_>>();
+        let mut lowered = vec![None; items.len()];
+
+        for is_var_decl in [true, false] {
+            for (item, lowered) in items.iter().zip(&mut lowered) {
+                if matches!(item, ast::Item::VarDecl(_)) == is_var_decl {
+                    *lowered = self.item(item.clone());
+                }
+            }
+        }
+
+        lowered.into_iter().flatten().collect()
     }
 
     fn item(&mut self, node: ast::Item) -> Option<ItemId> {
         let item = match node {
-            ast::Item::FnDecl(x) => self.fn_decl(x)?.into(),
+            ast::Item::FnDecl(x) => self.fn_decl(x, true)?.into(),
             ast::Item::BlockType(x) => self.block_type(x)?.into(),
             ast::Item::VarDecl(x) => self.stmt_var_decl(x)?.into(),
         };
         Some(self.script_db.add_item(item))
     }
 
-    fn fn_decl(&mut self, node: ast::FnDeclItem) -> Option<FnDeclItem> {
-        let name_id = self.name(node.name());
-        if let Some(name_id) = name_id {
-            let name = name_id.lookup(&self.script_db).name.clone();
-            self.sym_tbl_stack
-                .last_mut()
-                .expect("LowerCtx::fn_decl: symbol table stack empty")
-                .map
-                .insert(name, Symbol::Local(self.file_id, name_id));
+    fn fn_decl(&mut self, node: ast::FnDeclItem, is_item: bool) -> Option<FnDeclItem> {
+        let name = self.name(node.name());
+        if let Some(name) = name {
+            self.declare(name);
         }
 
-        Some(FnDeclItem {
-            name: name_id,
-            params: node
-                .param_list()
-                .as_ref()?
-                .params()
-                .filter_map(|x| self.var_decl(Some(x)))
-                .collect(),
-            block: self.block(node.block())?,
-            node,
-        })
+        let syntax = node.syntax().clone();
+        let lower = |ctx: &mut Self| {
+            Some(FnDeclItem {
+                name,
+                params: node
+                    .param_list()
+                    .as_ref()?
+                    .params()
+                    .filter_map(|x| ctx.var_decl(Some(x)))
+                    .collect(),
+                block: ctx.block(node.block())?,
+                node,
+            })
+        };
+
+        // A script that is a function has a `fn` without a name, whose
+        // parameters are variables of the script. A function with a name is a
+        // variable that holds a lambda, which has a scope of its own. NVSE
+        // only has one in a statement.
+        if is_item && name.is_none() { lower(self) } else { self.in_scope(&syntax, lower) }
     }
 
     fn block_type(&mut self, node: ast::BlockTypeItem) -> Option<BlockTypeItem> {
@@ -84,7 +104,7 @@ impl<'a> LowerCtx<'a> {
 
     fn stmt(&mut self, node: ast::Stmt) -> Option<StmtId> {
         let stmt = match node {
-            ast::Stmt::FnDecl(x) => self.fn_decl(x)?.into(),
+            ast::Stmt::FnDecl(x) => self.fn_decl(x, false)?.into(),
             ast::Stmt::Block(x) => self.block(Some(x))?.into(),
             ast::Stmt::VarDecl(x) => self.stmt_var_decl(x)?.into(),
             ast::Stmt::Expr(x) => self.stmt_expr(x)?.into(),
@@ -115,24 +135,30 @@ impl<'a> LowerCtx<'a> {
     }
 
     fn stmt_for(&mut self, node: ast::ForStmt) -> Option<ForStmt> {
-        Some(ForStmt {
-            init: node.init().and_then(|x| match x {
-                ast::ForInit::VarDecl(x) => self.var_decl(Some(x)).map(ForInit::VarDecl),
-                ast::ForInit::Expr(x) => Some(ForInit::Expr(self.expr(Some(x)))),
-            }),
-            cond: node.cond().map(|x| self.expr(Some(x))),
-            loop_expr: node.loop_expr().map(|x| self.expr(Some(x))),
-            block: self.block(node.block())?,
-            node,
+        let syntax = node.syntax().clone();
+        self.in_scope(&syntax, |ctx| {
+            Some(ForStmt {
+                init: node.init().and_then(|x| match x {
+                    ast::ForInit::VarDecl(x) => ctx.var_decl(Some(x)).map(ForInit::VarDecl),
+                    ast::ForInit::Expr(x) => Some(ForInit::Expr(ctx.expr(Some(x)))),
+                }),
+                cond: node.cond().map(|x| ctx.expr(Some(x))),
+                loop_expr: node.loop_expr().map(|x| ctx.expr(Some(x))),
+                block: ctx.block(node.block())?,
+                node,
+            })
         })
     }
 
     fn stmt_for_range(&mut self, node: ast::ForRangeStmt) -> Option<ForRangeStmt> {
-        Some(ForRangeStmt {
-            pat: self.pat(node.pat())?,
-            iterable: self.expr(node.iterable()),
-            block: self.block(node.block())?,
-            node,
+        let syntax = node.syntax().clone();
+        self.in_scope(&syntax, |ctx| {
+            Some(ForRangeStmt {
+                pat: ctx.pat(node.pat())?,
+                iterable: ctx.expr(node.iterable()),
+                block: ctx.block(node.block())?,
+                node,
+            })
         })
     }
 
@@ -155,7 +181,9 @@ impl<'a> LowerCtx<'a> {
             arms: node
                 .arms()
                 .filter_map(|x| {
-                    Some(MatchArm { pat: self.pat(x.pat())?, block: self.block(x.block())? })
+                    self.in_scope(x.syntax(), |ctx| {
+                        Some(MatchArm { pat: ctx.pat(x.pat())?, block: ctx.block(x.block())? })
+                    })
                 })
                 .collect(),
             node,
@@ -237,11 +265,12 @@ impl<'a> LowerCtx<'a> {
     }
 
     fn expr_field(&mut self, node: ast::FieldExpr) -> FieldExpr {
-        FieldExpr {
-            lhs: self.expr(node.lhs()),
-            field: self.expr(node.field().map(ast::Expr::NameRef)),
-            node,
-        }
+        let lhs = self.expr(node.lhs());
+        // A field is not a variable, whatever is declared with its name.
+        let field = node.field().and_then(|x| self.unbound_name_ref(x));
+        let field = self.script_db.add_expr(field.map_or(Expr::Missing, Expr::from));
+
+        FieldExpr { lhs, field, node }
     }
 
     fn expr_subscript(&mut self, node: ast::SubscriptExpr) -> SubscriptExpr {
@@ -261,15 +290,18 @@ impl<'a> LowerCtx<'a> {
     }
 
     fn expr_lambda(&mut self, node: ast::LambdaExpr) -> Option<LambdaExpr> {
-        Some(LambdaExpr {
-            params: node
-                .params()
-                .as_ref()?
-                .params()
-                .filter_map(|x| self.var_decl(Some(x)))
-                .collect(),
-            block_or_expr: self.block_or_expr(node.block_or_expr())?,
-            node,
+        let syntax = node.syntax().clone();
+        self.in_scope(&syntax, |ctx| {
+            Some(LambdaExpr {
+                params: node
+                    .params()
+                    .as_ref()?
+                    .params()
+                    .filter_map(|x| ctx.var_decl(Some(x)))
+                    .collect(),
+                block_or_expr: ctx.block_or_expr(node.block_or_expr())?,
+                node,
+            })
         })
     }
 
@@ -281,17 +313,12 @@ impl<'a> LowerCtx<'a> {
     }
 
     fn block(&mut self, node: Option<ast::BlockStmt>) -> Option<BlockId> {
-        self.push_sym_tbl();
-        let block = Block {
-            stmts: node
-                .as_ref()
-                .into_iter()
-                .flat_map(|x| x.stmts())
-                .filter_map(|x| self.stmt(x))
-                .collect(),
-            sym_table: self.pop_sym_tbl(),
-            node: node?,
-        };
+        let node = node?;
+        let syntax = node.syntax().clone();
+        let block = self.in_scope(&syntax, |ctx| Block {
+            stmts: node.stmts().filter_map(|x| ctx.stmt(x)).collect(),
+            node,
+        });
         Some(self.script_db.add_block(block))
     }
 
@@ -323,18 +350,16 @@ impl<'a> LowerCtx<'a> {
         node.declarators()
             .into_iter()
             .filter_map(|(name, init)| {
+                let name = self.name(Some(name))?;
+                // The initializer is in the scope of the variable that it
+                // initializes.
+                self.declare(name);
                 let var_decl = VarDecl {
                     decl_type,
-                    name: self.name(Some(name))?,
+                    name,
                     init: init.map(|x| self.expr(Some(x))),
                     node: node.clone(),
                 };
-                let name = var_decl.name.lookup(&self.script_db).name.clone();
-                self.sym_tbl_stack
-                    .last_mut()
-                    .expect("LowerCtx::var_decls: symbol table stack empty")
-                    .map
-                    .insert(name, Symbol::Local(self.file_id, var_decl.name));
 
                 Some(self.script_db.add_var_decl(var_decl))
             })
@@ -348,7 +373,12 @@ impl<'a> LowerCtx<'a> {
     }
 
     fn name_ref(&mut self, node: ast::NameRef) -> Option<NameRef> {
-        Some(NameRef { name: self.token_text(node.ident().as_ref()?).into(), node })
+        let name_ref = self.unbound_name_ref(node)?;
+        Some(NameRef { decl: self.lookup(&name_ref.name), ..name_ref })
+    }
+
+    fn unbound_name_ref(&mut self, node: ast::NameRef) -> Option<NameRef> {
+        Some(NameRef { name: self.token_text(node.ident().as_ref()?).into(), decl: None, node })
     }
 
     fn str(&mut self, node: ast::StrExpr) -> StrExpr {
@@ -394,12 +424,34 @@ impl<'a> LowerCtx<'a> {
         token.text(self.text)
     }
 
-    fn push_sym_tbl(&mut self) {
-        self.sym_tbl_stack.push(SymbolTable::new())
+    /// Lowers what is in the scope that a syntax node opens.
+    fn in_scope<T>(&mut self, syntax: &Arc<Node>, f: impl FnOnce(&mut Self) -> T) -> T {
+        self.scopes.push(SymbolTable::new());
+        let res = f(self);
+        let scope = self.scopes.pop().expect("LowerCtx::in_scope: no scope left to close");
+        self.script_db.add_scope(syntax, scope);
+
+        res
     }
 
-    fn pop_sym_tbl(&mut self) -> SymbolTable {
-        self.sym_tbl_stack.pop().expect("LowerCtx::pop_sym_tbl: symbol table stack empty")
+    /// Declares a name in the innermost scope. A declaration that the scope
+    /// already has of it is an error, and what follows is bound to the new
+    /// one.
+    fn declare(&mut self, name_id: NameId) {
+        let name = name_id.lookup(&self.script_db).name.clone();
+        let scope =
+            self.scopes.last_mut().expect("LowerCtx::declare: no scope to declare a name in");
+
+        if scope.map.insert(name, Symbol::Local(self.file_id, name_id)).is_some() {
+            self.script_db.redeclarations.push(name_id);
+        }
+    }
+
+    fn lookup(&self, name: &str) -> Option<NameId> {
+        self.scopes.iter().rev().find_map(|x| match x.map.get(name)? {
+            Symbol::Local(_, name) => Some(*name),
+            Symbol::Global(..) => None,
+        })
     }
 }
 
@@ -461,9 +513,154 @@ mod test {
 
         let Some(Stmt::VarDecl(stmt)) = db.stmts.first() else { panic!("no declaration") };
         assert_eq!(stmt.decls.len(), 3);
-        let mut declared = db.blocks[0].sym_table.map.keys().collect::<Vec<_>>();
+        let scope = db.scope(db.blocks[0].node.syntax()).expect("the block declares nothing");
+        let mut declared = scope.map.keys().collect::<Vec<_>>();
         declared.sort();
         assert_eq!(declared, ["a", "b", "c"]);
+    }
+
+    /// What each use of a name is bound to, in the order of the source: the
+    /// type of its declaration, `Fn` for a function and `-` for a name that
+    /// nothing in scope declares.
+    fn bindings(text: &str, name: &str) -> String {
+        let db = lower(text, FileId(0), parse_str(text).0).1;
+        let mut uses = db
+            .exprs
+            .iter()
+            .filter_map(|x| match x {
+                Expr::NameRef(x) if x.name == name => Some(x),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        uses.sort_by_key(|x| x.node.syntax().offset);
+
+        let binding = |x: &&NameRef| match x.decl {
+            Some(decl) => match db.var_decls.iter().find(|x| x.name == decl) {
+                Some(var_decl) => format!("{:?}", var_decl.decl_type),
+                None => "Fn".into(),
+            },
+            None => "-".into(),
+        };
+        uses.iter().map(binding).collect::<Vec<_>>().join(" ")
+    }
+
+    /// The bindings of a name in the statements of a function.
+    fn bindings_in_fn(stmts: &str, name: &str) -> String {
+        bindings(&format!("name a; fn () {{ {stmts} }}"), name)
+    }
+
+    #[test]
+    fn params_are_declared_in_their_function() {
+        let stmts = "fn foo(int x) { x; } fn bar(string x) { x; } x;";
+        assert_eq!(bindings_in_fn(stmts, "x"), "Int String -");
+        let stmts = "ref f = fn (int x) -> x + 1; ref g = fn (string x) { x; }; x;";
+        assert_eq!(bindings_in_fn(stmts, "x"), "Int String -");
+        // A function is declared where its statement is, so that it can call
+        // itself.
+        assert_eq!(bindings_in_fn("foo; fn foo() { foo; } foo;", "foo"), "- Fn Fn");
+    }
+
+    #[test]
+    fn loop_variables_are_declared_in_their_loop() {
+        let stmts = "for (int i = 0; i < 3; i += 1) { i; } for (string i in a) { i; } i;";
+        assert_eq!(bindings_in_fn(stmts, "i"), "Int Int Int String -");
+        let stmts = "for ([int k, string v] in a) { k; } for ([string k, int v] in a) { k; } k;";
+        assert_eq!(bindings_in_fn(stmts, "k"), "Int String -");
+    }
+
+    #[test]
+    fn match_arms_have_their_own_declarations() {
+        let stmts = "match (v) { int n -> { n; } string n -> { n; } } n;";
+        assert_eq!(bindings_in_fn(stmts, "n"), "Int String -");
+    }
+
+    #[test]
+    fn blocks_have_their_own_declarations() {
+        assert_eq!(bindings_in_fn("{ int x; x; } { string x; x; } x;", "x"), "Int String -");
+    }
+
+    #[test]
+    fn names_are_bound_in_source_order() {
+        assert_eq!(bindings_in_fn("x; int x; x;", "x"), "- Int");
+        assert_eq!(bindings_in_fn("int x; if (c) { x; string x; x; } x;", "x"), "Int String Int");
+        assert_eq!(bindings_in_fn("int x; string x; x;", "x"), "String");
+        // An initializer is in the scope of its own variable.
+        assert_eq!(bindings_in_fn("int x; { string x = x; }", "x"), "String");
+    }
+
+    /// The names that are declared again in their scope, in the order that
+    /// they are lowered in.
+    fn redeclared(text: &str) -> String {
+        let db = lower(text, FileId(0), parse_str(text).0).1;
+        db.redeclarations.iter().map(|x| x.lookup(&db).name.as_str()).collect::<Vec<_>>().join(" ")
+    }
+
+    fn redeclared_in_fn(stmts: &str) -> String {
+        redeclared(&format!("name a; fn () {{ {stmts} }}"))
+    }
+
+    #[test]
+    fn a_scope_declares_a_name_once() {
+        assert_eq!(redeclared_in_fn("int x; string x; int a, b, a;"), "x a");
+        let stmts = "fn f(int x, string x) {} ref g = fn (int y, int y) -> 1;";
+        assert_eq!(redeclared_in_fn(stmts), "x y");
+        assert_eq!(redeclared_in_fn("for ([int k, int k] in a) {}"), "k");
+        // A function that a statement declares is a variable.
+        assert_eq!(redeclared_in_fn("int f; fn f() {}"), "f");
+    }
+
+    #[test]
+    fn another_scope_declares_a_name_again() {
+        assert_eq!(redeclared_in_fn("int x; { int x; } if (c) { int x; } else { int x; }"), "");
+        assert_eq!(redeclared_in_fn("int i; for (int i = 0;;) { int i; } for (int i in a) {}"), "");
+        assert_eq!(redeclared_in_fn("int x; fn f(int x) { int x; } ref g = fn (int x) -> x;"), "");
+        assert_eq!(redeclared_in_fn("match (v) { int n -> {} int n -> {} }"), "");
+        // Names are as they are spelled.
+        assert_eq!(redeclared_in_fn("int x; int X;"), "");
+    }
+
+    #[test]
+    fn the_script_declares_a_name_once() {
+        assert_eq!(redeclared("name a; int g; GameMode { int g; } int g;"), "g");
+        // The parameters of its functions are its variables, which are
+        // declared after the ones it declares itself.
+        assert_eq!(redeclared("name a; fn (int g) {} int g;"), "g");
+        assert_eq!(redeclared("name a; fn (int x) {} fn (string x) {}"), "x");
+        assert_eq!(redeclared("name a; fn (int x) { int x; }"), "");
+        // A function with a name has a scope of its own, and is a variable of
+        // the script itself.
+        assert_eq!(redeclared("name a; int x; fn f(int x) {} fn g(string x) {}"), "");
+        assert_eq!(redeclared("name a; int f; fn f() {} fn f() {}"), "f f");
+    }
+
+    #[test]
+    fn script_variables_are_declared_before_the_blocks() {
+        assert_eq!(bindings("name a; GameMode { g; } int g;", "g"), "Int");
+
+        let text = "name a; GameMode {} int g; fn () {}";
+        let (script, db) = lower(text, FileId(0), parse_str(text).0);
+        let items = script.items.iter().map(|x| x.lookup(&db)).collect::<Vec<_>>();
+        assert!(matches!(items.as_slice(), [
+            Item::BlockType(_),
+            Item::VarDecl(_),
+            Item::FnDecl(_)
+        ]));
+    }
+
+    #[test]
+    fn params_of_script_functions_are_script_variables() {
+        assert_eq!(bindings("name a; fn (int x) { x; } GameMode { x; }", "x"), "Int Int");
+        assert_eq!(bindings("name a; GameMode { x; } fn (int x) { x; }", "x"), "- Int");
+        // Each function is lowered before the next one declares the name
+        // again.
+        assert_eq!(bindings("name a; fn (int x) { x; } fn (string x) { x; }", "x"), "Int String");
+        // A function with a name keeps its parameters to itself.
+        assert_eq!(bindings("name a; fn foo(int x) { x; } GameMode { x; }", "x"), "Int -");
+    }
+
+    #[test]
+    fn fields_are_not_variables() {
+        assert_eq!(bindings_in_fn("int x; r.x; r.x(); x;", "x"), "- - Int");
     }
 
     #[test]

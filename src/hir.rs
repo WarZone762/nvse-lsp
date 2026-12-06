@@ -155,7 +155,6 @@ macro_rules! hir_children {
 pub struct Script {
     pub name: Option<NameId>,
     pub items: Vec<ItemId>,
-    pub sym_table: SymbolTable,
     pub node: ast::Script,
 }
 
@@ -819,7 +818,6 @@ impl From<BlockOrExpr> for HirNode {
 #[derive(Debug, Clone)]
 pub struct Block {
     pub stmts: Vec<StmtId>,
-    pub sym_table: SymbolTable,
     pub node: ast::BlockStmt,
 }
 
@@ -898,6 +896,9 @@ pub struct Name {
 #[derive(Debug, Clone)]
 pub struct NameRef {
     pub name: String,
+    /// The declaration that is in scope where the name is used. A name
+    /// without one is a global.
+    pub decl: Option<NameId>,
     pub node: ast::NameRef,
 }
 

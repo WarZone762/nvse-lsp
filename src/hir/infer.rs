@@ -552,7 +552,7 @@ impl<'a> InferCtx<'a> {
                     .unwrap_or_default();
                 if x.op == BinOpKind::Eq2 { guards } else { guards.invert() }
             }
-            Expr::NameRef(x) => match self.local_name(x) {
+            Expr::NameRef(x) => match x.decl {
                 Some(name) => {
                     Guards { on_true: vec![Narrow::Subtract(name, Ty::void())], on_false: vec![] }
                 }
@@ -583,7 +583,7 @@ impl<'a> InferCtx<'a> {
 
     fn expr_local(&self, node: ExprId) -> Option<NameId> {
         match node.lookup(self.script_db) {
-            Expr::NameRef(x) => self.local_name(x),
+            Expr::NameRef(x) => x.decl,
             Expr::Paren(x) => self.expr_local(x.expr),
             _ => None,
         }
@@ -627,17 +627,6 @@ impl<'a> InferCtx<'a> {
         match self.doc.db.globals.get(&fold_name(&name_ref.name))? {
             Symbol::Global(gdb_id, name) => self.doc.db[*gdb_id].fns.get(name).cloned(),
             Symbol::Local(..) => None,
-        }
-    }
-
-    fn local_name(&self, name_ref: &NameRef) -> Option<NameId> {
-        match self.doc.resolve_name_ref(name_ref) {
-            Some(Symbol::Local(file_id, name))
-                if *file_id == self.file_id && !self.is_script_name(*file_id, *name) =>
-            {
-                Some(*name)
-            }
-            _ => None,
         }
     }
 
@@ -967,7 +956,7 @@ impl<'a> InferCtx<'a> {
     fn assign(&mut self, target: ExprId, value: ExprId, lhs: &ExprTy, rhs: &ExprTy) {
         // The variable might be narrowed, which doesn't change where it stores.
         if let Expr::NameRef(x) = target.lookup(self.script_db)
-            && let Some(name) = self.local_name(x)
+            && let Some(name) = x.decl
         {
             let declared = self.declared_ty(name);
             self.check(value, rhs, &declared, Target::Variable, DeclSource::User);
@@ -1085,7 +1074,7 @@ impl<'a> InferCtx<'a> {
     /// its own, as a guard says nothing about its fields.
     fn field_base(&mut self, lhs: ExprId, expr_ty: &ExprTy) -> Option<TyVar> {
         match lhs.lookup(self.script_db) {
-            Expr::NameRef(x) if expr_ty.tv.is_none() => Some(match self.local_name(x) {
+            Expr::NameRef(x) if expr_ty.tv.is_none() => Some(match x.decl {
                 Some(name) => TyVar::new(TvRoot::Local(self.file_id, name)),
                 None => TyVar::global(&x.name),
             }),
@@ -1466,12 +1455,9 @@ impl<'a> InferCtx<'a> {
     }
 
     fn binding(&mut self, name_ref: &NameRef) -> NameBinding {
-        match self.doc.resolve_name_ref(name_ref) {
-            Some(Symbol::Local(file_id, name)) if self.is_script_name(*file_id, *name) => {
-                NameBinding::Script(*file_id)
-            }
-            Some(Symbol::Local(_, name)) => NameBinding::Local(*name),
-            _ => self.global_binding(name_ref),
+        match name_ref.decl {
+            Some(name) => NameBinding::Local(name),
+            None => self.global_binding(name_ref),
         }
     }
 
@@ -1496,10 +1482,6 @@ impl<'a> InferCtx<'a> {
     fn unknown(&mut self, name_ref: &NameRef) -> NameBinding {
         self.unknowns.insert(name_ref.name.clone());
         NameBinding::Unknown
-    }
-
-    fn is_script_name(&self, file_id: FileId, name: NameId) -> bool {
-        self.doc.db[file_id].hir.name == Some(name)
     }
 
     fn binding_ty(&mut self, binding: &NameBinding, name_ref: &NameRef) -> ExprTy {
@@ -2752,9 +2734,8 @@ mod test {
             .filter(|(file_id, _)| db[*file_id].meta.diagnostics.is_empty())
             .flat_map(|(file_id, name)| {
                 let doc = db.doc(*file_id);
-                doc.type_diagnostics
-                    .iter()
-                    .map(|x| (name.clone(), doc.pos_at(x.offset).line + 1, x.msg.clone()))
+                doc.diagnostics()
+                    .map(|x| (name.clone(), x.range.start.line + 1, x.message))
                     .collect::<Vec<_>>()
             })
             .map(|(name, line, msg)| format!("{name}:{line}: {msg}"))
@@ -2797,6 +2778,21 @@ mod test {
         assert!(constraints.iter().any(
             |x| matches!(x, Constraint::Lower(ty, tv) if *ty == Ty::string() && is_local(tv))
         ));
+    }
+
+    #[test]
+    fn a_name_in_another_scope_is_another_variable() {
+        assert_eq!(
+            errors("for (int i = 0; i < 3; i += 1) {} for (string i in a) { string s = i; }"),
+            []
+        );
+        assert_eq!(
+            errors("fn foo(int x) { int y = x + 1; } fn bar(string x) { string s = x; }"),
+            []
+        );
+        assert_eq!(errors("ref f = fn (int x) -> x + 1; ref g = fn (string x) -> x;"), []);
+        assert_eq!(errors("int x = 1; if (c) { x = 2; string x = \"\"; }"), []);
+        assert_eq!(errors("{ string x; } { int x; x = \"\"; }").len(), 1);
     }
 
     #[test]

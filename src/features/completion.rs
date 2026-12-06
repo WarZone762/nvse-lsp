@@ -1,3 +1,5 @@
+use std::iter;
+
 use tower_lsp::lsp_types::{
     CompletionItem, CompletionItemKind, CompletionList, CompletionResponse, Position,
 };
@@ -72,25 +74,17 @@ impl Doc<'_> {
     ) -> Vec<(String, Symbol)> {
         let script_db = &self.script_db;
 
-        let mut symbols = vec![];
+        let mut symbols: Vec<(String, Symbol)> = vec![];
 
-        match hir_node {
-            HirNode::Script(x) => symbols.extend(self.db[*x].hir.sym_table.map.clone()),
-            HirNode::Block(x) => symbols.extend(x.lookup(script_db).sym_table.map.clone()),
-            _ => (),
-        }
-
+        // The scopes around the node, from the innermost one, whose names
+        // hide the ones further out.
         if let Some(ast_node) = hir_node.node(self.db, script_db) {
-            for ancestor in ast_node.syntax().clone().ancestors() {
-                match self.syntax_to_hir(ancestor) {
-                    Some(HirNode::Script(x)) => {
-                        symbols.extend(self.db[x].hir.sym_table.map.clone())
-                    }
-                    Some(HirNode::Block(x)) => {
-                        symbols.extend(x.lookup(script_db).sym_table.map.clone())
-                    }
-                    _ => (),
-                }
+            let syntax = ast_node.syntax().clone();
+            for node in iter::once(syntax.clone()).chain(syntax.ancestors()) {
+                let Some(scope) = script_db.scope(&node) else { continue };
+                let visible = scope.map.iter().filter(|x| symbols.iter().all(|y| y.0 != *x.0));
+                let visible = visible.map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>();
+                symbols.extend(visible);
             }
         }
 
@@ -140,6 +134,30 @@ mod test {
         let labels = list.items.iter().map(|x| x.label.as_str()).collect::<Vec<_>>();
         assert!(labels.contains(&"MyGlobal"), "{labels:?}");
         assert!(labels.contains(&"MyScript"), "{labels:?}");
+    }
+
+    #[test]
+    fn names_complete_in_the_scope_that_declares_them() {
+        let mut db = Database::new();
+        let text = "name a; fn () { fn foo(int MyParam) { My; } for (int MyIndex = 0;;) { My; } }";
+        let file_id = add_doc(&mut db, "a", text);
+        for _ in db.analyze_workspace() {}
+
+        let labels = |nth: usize| {
+            let character = text.match_indices("My;").nth(nth).unwrap().0 as u32 + 2;
+            let completion = db.doc(file_id).completion(Position { line: 0, character });
+            let Some(CompletionResponse::List(list)) = completion else { panic!("no completion") };
+            list.items.into_iter().map(|x| x.label).collect::<Vec<_>>()
+        };
+        let has = |labels: &[String], name: &str| labels.iter().any(|x| x == name);
+
+        let in_fn = labels(0);
+        assert!(has(&in_fn, "MyParam") && has(&in_fn, "foo"), "{in_fn:?}");
+        assert!(!has(&in_fn, "MyIndex"), "{in_fn:?}");
+
+        let in_loop = labels(1);
+        assert!(has(&in_loop, "MyIndex") && has(&in_loop, "foo"), "{in_loop:?}");
+        assert!(!has(&in_loop, "MyParam"), "{in_loop:?}");
     }
 
     #[test]
