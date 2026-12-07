@@ -88,8 +88,15 @@ struct Formatter<'a> {
     eol: &'static str,
     out: String,
 
-    /// How many blocks are open.
-    indent: usize,
+    /// How far the line that is being written is indented.
+    line_indent: usize,
+    /// How far the line is indented that each open block is indented from.
+    blocks: Vec<usize>,
+    /// How far the line is indented that a lambda starts on, when its block
+    /// is what comes next.
+    lambda_at: Option<usize>,
+    /// How far the line is indented that each open bracket is on.
+    brackets: Vec<usize>,
     /// The token that was written last.
     prev: Option<Tok<'a>>,
     /// The line breaks in the whitespace after `prev`.
@@ -119,7 +126,10 @@ impl<'a> Formatter<'a> {
             },
             eol: if text.contains("\r\n") { "\r\n" } else { "\n" },
             out: String::with_capacity(text.len()),
-            indent: 0,
+            line_indent: 0,
+            blocks: vec![],
+            lambda_at: None,
+            brackets: vec![],
             prev: None,
             newlines: 0,
             line_start: false,
@@ -135,13 +145,35 @@ impl<'a> Formatter<'a> {
         self.out
     }
 
+    /// How far a line is indented that starts a statement.
+    fn indent(&self) -> usize {
+        self.blocks.last().map_or(0, |x| x + 1)
+    }
+
+    /// How far the line is indented that a block which opens here is indented
+    /// from. That is the line its statement starts on, or its lambda, which
+    /// can start on a line that continues a statement.
+    fn block_base(&self) -> usize {
+        self.lambda_at.unwrap_or_else(|| self.indent())
+    }
+
     fn node(&mut self, node: &Node) {
+        let is_lambda = node.kind == NodeKind::LAMBDA_EXPR;
+        let mut starts_at = self.line_indent;
         for (i, child) in node.children.iter().enumerate() {
             match child {
-                NodeOrToken::Token(x) => self.token(x, node.kind, i == 0),
+                NodeOrToken::Token(x) => {
+                    self.token(x, node.kind, i == 0);
+                    if i == 0 {
+                        starts_at = self.line_indent;
+                    }
+                }
                 NodeOrToken::Node(x) => {
                     let own_line = starts_line(node.kind, x.kind);
                     self.line_start |= own_line;
+                    if is_lambda && x.kind == NodeKind::BLOCK_STMT {
+                        self.lambda_at = Some(starts_at);
+                    }
                     self.node(x);
                     if own_line {
                         self.mid_stmt = false;
@@ -159,10 +191,6 @@ impl<'a> Formatter<'a> {
         }
 
         let cur = Tok { kind: token.kind, parent, first, text: written(token.kind, text) };
-        if cur.closes_block() {
-            self.indent = self.indent.saturating_sub(1);
-        }
-
         match self.gap(&cur) {
             Gap::None => (),
             Gap::Space => self.out.push(' '),
@@ -174,18 +202,30 @@ impl<'a> Formatter<'a> {
                 for _ in 0..indent {
                     self.out.push_str(&self.indent_unit);
                 }
+                self.line_indent = indent;
             }
         }
         self.out.push_str(cur.text);
 
         if cur.kind != TokenKind::COMMENT {
             self.line_start = false;
-            // What follows a block or the script's name is a new statement
-            // or the rest of this one, and neither needs more indentation.
-            self.mid_stmt = !(cur.opens_block() || cur.closes_block() || cur.ends_script_name());
+            // What follows a `{` or the script's name is a new statement.
+            self.mid_stmt = !(cur.opens_block() || cur.ends_script_name());
         }
         if cur.opens_block() {
-            self.indent += 1;
+            self.blocks.push(self.block_base());
+            self.lambda_at = None;
+        } else if cur.closes_block() {
+            let base = self.blocks.pop().unwrap_or(0);
+            // What follows a block is a new statement or the rest of this
+            // one. Neither is indented more than the `}`, which is on a line
+            // that continues a statement when the block's lambda starts on
+            // one.
+            self.mid_stmt = base > self.indent();
+        } else if cur.opens_bracket() {
+            self.brackets.push(self.line_indent);
+        } else if cur.closes_bracket() {
+            self.brackets.pop();
         }
         self.prev = Some(cur);
         self.newlines = 0;
@@ -196,16 +236,18 @@ impl<'a> Formatter<'a> {
         // A comment is all of the line after its `//`.
         let after_comment = prev.kind == TokenKind::COMMENT;
 
+        // What closes a block starts its line under the line that the block
+        // is indented from, and a bracket under the line that its pair is on.
+        // Neither has a blank line before it.
+        let closing =
+            |open: &[usize]| Gap::Line { blank: false, indent: open.last().copied().unwrap_or(0) };
+
         if cur.closes_block() {
-            return if prev.opens_block() {
-                Gap::None
-            } else {
-                Gap::Line { blank: false, indent: self.indent }
-            };
+            return if prev.opens_block() { Gap::None } else { closing(&self.blocks) };
         }
 
         let blank = self.newlines > 1 && !prev.opens_block();
-        let continued = |mid_stmt: bool| self.indent + usize::from(mid_stmt);
+        let continued = |mid_stmt: bool| self.indent() + usize::from(mid_stmt);
 
         if cur.kind == TokenKind::COMMENT {
             if self.newlines > 0 || after_comment {
@@ -214,9 +256,15 @@ impl<'a> Formatter<'a> {
                 Gap::Space
             }
         } else if self.line_start {
-            Gap::Line { blank, indent: self.indent }
+            Gap::Line { blank, indent: self.indent() }
         } else if after_comment {
-            Gap::Line { blank, indent: continued(self.mid_stmt && !cur.opens_block()) }
+            if cur.closes_bracket() {
+                closing(&self.brackets)
+            } else if cur.opens_block() {
+                Gap::Line { blank, indent: self.block_base() }
+            } else {
+                Gap::Line { blank, indent: continued(self.mid_stmt) }
+            }
         } else if glued(prev, cur) {
             Gap::None
         } else {
@@ -245,7 +293,7 @@ fn glued(a: &Tok<'_>, b: &Tok<'_>) -> bool {
         matches!((x.kind, x.parent), (DOT, _) | (COLON_2, N::KV_PAIR | N::BLOCK_TYPE_ITEM))
     };
 
-    a.glues_right()
+    a.opens_bracket()
         || b.glues_left()
         || tight(a)
         || tight(b)
@@ -302,8 +350,9 @@ impl Tok<'_> {
         self.kind == TokenKind::SEMICOLON && self.parent == NodeKind::SCRIPT
     }
 
-    /// Whether nothing separates the token from what follows it.
-    fn glues_right(&self) -> bool {
+    /// Whether the token opens a pair of brackets that isn't a block's.
+    /// Nothing separates it from what follows it.
+    fn opens_bracket(&self) -> bool {
         match self.kind {
             TokenKind::LPAREN | TokenKind::LSQ_BRACK | TokenKind::DOLLAR_LBRACK => true,
             TokenKind::LBRACK => self.parent == NodeKind::LIT_MAP,
@@ -311,17 +360,20 @@ impl Tok<'_> {
         }
     }
 
-    /// Whether nothing separates the token from what precedes it.
-    fn glues_left(&self) -> bool {
+    /// Whether the token closes what [`Self::opens_bracket`] opens.
+    fn closes_bracket(&self) -> bool {
         match self.kind {
-            TokenKind::RPAREN | TokenKind::RSQ_BRACK | TokenKind::COMMA | TokenKind::SEMICOLON => {
-                true
-            }
+            TokenKind::RPAREN | TokenKind::RSQ_BRACK => true,
             TokenKind::RBRACK => {
                 matches!(self.parent, NodeKind::LIT_MAP | NodeKind::STR_SHARD_EXPR)
             }
             _ => false,
         }
+    }
+
+    /// Whether nothing separates the token from what precedes it.
+    fn glues_left(&self) -> bool {
+        self.closes_bracket() || matches!(self.kind, TokenKind::COMMA | TokenKind::SEMICOLON)
     }
 }
 
@@ -517,6 +569,103 @@ mod test {
         assert_eq!(body("foo(a,\n// c\nb);"), "foo(a,\n    // c\n    b);");
         assert_eq!(body("foo( // c\na);"), "foo( // c\n    a);");
         assert_eq!(format("name a;\nfn () // c\n{\n}\n"), "name a;\nfn () // c\n{}\n");
+    }
+
+    #[test]
+    fn closing_brackets_after_a_comment_go_under_the_line_that_opens_them() {
+        assert_eq!(
+            body("foo(a, // c\nb, // d\n);\nbar();"),
+            "foo(a, // c\n    b, // d\n);\nbar();"
+        );
+        assert_eq!(body("x = [1, // c\n2 // d\n];"), "x = [1, // c\n    2 // d\n];");
+        assert_eq!(
+            body("x = {\"a\"::1, // c\n\"b\"::2 // d\n};"),
+            "x = {\"a\"::1, // c\n    \"b\"::2 // d\n};"
+        );
+        assert_eq!(
+            format("name a;\nfn (int a, // p\nint b // q\n) {}\n"),
+            "name a;\nfn (int a, // p\n    int b // q\n) {}\n"
+        );
+        assert_eq!(body("if (x // c\n) {\nfoo();\n}"), "if (x // c\n) {\n    foo();\n}");
+        assert_eq!(body("foo(a // c\n// d\n);"), "foo(a // c\n    // d\n);");
+        assert_eq!(body("foo(a // c\n\n// d\n\n\n);"), "foo(a // c\n\n    // d\n);");
+        assert_eq!(body("x = foo(a // c\n) + b[i // d\n];"), "x = foo(a // c\n) + b[i // d\n];");
+        // The inner brackets open on a line that continues the statement.
+        assert_eq!(
+            body("foo(a, // c\nbar(b, // d\nc // e\n), // f\nd // g\n);"),
+            "foo(a, // c\n    bar(b, // d\n    c // e\n    ), // f\n    d // g\n);"
+        );
+        assert_eq!(
+            body("foo(a, fn () {\nbar(b // c\n);\n} // d\n);"),
+            "foo(a, fn () {\n    bar(b // c\n    );\n} // d\n);"
+        );
+    }
+
+    #[test]
+    fn blocks_of_lambdas_are_indented_from_the_line_the_lambda_starts_on() {
+        assert_eq!(
+            body("foo(a, // c\nfn () {\nbar();\n} // d\n// e\n);"),
+            "foo(a, // c\n    fn () {\n        bar();\n    } // d\n    // e\n);"
+        );
+        assert_eq!(
+            body("foo(a, // c\nfn () {\nbar();\n}, // d\nb);"),
+            "foo(a, // c\n    fn () {\n        bar();\n    }, // d\n    b);"
+        );
+        assert_eq!(
+            body("x = a ? // c\nfn () {\nfoo();\n} // d\n: b;"),
+            "x = a ? // c\n    fn () {\n        foo();\n    } // d\n    : b;"
+        );
+        assert_eq!(
+            body("foo(a, // c\nfn () {\nmatch (x) {\n1 -> {\nbar(b // d\n);\n}\n}\n});"),
+            concat!(
+                "foo(a, // c\n",
+                "    fn () {\n",
+                "        match (x) {\n",
+                "            1 -> {\n",
+                "                bar(b // d\n",
+                "                );\n",
+                "            }\n",
+                "        }\n",
+                "    });",
+            )
+        );
+        assert_eq!(
+            body("foo(a, // c\nfn () // d\n{\nbar();\n});"),
+            "foo(a, // c\n    fn () // d\n    {\n        bar();\n    });"
+        );
+        // Lambdas that start on the first line of their statement.
+        assert_eq!(
+            body("ref f = fn ( // c\nint x) {\nreturn x;\n};"),
+            "ref f = fn ( // c\n    int x) {\n    return x;\n};"
+        );
+        assert_eq!(
+            body("foo(a, fn () {\nbar();\n} // c\n// d\n);\nbaz();"),
+            "foo(a, fn () {\n    bar();\n} // c\n// d\n);\nbaz();"
+        );
+        assert_eq!(
+            body("foo(a, fn () {\nbar();\n}, // c\nb);"),
+            "foo(a, fn () {\n    bar();\n}, // c\n    b);"
+        );
+    }
+
+    #[test]
+    fn blocks_of_statements_are_indented_from_the_statement() {
+        assert_eq!(
+            body("if (a // c\n&& b) {\nfoo();\n} else {\nbar();\n}"),
+            "if (a // c\n    && b) {\n    foo();\n} else {\n    bar();\n}"
+        );
+        assert_eq!(
+            body("if (a // c\n&& b) {} // d\nelse {\nbar();\n}"),
+            "if (a // c\n    && b) {} // d\nelse {\n    bar();\n}"
+        );
+        assert_eq!(
+            body("match // c\n(x) {\n1 -> // d\n{\nfoo();\n}\n}"),
+            "match // c\n    (x) {\n    1 -> // d\n    {\n        foo();\n    }\n}"
+        );
+        assert_eq!(
+            format("name a;\nfn (int a, // p\nint b) {\nbar();\n}\n"),
+            "name a;\nfn (int a, // p\n    int b) {\n    bar();\n}\n"
+        );
     }
 
     #[test]
