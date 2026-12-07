@@ -367,11 +367,7 @@ impl<'a> Lexer<'a> {
     }
 
     fn token_text(&self) -> &'a str {
-        unsafe {
-            std::str::from_utf8_unchecked(
-                &self.input.as_bytes()[self.token_start_byte_pos..self.byte_pos],
-            )
-        }
+        &self.input[self.token_start_byte_pos..self.byte_pos]
     }
 
     fn next_char(&mut self) -> Option<char> {

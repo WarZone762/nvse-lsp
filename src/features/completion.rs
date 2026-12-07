@@ -58,11 +58,14 @@ impl Doc<'_> {
         });
         let prefix = fold_name(word.unwrap_or(""));
 
-        // What the name follows, comments and whitespace aside.
-        let mut before = iter::successors(token, |x| x.prev_token())
-            .skip(usize::from(word.is_some()))
-            .filter(|x| !matches!(x.kind, TokenKind::WHITESPACE | TokenKind::COMMENT));
-        let prev = before.next();
+        // What the name follows, comments and whitespace aside: the token at
+        // the cursor, unless that is the name, or one of the tokens before it.
+        let is_code = |x: &Token| !matches!(x.kind, TokenKind::WHITESPACE | TokenKind::COMMENT);
+        let here = token.filter(|x| word.is_none() && is_code(x));
+        let mut before = iter::successors(token.and_then(|x| x.prev_token()), |x| x.prev_token())
+            .filter(|x| is_code(x));
+        let first = if here.is_none() { before.next() } else { None };
+        let prev = here.or(first.as_deref());
 
         let (mut items, (globals, is_incomplete)) = match prev.filter(|x| x.kind == TokenKind::DOT)
         {
@@ -75,7 +78,7 @@ impl Doc<'_> {
                     TokenKind::IDENT => x.text(&self.text).bytes().all(|c| c.is_ascii_digit()),
                     _ => false,
                 };
-                if before.next().is_some_and(is_number) {
+                if before.next().is_some_and(|x| is_number(&x)) {
                     return None;
                 }
                 // The name after a `.` is a field, or a command that is

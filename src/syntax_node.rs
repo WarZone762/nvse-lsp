@@ -110,14 +110,10 @@ impl<'a> NodeOrTokenRef<'a> {
         }
     }
 
-    pub fn parent(&self) -> Option<&'a Node> {
+    pub fn parent(&self) -> Option<Arc<Node>> {
         match self {
-            NodeOrTokenRef::Node(x) => unsafe {
-                Some(Arc::as_ptr(&x.parent()?).as_ref_unchecked())
-            },
-            NodeOrTokenRef::Token(x) => unsafe {
-                Some(Arc::as_ptr(&x.parent()?).as_ref_unchecked())
-            },
+            NodeOrTokenRef::Node(x) => x.parent(),
+            NodeOrTokenRef::Token(x) => x.parent(),
         }
     }
 }
@@ -271,12 +267,7 @@ impl Token {
     }
 
     pub fn text<'a>(&self, string: &'a str) -> &'a str {
-        unsafe {
-            std::str::from_utf8_unchecked(
-                &string.as_bytes()
-                    [self.byte_offset as usize..(self.byte_offset + self.byte_len) as usize],
-            )
-        }
+        &string[self.byte_offset as usize..(self.byte_offset + self.byte_len) as usize]
     }
 
     pub fn end(&self) -> u32 {
