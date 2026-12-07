@@ -13,6 +13,7 @@ pub mod lower;
 #[cfg(test)]
 pub mod printer;
 pub mod solve;
+pub mod static_ty;
 pub mod ty;
 
 use db::*;

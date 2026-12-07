@@ -2,7 +2,7 @@ use tower_lsp_server::gen_lsp_types::*;
 
 use crate::{
     ast::AstNode,
-    db::Lookup,
+    db::{Lookup, fold_name},
     doc::Doc,
     hir::{
         Expr, HirNode,
@@ -49,8 +49,9 @@ impl Doc<'_> {
                 // A form from a plugin proves nothing, but still has a type to
                 // show.
                 let form = match self.resolve(node) {
-                    Some(Symbol::Global(gdb_id, name)) if expr_ty.ty.is_any() => {
-                        self.db[gdb_id].get(&name).map(|x| ExprTy::new(x, None))
+                    Some(Symbol::Form(name)) if expr_ty.ty.is_any() => {
+                        let form = self.db.forms.get(&fold_name(&name));
+                        form.map(|x| ExprTy::new(x.ty.clone(), None))
                     }
                     _ => None,
                 };
@@ -107,7 +108,7 @@ mod test {
         db::{Database, FileId},
         features::test::workspace,
         game_data::FormType,
-        hir::ty::{Symbol, Ty},
+        hir::ty::Ty,
     };
 
     const MARKER: char = '§';
@@ -220,10 +221,18 @@ mod test {
         assert_eq!(hover("name a; MenuMode::§Foo {}"), "any Foo");
 
         let mut db = Database::new();
-        let gdb = db.add_globals_db("test");
-        db[gdb].add_global("Player".into(), Ty::form(FormType::ACHR));
-        db.globals.insert("player".into(), Symbol::Global(gdb, "Player".into()));
+        let source = db.add_source("test", false);
+        db.add_form(source, "Player".into(), Ty::form(FormType::ACHR));
         assert_eq!(hover_db(&mut db, &["name a; OnActivate::§player {}"]), "ACHR player");
+
+        // A form is what the block is for, and no command that has its name.
+        let mut db = Database::new();
+        db.load_functions();
+        let source = db.add_source("test", true);
+        db.add_form(source, "GetSelf".into(), Ty::form(FormType::IDLE));
+        assert_eq!(hover_db(&mut db, &["name a; OnActivate::§getself {}"]), "IDLE getself");
+        let called = hover_db(&mut db, &["name a; fn () { ref x = §GetSelf(); }"]);
+        assert!(called.starts_with("fn GetSelf("), "{called}");
 
         // A script is a form, which is all that the block says of it.
         let block = "name b; OnActivate::§a {}";
@@ -276,9 +285,13 @@ mod test {
     #[test]
     fn functions_need_proof() {
         // `a` only goes where a lambda also goes.
-        assert_eq!(hover("name s; fn () { ref §a; ref b; b = a; b = fn () -> 1; }"), "ref a");
+        let f = "ref f = fn () -> 1;";
         assert_eq!(
-            hover("name s; fn () { ref a; ref §b; b = a; b = fn () -> 1; }"),
+            hover(&format!("name s; fn () {{ {f} ref §a; ref b; b = a; b = f; }}")),
+            "ref a"
+        );
+        assert_eq!(
+            hover(&format!("name s; fn () {{ {f} ref a; ref §b; b = a; b = f; }}")),
             "fn b() -> number // inferred"
         );
         assert_eq!(hover("name s; fn () { §a; b = a; b(1); }"), "fn a(number) // inferred");
@@ -512,9 +525,8 @@ mod test {
     #[test]
     fn plugin_forms_show_their_type() {
         let mut db = Database::new();
-        let gdb = db.add_plugin_globals_db("test");
-        db[gdb].add_global("MyCell".into(), Ty::form(FormType::CELL));
-        db.globals.insert("mycell".into(), Symbol::Global(gdb, "MyCell".into()));
+        let source = db.add_source("test", true);
+        db.add_form(source, "MyCell".into(), Ty::form(FormType::CELL));
         assert_eq!(hover_db(&mut db, &["name a; fn () { §mycell; }"]), "CELL mycell");
     }
 

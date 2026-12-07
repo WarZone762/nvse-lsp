@@ -519,7 +519,7 @@ mod test {
         let mut db = crate::db::Database::new();
         db.load_functions();
         let is_bundled = |name: &str| {
-            db.globals_dbs.iter().any(|(_, x)| x.name != "Overrides" && x.fns.contains_key(name))
+            db.commands.get(&crate::db::fold_name(name)).is_some_and(|x| x.decl.name == name)
         };
 
         for (name, _) in RECEIVERS {

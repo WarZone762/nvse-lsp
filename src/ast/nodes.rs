@@ -647,6 +647,11 @@ impl NameRef {
         let field = parent.field()?;
         Arc::ptr_eq(field.syntax(), &self.syntax_node).then_some(parent)
     }
+
+    /// Whether the name is what is called, as the `f` of `f()`.
+    pub fn is_callee(&self) -> bool {
+        self.syntax_node.parent().is_some_and(|x| x.kind == NodeKind::CALL_EXPR)
+    }
 }
 
 node! {

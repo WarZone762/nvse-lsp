@@ -60,9 +60,7 @@ impl Doc<'_> {
 
         // A name that nothing declares is all in its uses, which the
         // workspace has.
-        if let Symbol::Global(gdb_id, name) = &symbol
-            && self.db[*gdb_id].get(name).is_some()
-        {
+        if let Symbol::Command(name) | Symbol::Form(name) = &symbol {
             return Err(RenameError::Declared(name.clone()));
         }
 

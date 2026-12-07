@@ -478,7 +478,7 @@ impl<'a> LowerCtx<'a> {
         let token = node.literal()?;
         Some(match token.kind {
             TokenKind::NUMBER => Literal::Number(NumberLiteral {
-                value: number_value(self.token_text(&token))?,
+                value: number_value(self.token_text(&token))?.0,
                 node,
             }),
             TokenKind::NULL => Literal::Null(node),
@@ -520,25 +520,33 @@ impl<'a> LowerCtx<'a> {
     fn lookup(&self, name: &str) -> Option<NameId> {
         self.scopes.iter().rev().find_map(|x| match x.map.get(name)? {
             Symbol::Local(_, name) => Some(*name),
-            Symbol::Global(..) => None,
+            Symbol::Command(_) | Symbol::Form(_) | Symbol::Unknown(_) => None,
         })
     }
 }
 
-/// The value of a number as NVSE reads it. `0x` and `0b` are for another
-/// base, and any other number is as far as it is a decimal one: the lexer
-/// takes hex digits in all of them, so `1e5` is a number and so is `1f`. A
-/// binary number is as far as its own digits go, too.
-fn number_value(text: &str) -> Option<f32> {
+/// The value of a number as NVSE reads it, and whether that is the value of
+/// all of it. `0x` and `0b` are for another base, and any other number is as
+/// far as it is a decimal one: the lexer takes hex digits in all of them, so
+/// `1e5` is a number and so is `1f`. A binary number is as far as its own
+/// digits go, too, and is the digits after its `b` alone.
+///
+/// A number without a digit of its base has no value, and neither has one
+/// that is too large for NVSE to read.
+pub fn number_value(text: &str) -> Option<(f32, bool)> {
     let digits = text.get(2..).unwrap_or_default();
+    let is_zero = text.starts_with('0');
     match text.as_bytes().get(1) {
-        Some(b'x') if text.starts_with('0') => Some(i64::from_str_radix(digits, 16).ok()? as f32),
-        Some(b'x') => text[..1].parse().ok(),
+        Some(b'x') if is_zero => Some((i64::from_str_radix(digits, 16).ok()? as f32, true)),
+        Some(b'x') => Some((text[..1].parse().ok()?, false)),
         Some(b'b') => {
             let len = digits.find(|c: char| !matches!(c, '0' | '1')).unwrap_or(digits.len());
-            Some(i64::from_str_radix(&digits[..len], 2).ok()? as f32)
+            let value = i64::from_str_radix(&digits[..len], 2).ok()? as f32;
+            Some((value, is_zero && len == digits.len()))
         }
-        _ => (1..=text.len()).rev().find_map(|len| text.get(..len)?.parse().ok()),
+        _ => (1..=text.len())
+            .rev()
+            .find_map(|len| Some((text.get(..len)?.parse().ok()?, len == text.len()))),
     }
 }
 

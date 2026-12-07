@@ -1,7 +1,4 @@
-use std::{
-    collections::HashMap,
-    ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, Sub, SubAssign},
-};
+use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, Sub, SubAssign};
 
 use la_arena::Idx;
 use serde::{Deserialize, Serialize};
@@ -12,36 +9,62 @@ use crate::hir::{
     ty::Ty,
 };
 
+/// What declares global names: the game, xNVSE, or a file of a plugin, which
+/// has either commands or forms.
 #[derive(Debug)]
-pub struct GlobalsDatabase {
+pub struct Source {
     pub name: String,
-    pub type_map: HashMap<String, Ty>,
-    pub fns: HashMap<String, FnDeclRef>,
-    /// The forms come from a plugin, which might not be loaded.
-    pub from_plugin: bool,
-}
-
-impl GlobalsDatabase {
-    pub fn new(name: String) -> Self {
-        Self { name, type_map: HashMap::new(), fns: HashMap::new(), from_plugin: false }
-    }
-
-    pub fn add_global(&mut self, name: String, ty: Ty) {
-        self.type_map.insert(name, ty);
-    }
-
-    pub fn add_fn(&mut self, decl: FnDecl) {
-        self.type_map.insert(decl.name.clone(), decl.ty());
-        self.fns.insert(decl.name.clone(), decl.into());
-    }
-
-    pub fn get(&self, name: &str) -> Option<Ty> {
-        self.type_map.get(name).cloned()
-    }
+    /// A load order might be without it, and without what it declares. The
+    /// commands of the game and of xNVSE are in every one.
+    pub is_plugin: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct GlobalsDatabaseId(pub Idx<GlobalsDatabase>);
+pub struct SourceId(pub Idx<Source>);
+
+/// A command, which its alias is another name of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Command {
+    /// What a call of the command is checked against. An override is the
+    /// declaration of the command that it is of, and leaves it where it is
+    /// from.
+    pub decl: FnDeclRef,
+    pub source: SourceId,
+    pub returns: Returns,
+}
+
+/// What a command is registered to return, which is what NVSE's compiler
+/// takes a call of it for, whatever the call evaluates to. The commands that
+/// come with the server have what their plugins register, all of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Returns {
+    Number,
+    Form,
+    String,
+    Array,
+    /// Anything, as far as the compiler knows.
+    Ambiguous,
+}
+
+impl From<&TypeName> for Returns {
+    fn from(value: &TypeName) -> Self {
+        match value {
+            TypeName::Float | TypeName::OneOrZero => Self::Number,
+            TypeName::Form => Self::Form,
+            TypeName::String => Self::String,
+            TypeName::Array => Self::Array,
+            _ => Self::Ambiguous,
+        }
+    }
+}
+
+/// A form of the game or a plugin, by its editor ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Form {
+    pub name: String,
+    pub ty: Ty,
+    pub source: SourceId,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -5,8 +5,8 @@ use tower_lsp_server::gen_lsp_types::*;
 use crate::{
     ast::{self, AstNode},
     db::{
-        BlockId, Database, ExprId, FileData, FileId, ItemId, Lookup, NameId, StmtId, StrShardId,
-        VarDeclId, fold_name,
+        BlockId, Database, ExprId, FileData, FileId, Global, ItemId, Lookup, NameId, NamePos,
+        StmtId, StrShardId, VarDeclId,
     },
     hir::{self, Expr, HirNode, decl::DeclSource, ty::Symbol},
     syntax_node::Node,
@@ -94,24 +94,21 @@ impl Doc<'_> {
         if let Some(name) = name_ref.decl {
             return Some(Symbol::Local(self.file_id, name));
         }
-        let symbol = self.db.globals.get(&fold_name(&name_ref.name))?;
+        let global = |pos| self.db.global(&name_ref.name, pos);
 
-        // The name after a `.` is a variable of the script on the left, which
-        // has nothing to do with a global of the same name. Unless it is
-        // called: only a command is called on a reference, and a name that
-        // nothing declares might be one.
-        let is_bound = match name_ref.node.field_of() {
-            None => true,
-            Some(field) => match symbol {
-                Symbol::Global(gdb_id, name) if field.is_callee() => {
-                    let gdb = &self.db[*gdb_id];
-                    gdb.fns.contains_key(name) || gdb.get(name).is_none()
-                }
-                _ => false,
+        match name_ref.node.field_of() {
+            // The name after a `.` is a variable of the script on the left,
+            // which has nothing to do with a global of the same name. Unless
+            // it is called: only a command is called on a reference, and a
+            // name that nothing declares might be one.
+            Some(field) if field.is_callee() => match global(NamePos::Method)? {
+                x @ (Global::Command(_) | Global::Unknown(_)) => Some(x.symbol()),
+                Global::Script(..) | Global::Form(_) => None,
             },
-        };
-
-        is_bound.then(|| symbol.clone())
+            Some(_) => None,
+            None if name_ref.node.is_callee() => Some(global(NamePos::Callee)?.symbol()),
+            None => Some(global(NamePos::Value)?.symbol()),
+        }
     }
 
     /// The symbol that the name at a position is bound to, and the range of

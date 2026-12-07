@@ -9,7 +9,7 @@ use std::{
 use itertools::{EitherOrBoth, Itertools};
 
 use super::{FileId, NameId, VarDeclType};
-use crate::game_data::{FormSet, FormType, GlobalsDatabaseId};
+use crate::game_data::{FormSet, FormType};
 
 const MAX_UNION_PARTS: usize = 4;
 
@@ -24,14 +24,18 @@ impl SymbolTable {
     }
 }
 
+/// What a name is the name of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Symbol {
-    /// Symbol with local definition, including globally available ones defined
-    /// in script files.
+    /// What a file declares: a variable, or the script itself, which every
+    /// file knows by its name.
     Local(FileId, NameId),
-    /// Symbol without an accessible definition (GECK global variables, inferred
-    /// globals).
-    Global(GlobalsDatabaseId, String),
+    /// A command, by its name and not by the alias that a script has for it.
+    Command(String),
+    /// A form of the game or a plugin, by its editor ID.
+    Form(String),
+    /// What nothing declares, as the scripts that use it first spell it.
+    Unknown(String),
 }
 
 /// How a value is being used, which decides the conversions open to it.

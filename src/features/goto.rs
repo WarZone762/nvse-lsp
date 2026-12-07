@@ -6,7 +6,7 @@ impl Doc<'_> {
     pub fn goto_def(&self, pos: Position) -> Option<DefinitionResponse> {
         let (file_id, name) = match self.symbol_at(pos)?.0 {
             Symbol::Local(file_id, x) => (file_id, x),
-            Symbol::Global(..) => return None,
+            Symbol::Command(_) | Symbol::Form(_) | Symbol::Unknown(_) => return None,
         };
         // The name belongs to the file that declares it, which is another one
         // for a script.

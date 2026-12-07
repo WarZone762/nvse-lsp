@@ -7,7 +7,7 @@ use tower_lsp_server::gen_lsp_types::{
 
 use crate::{
     ast::{self, AstNode},
-    db::{Lookup, fold_name},
+    db::{FileId, Global, Lookup, NameId, NamePos, fold_name},
     doc::Doc,
     hir::{
         constraint::TyVar,
@@ -87,7 +87,8 @@ impl Doc<'_> {
                 // The client selects one of the names of the best rank that
                 // has what is typed, which is the commands without a field.
                 let no_field = fields.iter().all(|x| x.preselect.is_none());
-                let (commands, _) = self.globals(&prefix, |x| self.command_rank(x), no_field);
+                let rank = |x: &Global<'_>| self.command_rank(x);
+                let (commands, _) = self.globals(&prefix, NamePos::Method, rank, no_field);
                 // Which names those are changes with what is typed, so the
                 // client is to ask again however few names there are.
                 (fields, (commands, true))
@@ -96,10 +97,13 @@ impl Doc<'_> {
             // the script leaves open, unlike the token before it.
             None => {
                 // There are more forms of plugins than of everything else.
-                let rank = |x: &Symbol| {
+                let rank = |x: &Global<'_>| {
                     Some(if self.is_plugin_form(x) { Rank::Rest } else { Rank::Likely })
                 };
-                (self.locals(word_token.or(prev)), self.globals(&prefix, rank, false))
+                // A name is typed before the arguments that make a call of
+                // it, so that it is what it would be with them.
+                let globals = self.globals(&prefix, NamePos::Callee, rank, false);
+                (self.locals(word_token.or(prev)), globals)
             }
         };
         items.extend(globals);
@@ -127,7 +131,12 @@ impl Doc<'_> {
             symbols.extend(visible.collect_vec());
         }
 
-        let items = symbols.into_iter().map(|(name, x)| self.item(name.clone(), x, Rank::Local));
+        let items = symbols.into_iter().filter_map(|(name, x)| match x {
+            Symbol::Local(file_id, x) => {
+                Some(self.declared(name.clone(), *file_id, *x, Rank::Local))
+            }
+            Symbol::Command(_) | Symbol::Form(_) | Symbol::Unknown(_) => None,
+        });
         items.collect()
     }
 
@@ -153,21 +162,22 @@ impl Doc<'_> {
     }
 
     /// The first of the global names that start with a prefix and have a
-    /// rank, and whether there are more of them. The ones of the best rank
-    /// there is can be for the client to select one of.
+    /// rank, and whether there are more of them. Each is what it is in a
+    /// position. The ones of the best rank there is can be for the client to
+    /// select one of.
     fn globals(
         &self,
         prefix: &str,
-        rank: impl Fn(&Symbol) -> Option<Rank>,
+        pos: NamePos,
+        rank: impl Fn(&Global<'_>) -> Option<Rank>,
         select_best: bool,
     ) -> (Vec<CompletionItem>, bool) {
-        let globals = self.db.globals.iter().filter(|(key, symbol)| {
+        let globals = self.db.globals(prefix, pos).filter(|(key, global)| {
             // A name that nothing declares is only known by its uses, and
             // the one that is being typed is a use.
-            let is_typed = *key == prefix && self.is_unknown(symbol);
-            key.starts_with(prefix) && !is_typed
+            !(*key == prefix && matches!(global, Global::Unknown(_)))
         });
-        let ranked = globals.filter_map(|(key, symbol)| Some((rank(symbol)?, key, symbol)));
+        let ranked = globals.filter_map(|(key, global)| Some((rank(&global)?, key, global)));
         let first = ranked.k_smallest_by(MAX_GLOBALS + 1, |a, b| (a.0, a.1).cmp(&(b.0, b.1)));
         let mut globals = first.collect_vec();
 
@@ -176,45 +186,39 @@ impl Doc<'_> {
         let best = globals.first().map(|x| x.0).filter(|_| select_best);
 
         // The keys are folded, so the labels come from what the keys are of.
-        let items = globals.into_iter().map(|(rank, key, symbol)| {
-            let name = match symbol {
-                Symbol::Global(_, name) if name.eq_ignore_ascii_case(key) => name,
-                Symbol::Global(_, name) => self.db.aliases.get(key).unwrap_or(name),
-                Symbol::Local(file_id, _) => {
-                    let file = &self.db[*file_id];
-                    file.hir.name.map_or(key, |x| &x.lookup(&file.script_db).name)
-                }
+        let items = globals.into_iter().map(|(rank, key, global)| {
+            let name = match global {
+                Global::Script(file_id, x) => &x.lookup(&self.db[file_id].script_db).name,
+                Global::Command(x) if x.decl.name.eq_ignore_ascii_case(key) => &x.decl.name,
+                Global::Command(x) => self.db.aliases.get(key).unwrap_or(&x.decl.name),
+                Global::Form(x) => &x.name,
+                Global::Unknown(x) => x,
             };
             let preselect = (Some(rank) == best).then_some(true);
-            CompletionItem { preselect, ..self.item(name.clone(), symbol, rank) }
+            CompletionItem { preselect, ..self.item(name.into(), global, rank) }
         });
 
         (items.collect(), is_incomplete)
     }
 
-    fn item(&self, label: String, symbol: &Symbol, rank: Rank) -> CompletionItem {
-        let (ty, detail, is_variable) = match symbol {
-            Symbol::Local(file_id, x) => {
-                let ty = x.type_(&self.db.doc(*file_id));
-                let detail = ty.to_string_with_name(&label);
-                (ty, detail, self.db[*file_id].hir.name != Some(*x))
+    fn item(&self, label: String, global: Global<'_>, rank: Rank) -> CompletionItem {
+        let (ty, alias_of, from) = match global {
+            Global::Script(file_id, x) => return self.declared(label, file_id, x, rank),
+            Global::Command(x) => {
+                let name = &x.decl.name;
+                let alias_of = (label != *name).then(|| format!("Alias of: {name}\n"));
+                (x.decl.ty(), alias_of, self.db[x.source].name.as_str())
             }
-            Symbol::Global(gdb_id, name) => {
-                let gdb = &self.db[*gdb_id];
-                let ty = gdb.get(name).unwrap_or_else(|| self.unknown_ty(name));
-                let alias_of = if label == *name { "" } else { &format!("Alias of: {name}\n") };
-                let from = &gdb.name;
-                let detail =
-                    format!("{}\n\n{alias_of}From: {from}", ty.to_string_with_name(&label));
-                (ty, detail, false)
-            }
+            Global::Form(x) => (x.ty.clone(), None, self.db[x.source].name.as_str()),
+            Global::Unknown(x) => (self.unknown_ty(x), None, UNDECLARED),
         };
+        let alias_of = alias_of.unwrap_or_default();
+        let detail = format!("{}\n\n{alias_of}From: {from}", ty.to_string_with_name(&label));
 
         CompletionItem {
             kind: Some(if ty.as_func().is_some() {
                 CompletionItemKind::Function
-            // A variable isn't a form, even when it holds one.
-            } else if ty.is_form() && !is_variable {
+            } else if ty.is_form() {
                 CompletionItemKind::Constant
             } else {
                 CompletionItemKind::Variable
@@ -226,38 +230,41 @@ impl Doc<'_> {
         }
     }
 
+    /// The item of a name that a file declares: a variable, or the script.
+    fn declared(&self, label: String, file_id: FileId, name: NameId, rank: Rank) -> CompletionItem {
+        let ty = name.type_(&self.db.doc(file_id));
+        let is_variable = self.db[file_id].hir.name != Some(name);
+
+        CompletionItem {
+            kind: Some(if ty.as_func().is_some() {
+                CompletionItemKind::Function
+            // A variable isn't a form, even when it holds one.
+            } else if ty.is_form() && !is_variable {
+                CompletionItemKind::Constant
+            } else {
+                CompletionItemKind::Variable
+            }),
+            detail: Some(ty.to_string_with_name(&label)),
+            sort_text: Some(sort_text(rank, &label)),
+            label,
+            ..Default::default()
+        }
+    }
+
     /// The rank of a global name among what a reference is called with, if
     /// it is a command. The commands that need a reference come first, with
     /// the names that nothing declares and something calls.
-    fn command_rank(&self, symbol: &Symbol) -> Option<Rank> {
-        let Symbol::Global(gdb_id, name) = symbol else { return None };
-        let gdb = &self.db[*gdb_id];
-        // Most names are forms of plugins, which are told apart without
-        // looking them up.
-        if gdb.from_plugin {
-            return None;
-        }
-
-        match gdb.fns.get(name) {
-            Some(decl) if decl.receiver.is_some() => Some(Rank::Likely),
-            Some(_) => Some(Rank::Rest),
-            None => {
-                let is_called = || self.unknown_ty(name).as_func().is_some();
-                (self.is_unknown(symbol) && is_called()).then_some(Rank::Likely)
-            }
+    fn command_rank(&self, global: &Global<'_>) -> Option<Rank> {
+        match global {
+            Global::Command(x) if x.decl.receiver.is_some() => Some(Rank::Likely),
+            Global::Command(_) => Some(Rank::Rest),
+            Global::Unknown(x) => self.unknown_ty(x).as_func().is_some().then_some(Rank::Likely),
+            Global::Script(..) | Global::Form(_) => None,
         }
     }
 
-    /// Whether a global name is one that nothing declares.
-    fn is_unknown(&self, symbol: &Symbol) -> bool {
-        match symbol {
-            Symbol::Global(gdb_id, name) => !self.db[*gdb_id].type_map.contains_key(name),
-            Symbol::Local(..) => false,
-        }
-    }
-
-    fn is_plugin_form(&self, symbol: &Symbol) -> bool {
-        matches!(symbol, Symbol::Global(gdb_id, _) if self.db[*gdb_id].from_plugin)
+    fn is_plugin_form(&self, global: &Global<'_>) -> bool {
+        matches!(global, Global::Form(x) if self.db[x.source].is_plugin)
     }
 
     /// The type that the uses of a name that nothing declares say it has.
@@ -265,6 +272,9 @@ impl Doc<'_> {
         self.db.solution.resolve(&Ty::Any, Some(&TyVar::global(name))).ty
     }
 }
+
+/// Where a name that nothing declares is said to be from.
+const UNDECLARED: &str = "Scriptrunner";
 
 /// Whether a token is a word, which is what a name is while it is typed.
 fn is_word(kind: TokenKind) -> bool {
@@ -290,12 +300,12 @@ mod test {
 
     use super::MAX_GLOBALS;
     use crate::{
-        db::{Database, FileId, fold_name},
+        db::{Database, FileId},
         features::test::open_files,
         game_data::FormType,
         hir::{
             decl::{DeclSource, FnDecl, Overload, TyPat},
-            ty::{Symbol, Ty},
+            ty::Ty,
         },
     };
 
@@ -385,10 +395,9 @@ mod test {
     }
 
     fn add_forms(db: &mut Database, forms: &[String]) {
-        let gdb = db.add_plugin_globals_db("Test.esm");
+        let source = db.add_source("Test.esm", true);
         for form in forms {
-            db[gdb].add_global(form.clone(), Ty::form(FormType::ACHR));
-            db.globals.insert(fold_name(form), Symbol::Global(gdb, form.clone()));
+            db.add_form(source, form.clone(), Ty::form(FormType::ACHR));
         }
     }
 
@@ -508,6 +517,43 @@ mod test {
             let labels = labels(stmts);
             assert!(labels.len() == MAX_GLOBALS && !has(&labels, "GetSelfCount"), "{stmts}");
         }
+    }
+
+    #[test]
+    fn a_command_is_called_on_a_reference_whatever_else_has_its_name() {
+        let script = "name GetSelf; fn () {}";
+        let text = "name a; fn () { player.GetSel§; GetSel§; }";
+        let list = completion(&[text, script], |_| ()).unwrap();
+        assert_eq!(item(&list, "GetSelf").kind, Some(CompletionItemKind::Function));
+        let detail = item(&list, "GetSelf").detail.as_deref().unwrap();
+        assert!(detail.ends_with("From: Base game"), "{detail}");
+    }
+
+    #[test]
+    fn a_name_is_what_it_is_called_as_where_it_is_typed() {
+        // A script is called by its name, like the command that has it.
+        let script = "name GetSelf; fn (int x) {}";
+        let list = completion(&["name a; fn () { GetSel§; }", script], |_| ()).unwrap();
+        let detail = item(&list, "GetSelf").detail.as_deref().unwrap();
+        assert_eq!(detail, "fn GetSelf(number) -> any");
+
+        // A command is called by a name that a form has, too.
+        let forms = ["GetSelf".to_string()];
+        let list = completion(&["name a; fn () { GetSel§; }"], |db| add_forms(db, &forms));
+        let list = list.unwrap();
+        assert_eq!(item(&list, "GetSelf").kind, Some(CompletionItemKind::Function));
+    }
+
+    #[test]
+    fn a_command_is_from_what_has_it() {
+        let list = items("TypeO§;");
+        let detail = item(&list, "TypeOf").detail.as_deref().unwrap();
+        // An override is of a command, which is still xNVSE's.
+        assert!(detail.ends_with("From: NVSE"), "{detail}");
+
+        let list = items("MyGlobal = 1; MyG§;");
+        let detail = item(&list, "MyGlobal").detail.as_deref().unwrap();
+        assert!(detail.ends_with("From: Scriptrunner"), "{detail}");
     }
 
     #[test]
@@ -651,7 +697,7 @@ mod test {
         let script = "name ZedScript; fn () {}";
         let list = completion(&[text, script], |db| {
             add_forms(db, &["ZedForm".to_string()]);
-            let gdb = db.add_globals_db("Test");
+            let gdb = db.add_source("Test", false);
             db.add_test_fn(gdb, command("ZedCommand", false));
         });
         let list = list.unwrap();
@@ -671,7 +717,7 @@ mod test {
     fn commands_that_need_a_reference_come_first_after_a_dot() {
         let text = "name a; fn () { q.zedField = 1; ZedCalled(1); q.Zed§; }";
         let list = completion(&[text], |db| {
-            let gdb = db.add_globals_db("Test");
+            let gdb = db.add_source("Test", false);
             for i in 0..MAX_GLOBALS + 5 {
                 db.add_test_fn(gdb, command(&format!("Zed{i:04}"), false));
             }
@@ -708,7 +754,7 @@ mod test {
         let complete = |stmts: &str| {
             let text = format!("name a; fn () {{ int Zed; q.zedField = 1; q.other = 1; {stmts} }}");
             let list = completion(&[&text], |db| {
-                let gdb = db.add_globals_db("Test");
+                let gdb = db.add_source("Test", false);
                 db.add_test_fn(gdb, command("ZedOnRef", true));
                 db.add_test_fn(gdb, command("ZedOnRefToo", true));
                 db.add_test_fn(gdb, command("ZedFree", false));

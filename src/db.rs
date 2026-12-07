@@ -17,47 +17,47 @@ use ty::{Symbol, Ty};
 use crate::{
     ast::AstNode,
     doc::{Doc, DocMeta, FileKey, LineIndex},
-    game_data::{FnData, FormData, FormType, GlobalsDatabase, GlobalsDatabaseId},
+    game_data::{Command, FnData, Form, FormData, FormType, Returns, Source, SourceId},
     hir::*,
     tree_builder::parse_str,
 };
 
+/// The files of a workspace, and the names that all of them know. A global
+/// name is one of four things, each with a place of its own, and is found by
+/// what it is looked up as: see [`Database::global`]. The key of each is the
+/// name [folded](fold_name).
 #[derive(Debug)]
 pub struct Database {
     pub files: Vec<FileData>,
-    pub globals: HashMap<String, Symbol>,
-    /// The aliases of commands as they are spelled, by their keys in
-    /// `globals`, where the symbols have the names of the commands.
-    pub aliases: HashMap<String, String>,
-    /// The commands by their names and their aliases, as `globals` has them.
-    /// A script or an override of the same name doesn't hide a command here,
-    /// as it doesn't from NVSE's compiler.
+    /// What declares the commands and the forms.
+    pub sources: Arena<Source>,
+    /// The commands, by their names and by their aliases.
     pub commands: HashMap<String, Command>,
-    pub globals_dbs: Arena<GlobalsDatabase>,
-    pub globals_db_name_map: HashMap<String, GlobalsDatabaseId>,
-    unknown_uses: HashMap<String, usize>,
-    /// The commands and forms that scripts of the same name hide.
-    shadowed: HashMap<String, Symbol>,
+    /// The aliases of commands as they are spelled, by their keys in
+    /// `commands`.
+    pub aliases: HashMap<String, String>,
+    /// The forms of the game and its plugins, by their editor IDs.
+    pub forms: HashMap<String, Form>,
+    /// The files of the scripts, by the names of the scripts. The last file
+    /// of a name is the script that the name means.
+    scripts: HashMap<String, Vec<FileId>>,
+    /// The names that scripts use and nothing declares.
+    unknowns: HashMap<String, Unknown>,
     pub solution: Solution,
 }
 
 impl Database {
     pub fn new() -> Self {
-        let mut this = Self {
+        Self {
             files: vec![],
-            globals: HashMap::new(),
-            aliases: HashMap::new(),
+            sources: Arena::new(),
             commands: HashMap::new(),
-            globals_dbs: Arena::new(),
-            globals_db_name_map: HashMap::new(),
-            unknown_uses: HashMap::new(),
-            shadowed: HashMap::new(),
+            aliases: HashMap::new(),
+            forms: HashMap::new(),
+            scripts: HashMap::new(),
+            unknowns: HashMap::new(),
             solution: Solution::default(),
-        };
-
-        this.add_globals_db("Scriptrunner");
-
-        this
+        }
     }
 
     pub fn load_json(&mut self) {
@@ -66,11 +66,9 @@ impl Database {
                 let data = include_str!(concat!("../resources/forms/", $name, ".json"));
                 let forms = serde_json::from_str::<Vec<FormData>>(data).unwrap();
 
-                let db = self.add_plugin_globals_db($name);
+                let source = self.add_source($name, true);
                 for f in forms {
-                    let edid = f.edid.clone();
-                    self[db].add_global(edid.clone(), Ty::form(f.type_));
-                    self.globals.insert(fold_name(&edid), Symbol::Global(db, edid));
+                    self.add_form(source, f.edid, Ty::form(f.type_));
                 }
             };
         }
@@ -96,36 +94,33 @@ impl Database {
         load!("YUPTTW.esm");
 
         // The player's reference is hardcoded rather than in any plugin.
-        let db = self.add_globals_db("Hardcoded forms");
+        let source = self.add_source("Hardcoded forms", false);
         for name in ["player", "PlayerREF"] {
-            self[db].add_global(name.into(), Ty::form(FormType::ACHR));
-            self.globals.insert(fold_name(name), Symbol::Global(db, name.into()));
+            self.add_form(source, name.into(), Ty::form(FormType::ACHR));
         }
 
         self.load_functions();
     }
 
     pub fn load_functions(&mut self) {
+        // The commands in the order of their files, each with its alias, and
+        // where the last one of each name is.
+        let mut commands: Vec<(Command, Option<String>)> = vec![];
+        let mut by_name = HashMap::new();
+
         // The game's commands and xNVSE's are in every load order, and the
         // ones of a plugin are in those that have the plugin: whether one
         // adds the commands of a file is what goes after its name.
         macro_rules! load_fns {
             ($name:literal, $is_plugin:literal) => {
                 let data = include_str!(concat!("../resources/functions/", $name, ".json"));
-                let forms = serde_json::from_str::<Vec<FnData>>(data).unwrap();
+                let fns = serde_json::from_str::<Vec<FnData>>(data).unwrap();
 
-                let db = self.add_globals_db($name);
-                for f in forms.into_iter().filter(|x| x.name != NO_COMMAND) {
-                    let name = f.name.clone();
-                    let command = Command { name: name.clone(), source: db, is_plugin: $is_plugin };
-                    if let Some(alias) = &f.alias {
-                        self.globals.insert(fold_name(alias), Symbol::Global(db, name.clone()));
-                        self.aliases.insert(fold_name(alias), alias.clone());
-                        self.commands.insert(fold_name(alias), command.clone());
-                    }
-                    self.commands.insert(fold_name(&name), command);
-                    self[db].add_fn(f.into());
-                    self.globals.insert(fold_name(&name), Symbol::Global(db, name));
+                let source = self.add_source($name, $is_plugin);
+                for f in fns.into_iter().filter(|x| x.name != NO_COMMAND) {
+                    let (alias, returns) = (f.alias.clone(), Returns::from(&f.ret_type));
+                    by_name.insert(fold_name(&f.name), commands.len());
+                    commands.push((Command { decl: Arc::new(f.into()), source, returns }, alias));
                 }
             };
         }
@@ -140,55 +135,100 @@ impl Database {
         load_fns!("ShowOffNVSE Plugin", true);
         load_fns!("ttw_nvse", true);
 
-        let overrides = self.add_globals_db("Overrides");
+        // An override says more of a command than what the command comes
+        // with does, and is the declaration of the command from then on.
         for mut decl in decl::overrides() {
-            decl.apply_tables();
-            let bundled = self.globals.get(&fold_name(&decl.name)).and_then(|x| match x {
-                Symbol::Global(db, name) => self[*db].fns.get(name),
-                Symbol::Local(..) => None,
-            });
-            decl.receiver = decl.receiver.or(bundled.and_then(|x| x.receiver.clone()));
+            let Some(i) = by_name.get(&fold_name(&decl.name)) else { continue };
+            let command = &mut commands[*i].0;
 
-            let name = decl.name.clone();
-            self[overrides].add_fn(decl);
-            self.globals.insert(fold_name(&name), Symbol::Global(overrides, name));
+            decl.apply_tables();
+            decl.receiver = decl.receiver.or(command.decl.receiver.clone());
+            command.decl = Arc::new(decl);
         }
 
-        // Aliases still point at what the overrides replaced.
-        let fns = &self.globals_dbs[overrides.0].fns;
-        for symbol in self.globals.values_mut() {
-            if let Symbol::Global(db, name) = symbol
-                && fns.contains_key(name)
-            {
-                *db = overrides;
-            }
+        for (command, alias) in commands {
+            self.add_command(command, alias);
         }
     }
 
-    /// Whether a plugin has a form of this name, or the workspace a script.
-    /// A command of the same name hides the form in `globals`.
-    pub fn has_form(&self, name: &str) -> bool {
-        match self.globals.get(&fold_name(name)) {
-            Some(Symbol::Local(..)) => true,
-            Some(Symbol::Global(gdb_id, name)) if !self[*gdb_id].fns.contains_key(name) => {
-                self[*gdb_id].get(name).is_some()
-            }
-            // There are few such commands, and far fewer are looked up here.
-            Some(Symbol::Global(..)) => {
-                let has_form = |x: &GlobalsDatabase| {
-                    x.from_plugin && x.type_map.keys().any(|x| x.eq_ignore_ascii_case(name))
-                };
-                self.globals_dbs.values().any(has_form)
-            }
-            None => false,
+    pub fn add_source(&mut self, name: &str, is_plugin: bool) -> SourceId {
+        SourceId(self.sources.alloc(Source { name: name.into(), is_plugin }))
+    }
+
+    pub fn add_form(&mut self, source: SourceId, name: String, ty: Ty) {
+        self.forms.insert(fold_name(&name), Form { name, ty, source });
+    }
+
+    fn add_command(&mut self, command: Command, alias: Option<String>) {
+        if let Some(alias) = alias {
+            self.commands.insert(fold_name(&alias), command.clone());
+            self.aliases.insert(fold_name(&alias), alias);
         }
+        self.commands.insert(fold_name(&command.decl.name), command);
     }
 
     #[cfg(test)]
-    pub fn add_test_fn(&mut self, db: GlobalsDatabaseId, decl: decl::FnDecl) {
-        let name = decl.name.clone();
-        self[db].add_fn(decl);
-        self.globals.insert(fold_name(&name), Symbol::Global(db, name));
+    pub fn add_test_fn(&mut self, source: SourceId, decl: decl::FnDecl) {
+        let returns = Returns::Ambiguous;
+        self.add_command(Command { decl: Arc::new(decl), source, returns }, None);
+    }
+
+    /// What a global name is the name of, where it is looked up as something.
+    ///
+    /// NVSE has a place for each kind of name, and looks into one of them by
+    /// where the name is. What is known of a load order here is not all that
+    /// is in it, so a name that isn't what its position asks for is whatever
+    /// else has it. A name that nothing has is one that a script uses, if
+    /// any does.
+    pub fn global(&self, name: &str, pos: NamePos) -> Option<Global<'_>> {
+        self.global_of(&fold_name(name), pos)
+    }
+
+    /// [`Self::global`] of the key of a name.
+    fn global_of(&self, key: &str, pos: NamePos) -> Option<Global<'_>> {
+        let script = || self.script(key);
+        let command = || self.commands.get(key).map(Global::Command);
+        let form = || self.forms.get(key).map(Global::Form);
+        let unknown = || self.unknowns.get(key).map(|x| Global::Unknown(&x.spelling));
+
+        let declared = match pos {
+            NamePos::Value => script().or_else(form).or_else(command),
+            NamePos::Callee => script().or_else(command).or_else(form),
+            NamePos::Method => command().or_else(script).or_else(form),
+        };
+        declared.or_else(unknown)
+    }
+
+    /// The script of a name, which is the one of the last file that has it.
+    fn script(&self, key: &str) -> Option<Global<'_>> {
+        let file_id = *self.scripts.get(key)?.last()?;
+        Some(Global::Script(file_id, self[file_id].hir.name?))
+    }
+
+    /// The global names that start with a prefix, by their keys, each with
+    /// what [`Self::global`] finds for it.
+    pub fn globals<'a>(
+        &'a self,
+        prefix: &'a str,
+        pos: NamePos,
+    ) -> impl Iterator<Item = (&'a String, Global<'a>)> {
+        // A name of more than one kind is one of them where it is looked up,
+        // and is here as that one.
+        let found = move |key: &'a String, is_kind: fn(&Global<'_>) -> bool| {
+            let global = key.starts_with(prefix).then(|| self.global_of(key, pos))??;
+            is_kind(&global).then_some((key, global))
+        };
+
+        let scripts = self.scripts.keys();
+        let scripts = scripts.filter_map(move |x| found(x, |x| matches!(x, Global::Script(..))));
+        let commands = self.commands.keys();
+        let commands = commands.filter_map(move |x| found(x, |x| matches!(x, Global::Command(_))));
+        let forms = self.forms.keys();
+        let forms = forms.filter_map(move |x| found(x, |x| matches!(x, Global::Form(_))));
+        let unknowns = self.unknowns.keys();
+        let unknowns = unknowns.filter_map(move |x| found(x, |x| matches!(x, Global::Unknown(_))));
+
+        scripts.chain(commands).chain(forms).chain(unknowns)
     }
 
     /// Adds a file, or gives the file that the URI names a new text. The URI
@@ -211,7 +251,7 @@ impl Database {
         let file_id = FileId(self.files.len());
 
         let (hir, script_db) = lower::lower(&text, file_id, root);
-        let was_bound = self.register_script_name(file_id, &hir, &script_db);
+        let name = hir.name.map(|x| fold_name(&x.lookup(&script_db).name));
 
         let file_data = FileData {
             meta,
@@ -229,29 +269,13 @@ impl Database {
         self.index_syntax(file_id);
 
         // The files that use the name were analyzed without the script.
-        if was_bound {
+        if name.is_some_and(|x| self.register_script(file_id, x)) {
             for file in &mut self.files {
                 file.meta.modified = true;
             }
         }
 
         file_id
-    }
-
-    pub fn add_globals_db(&mut self, name: &str) -> GlobalsDatabaseId {
-        let db = GlobalsDatabaseId(self.globals_dbs.alloc(GlobalsDatabase::new(name.into())));
-        self.globals_db_name_map.insert(name.into(), db);
-        db
-    }
-
-    pub fn add_plugin_globals_db(&mut self, name: &str) -> GlobalsDatabaseId {
-        let db = self.add_globals_db(name);
-        self[db].from_plugin = true;
-        db
-    }
-
-    pub fn globals_db(&self, name: &str) -> Option<GlobalsDatabaseId> {
-        self.globals_db_name_map.get(name).copied()
     }
 
     pub fn update_doc_text(&mut self, file_id: FileId, new_text: String) {
@@ -263,9 +287,11 @@ impl Database {
         if let Some((old_name, _)) = &old_script
             && name.as_ref() != Some(old_name)
         {
-            self.unregister_script_name(file_id, old_name);
+            self.unregister_script(file_id, old_name);
         }
-        self.register_script_name(file_id, &hir, &script_db);
+        if let Some(name) = name {
+            self.register_script(file_id, name);
+        }
 
         self[file_id].meta.diagnostics = diagnostics;
         self[file_id].meta.modified = true;
@@ -299,49 +325,26 @@ impl Database {
         self[file_id].script_db.syntax_to_hir_map = map;
     }
 
-    /// Binds a script's name, over anything else that has it. Returns whether
-    /// anything did, as a name that nothing has is a name that nothing uses.
-    fn register_script_name(
-        &mut self,
-        file_id: FileId,
-        hir: &Script,
-        script_db: &ScriptDatabase,
-    ) -> bool {
-        let Some(name) = hir.name else { return false };
-        let key = fold_name(&name.lookup(script_db).name);
-        let unknowns = self.globals_db("Scriptrunner").unwrap();
-
-        let hidden = self.globals.insert(key.clone(), Symbol::Local(file_id, name));
-        let was_bound = hidden.is_some();
-        match hidden {
-            // Another script is found again by its file, and an unknown name
-            // comes back with the files that use it.
-            None | Some(Symbol::Local(..)) => (),
-            Some(Symbol::Global(id, _)) if id == unknowns => (),
-            Some(symbol) => {
-                self.shadowed.insert(key, symbol);
-            }
-        }
+    /// Makes a file the script of a name, over any other file that has the
+    /// name. Returns whether the name was one of anything, as a name that
+    /// nothing has is a name that nothing uses.
+    fn register_script(&mut self, file_id: FileId, key: String) -> bool {
+        let was_bound = self.global_of(&key, NamePos::Value).is_some();
+        let files = self.scripts.entry(key).or_default();
+        files.retain(|x| *x != file_id);
+        files.push(file_id);
 
         was_bound
     }
 
-    /// Unbinds a script's name, giving it back to whatever else has it.
-    fn unregister_script_name(&mut self, file_id: FileId, key: &str) {
-        // Another script of the same name took it over.
-        if !matches!(self.globals.get(key), Some(Symbol::Local(id, _)) if *id == file_id) {
-            return;
+    /// Takes the name of its script from a file, which leaves the name to
+    /// the file that had it before, if there is one.
+    fn unregister_script(&mut self, file_id: FileId, key: &str) {
+        let Some(files) = self.scripts.get_mut(key) else { return };
+        files.retain(|x| *x != file_id);
+        if files.is_empty() {
+            self.scripts.remove(key);
         }
-
-        let other_script = self.files.iter().enumerate().find_map(|(i, file)| {
-            let name = file.hir.name.filter(|_| i != file_id.0)?;
-            let is_same = name.lookup(&file.script_db).name.eq_ignore_ascii_case(key);
-            is_same.then_some(Symbol::Local(FileId(i), name))
-        });
-        match other_script.or_else(|| self.shadowed.remove(key)) {
-            Some(symbol) => self.globals.insert(key.into(), symbol),
-            None => self.globals.remove(key),
-        };
     }
 
     /// Analyzes the modified files, yielding each one with the number of files
@@ -376,8 +379,6 @@ impl Database {
     }
 
     pub fn set_file_unknowns(&mut self, file_id: FileId, unknowns: HashSet<String>) {
-        let gdb_id = self.globals_db("Scriptrunner").unwrap();
-
         // Sorted, so that the spelling a name is first seen with doesn't
         // depend on the order of a set.
         let mut spellings = Vec::from_iter(unknowns);
@@ -390,20 +391,17 @@ impl Database {
                 continue;
             }
 
-            *self.unknown_uses.entry(name.clone()).or_default() += 1;
-            // The key is folded, so the symbol keeps a spelling to show.
-            self.globals.entry(name).or_insert_with(|| Symbol::Global(gdb_id, spelling));
+            // The key is folded, so the name keeps a spelling to show.
+            let unknown = self.unknowns.entry(name).or_insert(Unknown { spelling, files: 0 });
+            unknown.files += 1;
         }
 
         for name in mem::replace(&mut self[file_id].unknowns, unknowns) {
-            let uses = self.unknown_uses.get_mut(&name).expect("unknown name without uses");
-            *uses -= 1;
+            let unknown = self.unknowns.get_mut(&name).expect("unknown name without uses");
+            unknown.files -= 1;
 
-            if *uses == 0 {
-                self.unknown_uses.remove(&name);
-                if matches!(self.globals.get(&name), Some(Symbol::Global(id, _)) if *id == gdb_id) {
-                    self.globals.remove(&name);
-                }
+            if unknown.files == 0 {
+                self.unknowns.remove(&name);
             }
         }
     }
@@ -478,17 +476,11 @@ impl IndexMut<FileId> for Database {
     }
 }
 
-impl Index<GlobalsDatabaseId> for Database {
-    type Output = GlobalsDatabase;
+impl Index<SourceId> for Database {
+    type Output = Source;
 
-    fn index(&self, index: GlobalsDatabaseId) -> &Self::Output {
-        &self.globals_dbs[index.0]
-    }
-}
-
-impl IndexMut<GlobalsDatabaseId> for Database {
-    fn index_mut(&mut self, index: GlobalsDatabaseId) -> &mut Self::Output {
-        &mut self.globals_dbs[index.0]
+    fn index(&self, index: SourceId) -> &Self::Output {
+        &self.sources[index.0]
     }
 }
 
@@ -509,16 +501,48 @@ pub struct FileData {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FileId(pub usize);
 
-/// A command, and where it comes from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Command {
-    /// The name of the command, which its alias is another name of.
-    pub name: String,
-    /// What has the command: the game, xNVSE or a plugin.
-    pub source: GlobalsDatabaseId,
-    /// A plugin adds the command, which a load order might not have. The
-    /// game and xNVSE have theirs in every one.
-    pub is_plugin: bool,
+/// Where a global name is, which is what says what it is the name of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamePos {
+    /// On its own, where NVSE takes it for a form, which a script is one of.
+    /// A command of the name is one that isn't called yet.
+    Value,
+    /// Before the arguments of a call. A script is called by its name like a
+    /// command is, and is what the name of both means.
+    Callee,
+    /// Before the arguments of a call on a reference, which is of a command.
+    Method,
+}
+
+/// What a global name is the name of. Its [`Symbol`] is what tells it from
+/// any other one.
+#[derive(Debug, Clone, Copy)]
+pub enum Global<'a> {
+    /// The script of a file, with the name that the file gives it.
+    Script(FileId, NameId),
+    Command(&'a Command),
+    Form(&'a Form),
+    /// What nothing declares, as the scripts that use it first spell it.
+    Unknown(&'a str),
+}
+
+impl Global<'_> {
+    pub fn symbol(&self) -> Symbol {
+        match *self {
+            Self::Script(file_id, name) => Symbol::Local(file_id, name),
+            Self::Command(x) => Symbol::Command(x.decl.name.clone()),
+            Self::Form(x) => Symbol::Form(x.name.clone()),
+            Self::Unknown(x) => Symbol::Unknown(x.into()),
+        }
+    }
+}
+
+/// A name that scripts use and nothing declares.
+#[derive(Debug)]
+struct Unknown {
+    spelling: String,
+    /// How many files use the name.
+    files: usize,
 }
 
 /// The name that a plugin gave the command it keeps for an opcode whose own
@@ -592,21 +616,34 @@ mod test {
         assert_eq!(db.find_file(&uri("untitled:Untitled-2")), None);
     }
 
+    /// The kind of what a name is in a position.
+    fn kind(db: &Database, name: &str, pos: NamePos) -> &'static str {
+        match db.global(name, pos) {
+            Some(Global::Script(..)) => "script",
+            Some(Global::Command(_)) => "command",
+            Some(Global::Form(_)) => "form",
+            Some(Global::Unknown(_)) => "unknown",
+            None => "nothing",
+        }
+    }
+
+    const EVERYWHERE: [NamePos; 3] = [NamePos::Value, NamePos::Callee, NamePos::Method];
+
     #[test]
-    fn a_script_gives_back_the_name_it_hid() {
+    fn a_script_and_a_command_of_its_name_are_both_there() {
         let mut db = Database::new();
         db.load_functions();
-        let is_command =
-            |db: &Database| matches!(db.globals.get("getself"), Some(Symbol::Global(..)));
-        assert!(is_command(&db));
+        assert_eq!(EVERYWHERE.map(|x| kind(&db, "GetSelf", x)), ["command"; 3]);
 
-        // Typing `name GetSelfHelper` passes through `name GetSelf`.
+        // Typing `name GetSelfHelper` passes through `name GetSelf`. The
+        // script is what the name is called as, and no command that a
+        // reference is called with.
         let file = add_doc(&mut db, "a", "name GetSelf");
-        assert!(matches!(db.globals.get("getself"), Some(Symbol::Local(..))));
+        assert_eq!(EVERYWHERE.map(|x| kind(&db, "getself", x)), ["script", "script", "command"]);
 
         db.update_doc_text(file, "name GetSelfHelper;".into());
-        assert!(is_command(&db));
-        assert!(matches!(db.globals.get("getselfhelper"), Some(Symbol::Local(..))));
+        assert_eq!(EVERYWHERE.map(|x| kind(&db, "GetSelf", x)), ["command"; 3]);
+        assert_eq!(EVERYWHERE.map(|x| kind(&db, "GetSelfHelper", x)), ["script"; 3]);
     }
 
     #[test]
@@ -615,54 +652,82 @@ mod test {
         db.load_functions();
         let from = |db: &Database, name: &str| {
             let command = &db.commands[name];
-            (command.name.clone(), db[command.source].name.clone(), command.is_plugin)
+            let source = &db[command.source];
+            (command.decl.name.clone(), source.name.clone(), source.is_plugin)
         };
         assert_eq!(from(&db, "getself"), ("GetSelf".into(), "Base game".into(), false));
         // An alias is a name of its command, and an override is the command
         // that it is of.
         assert_eq!(from(&db, "r"), ("Rand".into(), "NVSE".into(), false));
         assert_eq!(from(&db, "typeof"), ("TypeOf".into(), "NVSE".into(), false));
+        assert_eq!(db.commands["typeof"].decl.source, decl::DeclSource::Override);
         assert_eq!(from(&db, "getlsx"), ("GetLeftStickX".into(), "JIP LN NVSE".into(), true));
-
-        // A script of the name hides the command from the scripts that call
-        // it, and no command from the compiler.
-        add_doc(&mut db, "a", "name GetSelf; fn () {}");
-        assert_eq!(from(&db, "getself").1, "Base game");
     }
 
     #[test]
     fn a_command_for_an_opcode_without_one_has_the_name_it_is_registered_with() {
         let mut db = Database::new();
         db.load_functions();
-        assert!(!db.commands.contains_key("emptycommand"));
-        assert!(!db.globals.contains_key("emptycommand"));
-        assert!(db.globals_dbs.values().all(|x| !x.fns.contains_key(NO_COMMAND)));
+        assert_eq!(EVERYWHERE.map(|x| kind(&db, NO_COMMAND, x)), ["nothing"; 3]);
 
         // JIP LN NVSE has a command of this name for each of its opcodes that
         // have no other one, and it is a command like any other.
         let command = &db.commands["none"];
-        assert_eq!((command.name.as_str(), command.is_plugin), ("NONE", true));
-        assert_eq!(db[command.source].name, "JIP LN NVSE");
-        assert!(
-            matches!(db.globals.get("none"), Some(Symbol::Global(id, _)) if *id == command.source)
+        assert_eq!(command.decl.name, "NONE");
+        assert_eq!(
+            (db[command.source].name.as_str(), db[command.source].is_plugin),
+            ("JIP LN NVSE", true)
         );
     }
 
     #[test]
-    fn a_form_is_found_under_a_command_of_its_name() {
+    fn a_form_and_a_command_of_its_name_are_both_there() {
         let mut db = Database::new();
         db.load_json();
-        // An idle of the game, which a command has the name of.
-        assert!(db.commands.contains_key("startcannibal"));
-        assert!(db.has_form("StartCannibal") && db.has_form("startcannibal"));
-        assert!(db.has_form("Player") && db.has_form("VNPCFollowers"));
-        assert!(!db.has_form("GetSelf") && !db.has_form("NoSuchForm"));
+        // An idle of the game, which a command has the name of. A name on
+        // its own is a form, and one that is called is a command.
+        for name in ["StartCannibal", "startcannibal"] {
+            assert_eq!(EVERYWHERE.map(|x| kind(&db, name, x)), ["form", "command", "command"]);
+        }
+        assert_eq!(EVERYWHERE.map(|x| kind(&db, "VNPCFollowers", x)), ["form"; 3]);
+        assert_eq!(EVERYWHERE.map(|x| kind(&db, "Player", x)), ["form"; 3]);
+        // A command that isn't called yet is still the command.
+        assert_eq!(EVERYWHERE.map(|x| kind(&db, "GetSelf", x)), ["command"; 3]);
+        assert_eq!(EVERYWHERE.map(|x| kind(&db, "NoSuchForm", x)), ["nothing"; 3]);
 
         add_doc(&mut db, "a", "name MyScript; fn () { MyGlobal = 1; }");
         for _ in db.analyze_workspace() {}
-        assert!(db.has_form("myscript"));
+        assert_eq!(EVERYWHERE.map(|x| kind(&db, "myscript", x)), ["script"; 3]);
         // A name that is only used is one that nothing is known of.
-        assert!(!db.has_form("MyGlobal"));
+        assert_eq!(EVERYWHERE.map(|x| kind(&db, "MyGlobal", x)), ["unknown"; 3]);
+    }
+
+    #[test]
+    fn every_global_name_is_listed_once() {
+        let mut db = Database::new();
+        db.load_json();
+        add_doc(&mut db, "a", "name GetSelf; fn () { StartCannibalNow = 1; }");
+        for _ in db.analyze_workspace() {}
+
+        // The kinds that a name is listed as in a position.
+        let listed = |name: &str, pos| {
+            let names = db.globals(name, pos).filter(|x| x.0 == name).map(|(key, x)| {
+                // Each is what the name is in the position.
+                let global = db.global(key, pos).unwrap();
+                assert_eq!(mem::discriminant(&x), mem::discriminant(&global));
+                kind(&db, key, pos)
+            });
+            names.collect::<Vec<_>>()
+        };
+
+        assert_eq!(listed("getself", NamePos::Callee), ["script"]);
+        assert_eq!(listed("getself", NamePos::Method), ["command"]);
+        assert_eq!(listed("startcannibal", NamePos::Value), ["form"]);
+        assert_eq!(listed("startcannibal", NamePos::Callee), ["command"]);
+        assert_eq!(listed("startcannibalnow", NamePos::Callee), ["unknown"]);
+        // A name is found by what it starts with.
+        assert!(db.globals("startcannibaln", NamePos::Value).any(|x| x.0 == "startcannibalnow"));
+        assert!(db.globals("x", NamePos::Value).all(|x| x.0.starts_with('x')));
     }
 
     #[test]
@@ -670,8 +735,8 @@ mod test {
         let mut db = Database::new();
         let a = add_doc(&mut db, "a", "name foo; fn () {}");
         let b = add_doc(&mut db, "b", "name Foo; fn () {}");
-        let owner = |db: &Database| match db.globals.get("foo") {
-            Some(Symbol::Local(file_id, _)) => Some(*file_id),
+        let owner = |db: &Database| match db.global("foo", NamePos::Callee) {
+            Some(Global::Script(file_id, _)) => Some(file_id),
             _ => None,
         };
         assert_eq!(owner(&db), Some(b));
@@ -686,6 +751,17 @@ mod test {
 
         db.update_doc_text(c, "name qux; fn () {}".into());
         assert_eq!(owner(&db), None);
+
+        // The file that names its script last is the script of the name.
+        db.update_doc_text(a, "name bar; fn () {}".into());
+        assert_eq!(owner(&db), None);
+        let bar = |db: &Database| match db.global("bar", NamePos::Callee) {
+            Some(Global::Script(file_id, _)) => Some(file_id),
+            _ => None,
+        };
+        assert_eq!(bar(&db), Some(a));
+        db.update_doc_text(b, "name bar; fn (int x) {}".into());
+        assert_eq!(bar(&db), Some(b));
     }
 
     #[test]
@@ -706,8 +782,13 @@ mod test {
         add_doc(&mut db, "a", "name a; fn () { MyGlobal = 1; myglobal = 2; }");
         for _ in db.analyze_workspace() {}
 
-        let symbol = db.globals.get("myglobal");
-        assert!(matches!(symbol, Some(Symbol::Global(_, name)) if name == "MyGlobal"));
+        let global = db.global("myglobal", NamePos::Value);
+        assert!(matches!(global, Some(Global::Unknown("MyGlobal"))));
+
+        // The name is gone with the last file that uses it.
+        add_doc(&mut db, "a", "name a; fn () {}");
+        for _ in db.analyze_workspace() {}
+        assert!(db.global("myglobal", NamePos::Value).is_none());
     }
 
     #[test]

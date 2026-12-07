@@ -10,6 +10,7 @@ use tower_lsp_server::gen_lsp_types::DiagnosticSeverity;
 
 use crate::{
     ast::{self, AstNode},
+    hir::lower::number_value,
     lexer::BYTE_ORDER_MARK,
     syntax_node::{BlockParam, Node, NodeKind, Token, TokenKind},
     tree_builder::Diagnostic,
@@ -52,13 +53,16 @@ impl Validator<'_> {
     fn node(&mut self, node: &Arc<Node>) {
         match node.kind {
             NodeKind::SCRIPT => self.check(node, Self::script_start),
-            NodeKind::BLOCK_TYPE_ITEM => self.check(node, Self::block_param),
+            NodeKind::BLOCK_TYPE_ITEM => {
+                self.check(node, Self::block_param);
+                self.check(node, Self::block_returns);
+            }
             NodeKind::VERSION_DIRECTIVE => self.plugin_version(node),
             NodeKind::FOR_STMT => self.check(node, Self::stmt_for),
             NodeKind::MATCH_STMT => self.check(node, Self::stmt_match),
             NodeKind::EXPR_STMT => self.check(node, Self::show_message),
             NodeKind::BIN_EXPR => self.check(node, Self::in_list),
-            NodeKind::LITERAL => self.check(node, Self::number_base),
+            NodeKind::LITERAL => self.check(node, Self::number),
             _ => (),
         }
     }
@@ -143,6 +147,35 @@ impl Validator<'_> {
 
         let span = param.map_or(token_span(&block_type), |x| node_span(x.syntax()));
         self.error(span, &msg);
+    }
+
+    /// The compiler keeps what a function returns with the function, and
+    /// looks for the one around a `return` that has a value. A block has
+    /// none around it, and the compiler nothing to look into. A function in
+    /// the block is one, and a `return` without a value leaves the block.
+    fn block_returns(&mut self, block: ast::BlockTypeItem) {
+        let Some(name) = block.blocktype().map(|x| x.text(self.text)) else { return };
+        let what = format!(
+            "a 'return' with a value outside of a function: '{name}' has none to return, and \
+             'return;' leaves it"
+        );
+
+        let mut nodes = vec![block.syntax()];
+        while let Some(node) = nodes.pop() {
+            match node.kind {
+                NodeKind::LAMBDA_EXPR | NodeKind::FN_DECL_ITEM => continue,
+                NodeKind::RETURN_STMT => {
+                    let value = ast::ReturnStmt::cast(node.clone()).and_then(|x| x.expr());
+                    if let Some(value) = value
+                        && !self.has_error(node)
+                    {
+                        self.crash(node_span(value.syntax()), &what);
+                    }
+                }
+                _ => (),
+            }
+            nodes.extend(node.children.iter().rev().filter_map(|x| x.node()));
+        }
     }
 
     /// Whether the lexer or the parser objects to something in a node, or to
@@ -235,20 +268,44 @@ impl Validator<'_> {
         }
     }
 
-    /// Only `0b` makes a binary number of the digits after it. With `0B`
-    /// they are a decimal number as far as that goes, which is up to the
-    /// `B`.
-    fn number_base(&mut self, node: ast::Literal) {
+    /// The compiler reads a number as far as it is one in its base, and
+    /// leaves out what follows without a word: `2ab` is 2, and `1e-5` is `1e`
+    /// less 5, which is -4. Only `0b` and `0x` make a number of another base
+    /// of the digits after them, so that `0B101` is 0. With no digit to read
+    /// after one of them, the compiler crashes.
+    fn number(&mut self, node: ast::Literal) {
         let Some(token) = node.literal().filter(|x| x.kind == TokenKind::NUMBER) else { return };
         let text = token.text(self.text);
+        let span = token_span(&token);
+        let base = match text.as_bytes().get(1) {
+            Some(b'b') => Some(("binary", "01")),
+            Some(b'x') if text.starts_with('0') => Some(("hex", "0123456789abcdefABCDEF")),
+            _ => None,
+        };
+
+        let (value, is_whole) = match (number_value(text), base) {
+            (Some(x), _) => x,
+            // A number with too many digits is left to itself.
+            (None, Some((base, digits))) if !text[2..].starts_with(|x| digits.contains(x)) => {
+                let what = format!("a number without a {base} digit after '{}'", &text[..2]);
+                return self.crash(span, &what);
+            }
+            (None, _) => return,
+        };
+        // A decimal number is one with an `f` after it, too.
+        let is_float = |x: &str| base.is_none() && x.parse::<f32>().is_ok();
+        if is_whole || text.strip_suffix(['f', 'F']).is_some_and(is_float) {
+            return;
+        }
+
         let is_binary =
             |digits: &str| !digits.is_empty() && digits.bytes().all(|x| matches!(x, b'0' | b'1'));
-        if text.strip_prefix("0B").is_some_and(is_binary) {
-            let msg = format!(
-                "'{text}' is the number 0: a binary number starts with '0b', in lower case"
-            );
-            self.warning(token_span(&token), msg);
-        }
+        let why = if text.strip_prefix("0B").is_some_and(is_binary) {
+            "a binary number starts with '0b', in lower case"
+        } else {
+            "the compiler reads no more of it"
+        };
+        self.warning(span, format!("'{text}' is the number {value}: {why}"));
     }
 
     /// A statement that starts with `ShowMessage` is not a call to NVSE but

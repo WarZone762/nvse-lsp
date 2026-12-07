@@ -4,7 +4,7 @@ use std::{
     rc::Rc,
 };
 
-use db::{Database, FileId, fold_name};
+use db::{Database, FileId, Global, NamePos, fold_name};
 use itertools::Itertools;
 
 use super::{
@@ -12,12 +12,13 @@ use super::{
     decl::{
         self, DeclSource, FnDecl, FnDeclRef, FormTypeGuard, Guard, GuardTarget, Overload, TyPat,
     },
+    static_ty::{Operator, StaticTy},
     ty::{ArrayKinds, Target},
     *,
 };
 use crate::{
     doc::Doc,
-    game_data::{FormType, form_sets},
+    game_data::{FormType, Returns, form_sets},
     syntax_node::{BlockParam, Node},
 };
 
@@ -26,6 +27,8 @@ pub fn infer(doc: &Doc<'_>) -> InferResult {
     ctx.find_writes(HirNode::Script(doc.file_id), None);
     ctx.script(&doc.hir);
     ctx.command_names();
+    ctx.valueless_calls();
+    ctx.returned_values();
     ctx.into_result()
 }
 
@@ -115,17 +118,6 @@ enum NameBinding {
     /// A declared function, which never gets a type variable.
     Fn(FnDeclRef),
     Unknown,
-}
-
-/// What NVSE's compiler takes an expression for before anything runs, as far
-/// as its checks tell these apart. An element of an array is one whatever is
-/// in it, and what is in it is an array to the compiler once it is in a
-/// variable of its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StaticTy {
-    String,
-    Array,
-    Element,
 }
 
 /// The type variables of a generic function at one call.
@@ -247,7 +239,7 @@ impl<'a> InferCtx<'a> {
         let Expr::NameRef(name_ref) = param.lookup(self.script_db) else { return };
         let db = self.doc.db;
         let name = &name_ref.name;
-        if db.has_form(name) {
+        if let Some(Global::Script(..) | Global::Form(_)) = db.global(name, NamePos::Value) {
             return;
         }
 
@@ -290,15 +282,16 @@ impl<'a> InferCtx<'a> {
                 "Variable name '{name}' conflicts with a command with the same name, from {}",
                 db[command.source].name
             );
-            let is_alias = !command.name.eq_ignore_ascii_case(name);
-            let alias = is_alias.then(|| format!("it is another name of '{}'", command.name));
+            let (command, is_plugin) = (&command.decl.name, db[command.source].is_plugin);
+            let is_alias = !command.eq_ignore_ascii_case(name);
+            let alias = is_alias.then(|| format!("it is another name of '{command}'"));
             let plugin = "the script doesn't compile where that plugin is loaded";
-            let plugin = command.is_plugin.then(|| plugin.to_string());
+            let plugin = is_plugin.then(|| plugin.to_string());
             let notes = [alias, plugin].into_iter().flatten().join(", and ");
             if !notes.is_empty() {
                 msg += &format!(": {notes}");
             }
-            self.report_at(node.syntax(), msg, DeclSource::User, command.is_plugin);
+            self.report_at(node.syntax(), msg, DeclSource::User, is_plugin);
         }
     }
 
@@ -609,8 +602,13 @@ impl<'a> InferCtx<'a> {
     /// them is. A number is none of them, whatever the loop goes over.
     fn iterable_of(&mut self, pat: &Pat) -> Ty {
         let any = Ty::ref_().union(&array_or_string());
-        let Pat::VarDecl(var_decl) = pat else { return any };
-        let var_decl = var_decl.lookup(self.script_db);
+        let var_decl = match pat {
+            Pat::VarDecl(x) => x.lookup(self.script_db),
+            // In brackets the variables are for the keys and the values of
+            // an array. NVSE compiles the loop with anything else, and has
+            // an error for it in place of the loop when it runs.
+            Pat::Arr(_) | Pat::Wildcard => return Ty::any_array(),
+        };
 
         match var_decl.decl_type {
             VarDeclType::Array => Ty::any_array(),
@@ -718,54 +716,520 @@ impl<'a> InferCtx<'a> {
     /// of an `if` is converted to one, and neither a string nor an array
     /// compares with a boolean.
     fn compared_cond(&mut self, node: ExprId, of: &str) {
-        let what = match self.static_ty(node) {
-            Some(StaticTy::String) => "a string",
-            Some(StaticTy::Array) => "an array",
-            Some(StaticTy::Element) | None => return,
+        let (what, source) = match self.static_ty(node) {
+            Some((ty, source)) if ty.is_string() => ("a string", source),
+            Some((ty, source)) if ty.is_array() => ("an array", source),
+            _ => return,
         };
         let msg = format!(
             "The condition of {of} can't be {what}: unlike the one of an 'if', it takes a number \
              or a form"
         );
-        self.report(node, msg, DeclSource::User);
+        self.report(node, msg, source);
     }
 
     /// What the compiler takes an expression for, where that is all it goes
     /// by: an expression that evaluates to a string is no string to it, and
-    /// one that it takes for a string is one whatever it evaluates to.
+    /// one that it takes for a string is one whatever it evaluates to. With
+    /// it is what that rests on: the script alone, or what a plugin says of a
+    /// command that might be another one where the script is compiled.
     ///
-    /// Only what the script says alone is here. A call is what the command
-    /// returns, which the plugin that has it says.
-    fn static_ty(&self, node: ExprId) -> Option<StaticTy> {
-        Some(match node.lookup(self.script_db) {
-            Expr::Paren(x) => self.static_ty(x.expr)?,
+    /// `None` is for what isn't known here, like a name that nothing declares,
+    /// and for what the editor and the game take for something else. What is
+    /// anything to the compiler is known, and is [`StaticTy::Ambiguous`].
+    ///
+    /// The compiler has an error for an operand that an operator doesn't
+    /// take, and then no use for what is said of the operator here.
+    fn static_ty(&self, node: ExprId) -> Option<(StaticTy, DeclSource)> {
+        use StaticTy::*;
+        let user = |x| Some((x, DeclSource::User));
+
+        match node.lookup(self.script_db) {
+            Expr::Paren(x) => self.static_ty(x.expr),
             // A `?:` is what its first branch is.
-            Expr::Ternary(x) => self.static_ty(x.true_expr?)?,
-            Expr::NameRef(x) => match self.declared.get(&x.decl?)? {
-                ty if *ty == Ty::string() => StaticTy::String,
-                ty if *ty == Ty::any_array() => StaticTy::Array,
-                _ => return None,
+            Expr::Ternary(x) => self.static_ty(x.true_expr?),
+            Expr::NameRef(x) => match x.decl {
+                Some(name) => user(self.static_var(name)?),
+                None => self.static_form(x),
             },
-            Expr::Str(_) => StaticTy::String,
-            Expr::Unary(x) if x.op == UnaryOpKind::Dollar => StaticTy::String,
-            Expr::LitArr(_) | Expr::LitMap(_) => StaticTy::Array,
-            Expr::Subscript(x) => {
-                let is_slice = matches!(
-                    x.subscript.lookup(self.script_db),
-                    Expr::Bin(x) if x.op == BinOpKind::Colon
-                );
-                match self.static_ty(x.lhs)? {
-                    // A slice of an array is an array, and an element of it
-                    // is anything.
-                    StaticTy::Array if is_slice => StaticTy::Array,
-                    StaticTy::Array => StaticTy::Element,
-                    // A character of a string is a string, like a slice.
-                    StaticTy::String => StaticTy::String,
-                    StaticTy::Element => return None,
-                }
-            }
+            Expr::Str(_) => user(String),
+            Expr::Literal(Literal::Bool(_)) => user(Boolean),
+            // `null` is the number 0.
+            Expr::Literal(Literal::Number(_) | Literal::Null(_)) => user(Number),
+            Expr::LitArr(_) | Expr::LitMap(_) => user(Array),
+            Expr::Lambda(_) => user(Lambda),
+            // An operator with one operand makes the same of whatever it has.
+            Expr::Unary(x) => user(match x.op {
+                UnaryOpKind::Dollar => String,
+                UnaryOpKind::Ampersand => Array,
+                UnaryOpKind::Asterisk => Element,
+                UnaryOpKind::Minus | UnaryOpKind::NumSign | UnaryOpKind::Tilde => Number,
+                UnaryOpKind::Exclamation => Boolean,
+                _ => return None,
+            }),
+            Expr::Subscript(x) => self.static_subscript(x),
+            Expr::Bin(x) => self.static_bin(x),
+            Expr::Call(x) => self.static_call(x),
+            // A variable of another script is anything.
+            Expr::Field(_) => user(Ambiguous),
+            Expr::Postfix(_) | Expr::Missing => None,
+        }
+    }
+
+    /// What the compiler takes a variable of the script for. A function that
+    /// a statement declares is in a `ref` variable.
+    fn static_var(&self, name: NameId) -> Option<StaticTy> {
+        Some(match self.declared.get(&name)? {
+            Ty::Any => return None,
+            ty if *ty == Ty::string() => StaticTy::StringVar,
+            ty if *ty == Ty::any_array() => StaticTy::ArrayVar,
+            ty if *ty == Ty::number() => StaticTy::NumericVar,
+            ty if *ty == Ty::ref_() || ty.as_func().is_some() => StaticTy::RefVar,
             _ => return None,
         })
+    }
+
+    /// What the compiler takes a name for that no variable has. It is a form
+    /// where every load order has one of the name, and what it is in any
+    /// other one is not known here.
+    fn static_form(&self, name: &NameRef) -> Option<(StaticTy, DeclSource)> {
+        let db = self.doc.db;
+        let Global::Form(form) = db.global(&name.name, NamePos::Value)? else { return None };
+        (!db[form.source].is_plugin).then_some((StaticTy::Form, DeclSource::Override))
+    }
+
+    /// What the compiler takes a subscript for, which goes by what is in the
+    /// brackets too: a slice of an array is an array, and an element of it
+    /// is anything.
+    fn static_subscript(&self, node: &SubscriptExpr) -> Option<(StaticTy, DeclSource)> {
+        use StaticTy::*;
+        let (lhs, source) = self.static_ty(node.lhs)?;
+
+        match self.static_ty(node.subscript) {
+            Some((key, key_source)) => {
+                Some((Operator::Subscript.result(lhs, key)?, source.least_trusted(key_source)))
+            }
+            // A key that is not known is no slice, and an array has an
+            // element for any other one. A string that is no variable has
+            // strings for characters.
+            None => match lhs {
+                Array | ArrayVar => Some((Element, source)),
+                String => Some((String, source)),
+                _ => None,
+            },
+        }
+    }
+
+    fn static_bin(&self, node: &BinExpr) -> Option<(StaticTy, DeclSource)> {
+        use StaticTy::*;
+        let user = |x| Some((x, DeclSource::User));
+        // These are something else for each kind of operand, and so rest on
+        // what both of theirs are.
+        let by_operands = |operator: Operator| {
+            let ((lhs, a), (rhs, b)) = (self.static_ty(node.lhs)?, self.static_ty(node.rhs)?);
+            Some((operator.result(lhs, rhs)?, a.least_trusted(b)))
+        };
+
+        match node.op {
+            BinOpKind::Eq2
+            | BinOpKind::ExclamationEq
+            | BinOpKind::Lt
+            | BinOpKind::LtEq
+            | BinOpKind::Gt
+            | BinOpKind::GtEq
+            | BinOpKind::In
+            | BinOpKind::NotIn => user(Boolean),
+            // `&&` and `||` are what their right side is, and a boolean when
+            // either side is anything to the compiler. An element is that to
+            // the compiler of the editor, and not to the one of the game.
+            BinOpKind::Ampersand2 | BinOpKind::Vbar2 => by_operands(Operator::Logical),
+            // Strings add up to a string, which an element is taken for
+            // next to one. A number and anything add up to a number.
+            BinOpKind::Plus => by_operands(Operator::Add),
+            // A number times anything is anything, as a string times a
+            // number is a string.
+            BinOpKind::Asterisk => by_operands(Operator::Multiply),
+            BinOpKind::Minus
+            | BinOpKind::Slash
+            | BinOpKind::Percent
+            | BinOpKind::Circumflex
+            | BinOpKind::Vbar
+            | BinOpKind::Ampersand
+            | BinOpKind::Lt2
+            | BinOpKind::Gt2 => user(Number),
+            BinOpKind::Colon2 => user(Pair),
+            BinOpKind::Colon => user(Slice),
+            // An assignment is a value of the type of its variable.
+            op if is_assignment(op) => {
+                let Expr::NameRef(name) = node.lhs.lookup(self.script_db) else { return None };
+                user(match (self.static_var(name.decl?)?, op) {
+                    (NumericVar, _) => Number,
+                    (StringVar, BinOpKind::Eq | BinOpKind::PlusEq) => String,
+                    (ArrayVar, BinOpKind::Eq) => Array,
+                    (RefVar, BinOpKind::Eq) => Form,
+                    // Nothing adds to an array or to a form.
+                    _ => return None,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// What the compiler takes a call for, which is what is called is
+    /// registered to return, or returns first if the script declares it.
+    fn static_call(&self, node: &CallExpr) -> Option<(StaticTy, DeclSource)> {
+        let db = self.doc.db;
+        if let Some((variable, _)) = self.called_variable(node) {
+            return self.static_return(variable.decl?, node);
+        }
+
+        let (name, pos) = match node.lhs.lookup(self.script_db) {
+            Expr::NameRef(x) => (x, NamePos::Callee),
+            Expr::Field(x) => match x.field.lookup(self.script_db) {
+                Expr::NameRef(name) => (name, NamePos::Method),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let command = match db.global(&name.name, pos)? {
+            Global::Command(x) => x,
+            // A script is called for anything. Where it is not loaded, the
+            // name is of a command that has it, if there is one.
+            Global::Script(..)
+                if pos == NamePos::Callee && !db.commands.contains_key(&fold_name(&name.name)) =>
+            {
+                return Some((StaticTy::Ambiguous, DeclSource::User));
+            }
+            _ => return None,
+        };
+        let ty = match command.returns {
+            // A command that calls a function is what the function is, and
+            // anything with what is no function of the script.
+            _ if command.decl.callee.is_some() => StaticTy::Ambiguous,
+            Returns::String => StaticTy::String,
+            Returns::Array => StaticTy::Array,
+            Returns::Number => StaticTy::Number,
+            Returns::Form => StaticTy::Form,
+            Returns::Ambiguous => StaticTy::Ambiguous,
+        };
+        // A plugin is the one that is loaded, which is what says what its
+        // commands return.
+        let is_plugin = db[command.source].is_plugin;
+        Some((ty, if is_plugin { DeclSource::Bundled } else { DeclSource::User }))
+    }
+
+    /// The variable of the script that a call runs what is in: the one that
+    /// is called, or the one that a command like `Call` is to call, on a
+    /// reference or not. With it is where the arguments start that the
+    /// compiler checks against the parameters of a function, which it does
+    /// for no command but `Call`.
+    fn called_variable(&self, node: &CallExpr) -> Option<(&'a NameRef, Option<usize>)> {
+        let script_db = self.script_db;
+        let (name, pos) = match node.lhs.lookup(script_db) {
+            Expr::NameRef(x) if x.decl.is_some() => return Some((x, Some(0))),
+            Expr::NameRef(x) => (x, NamePos::Callee),
+            Expr::Field(x) => match x.field.lookup(script_db) {
+                Expr::NameRef(name) => (name, NamePos::Method),
+                _ => return None,
+            },
+            _ => return None,
+        };
+
+        let Global::Command(command) = self.doc.db.global(&name.name, pos)? else { return None };
+        let callee = command.decl.callee?;
+        match node.args.get(callee.index)?.lookup(script_db) {
+            Expr::NameRef(x) if x.decl.is_some() => {
+                Some((x, (callee.index == 0).then_some(callee.first_arg)))
+            }
+            _ => None,
+        }
+    }
+
+    /// The name of the variable whose function a call runs, in parentheses
+    /// or not.
+    fn called_function(&self, node: ExprId) -> Option<&'a str> {
+        match node.lookup(self.script_db) {
+            Expr::Paren(x) => self.called_function(x.expr),
+            Expr::Call(x) => Some(&self.called_variable(x)?.0.name),
+            _ => None,
+        }
+    }
+
+    /// The function that the compiler knows a variable to hold where the
+    /// variable is used: the one that the variable is declared with, on its
+    /// own. The compiler knows of it once it is through with the function,
+    /// so that a call in the function itself is one of anything.
+    fn function_at(&self, name: NameId, used: &Node) -> Option<BlockOrExpr> {
+        let script_db = self.script_db;
+        let lambda = script_db.var_decls.iter().find(|x| x.name == name).and_then(|x| {
+            match x.init?.lookup(script_db) {
+                Expr::Lambda(x) => Some((x.block_or_expr, x.node.syntax())),
+                _ => None,
+            }
+        });
+        let function = || {
+            script_db.stmts.iter().find_map(|x| match x {
+                Stmt::FnDecl(x) if x.name == Some(name) => {
+                    Some((BlockOrExpr::Block(x.block), x.node.syntax()))
+                }
+                _ => None,
+            })
+        };
+        let (body, function) = lambda.or_else(function)?;
+
+        let is_in_it = (function.offset..function.end()).contains(&used.offset);
+        (!is_in_it).then_some(body)
+    }
+
+    /// What the compiler takes a call of a variable for. A variable that
+    /// holds a function is called for what the first `return` of the function
+    /// has that is a value, and any other one for anything. A function with
+    /// `->` has no `return`. What is returned is still an element of an
+    /// array where the `return` has one, and no value of what is in it.
+    ///
+    /// That leaves no function to be looked into for what it returns while
+    /// it is looked into: a name is of what is declared before it.
+    fn static_return(&self, name: NameId, call: &CallExpr) -> Option<(StaticTy, DeclSource)> {
+        let Some(body) = self.function_at(name, call.node.syntax()) else {
+            return Some((StaticTy::Ambiguous, DeclSource::User));
+        };
+        let mut returned = vec![];
+        if let BlockOrExpr::Block(block) = body {
+            self.returned(block, &mut returned);
+        }
+
+        let mut values = returned.into_iter().map(|x| self.static_ty(x));
+        match values.find(|x| !matches!(x, Some((StaticTy::Nothing, _)))) {
+            Some(ty) => ty.map(|(ty, source)| (ty.returned(), source)),
+            None => Some((StaticTy::Nothing, DeclSource::User)),
+        }
+    }
+
+    /// The values that the `return`s of a block have, in the order of the
+    /// text. A function in the block has its own.
+    fn returned(&self, block: BlockId, values: &mut Vec<ExprId>) {
+        for stmt in &block.lookup(self.script_db).stmts {
+            self.returned_by(*stmt, values);
+        }
+    }
+
+    fn returned_by(&self, stmt: StmtId, values: &mut Vec<ExprId>) {
+        match stmt.lookup(self.script_db) {
+            Stmt::Return(x) => values.extend(x.expr),
+            Stmt::Block(x) => self.returned(*x, values),
+            Stmt::For(x) => self.returned(x.block, values),
+            Stmt::ForRange(x) => self.returned(x.block, values),
+            Stmt::While(x) => self.returned(x.block, values),
+            Stmt::If(x) => {
+                self.returned(x.true_branch, values);
+                match x.false_branch {
+                    Some(ElseBranch::Block(x)) => self.returned(x, values),
+                    Some(ElseBranch::If(x)) => self.returned_by(x, values),
+                    None => (),
+                }
+            }
+            Stmt::Match(x) => x.arms.iter().for_each(|x| self.returned(x.block, values)),
+            Stmt::FnDecl(_) | Stmt::VarDecl(_) | Stmt::Break(_) | Stmt::Continue(_) => (),
+            Stmt::Expr(_) => (),
+        }
+    }
+
+    /// The function of a call that has no value for the compiler, and
+    /// whether it is one with `->`. Parentheses have what is in them, and a
+    /// `?:` of two such calls is one more.
+    fn valueless(&self, node: ExprId) -> Option<(&'a str, bool)> {
+        match node.lookup(self.script_db) {
+            Expr::Paren(x) => self.valueless(x.expr),
+            Expr::Ternary(x) => {
+                self.valueless(x.false_expr)?;
+                self.valueless(x.true_expr?)
+            }
+            Expr::Call(x) => {
+                let (variable, _) = self.called_variable(x)?;
+                let (StaticTy::Nothing, _) = self.static_return(variable.decl?, x)? else {
+                    return None;
+                };
+                let function = self.function_at(variable.decl?, x.node.syntax())?;
+                let is_arrow = matches!(function, BlockOrExpr::Expr(_));
+                Some((&variable.name, is_arrow))
+            }
+            _ => None,
+        }
+    }
+
+    /// Reports the calls that have no value for the compiler where one is
+    /// asked of them: every operand, condition and initializer, and so on.
+    /// That is no statement, no value of a `return` and no only element of
+    /// an array, and nothing else that is left out here.
+    ///
+    /// The compiler takes what a function returns from its first `return`
+    /// with a value. A function with `->` has none, and returns its value
+    /// all the same: that the compiler has no use for it is not what the
+    /// script says.
+    fn valueless_calls(&mut self) {
+        let script_db = self.script_db;
+        let mut uses = vec![];
+
+        for expr in &script_db.exprs {
+            match expr {
+                Expr::Bin(x) => match x.op {
+                    BinOpKind::Unknown => (),
+                    // What is looked for in an array is anything, and each
+                    // value of a list is compared with it.
+                    BinOpKind::In | BinOpKind::NotIn => match x.rhs.lookup(script_db) {
+                        Expr::LitArr(list) => {
+                            uses.push(x.lhs);
+                            uses.extend(&list.exprs);
+                        }
+                        _ => uses.push(x.rhs),
+                    },
+                    op if is_assignment(op) => uses.push(x.rhs),
+                    _ => uses.extend([x.lhs, x.rhs]),
+                },
+                Expr::Unary(x) if x.op != UnaryOpKind::Unknown => uses.push(x.operand),
+                Expr::Ternary(x) => {
+                    uses.push(x.cond);
+                    // Two branches without a value are fine with each other.
+                    let branches = [x.true_expr.unwrap_or(x.cond), x.false_expr];
+                    if !branches.iter().all(|x| self.valueless(*x).is_some()) {
+                        uses.extend(branches);
+                    }
+                }
+                Expr::Subscript(x) => uses.extend([x.lhs, x.subscript]),
+                Expr::Call(x) => {
+                    if let Expr::Field(field) = x.lhs.lookup(script_db) {
+                        uses.push(field.lhs);
+                    }
+                    // The parameters of a function of the script have their
+                    // types, and the ones of a command might take anything.
+                    if let Some((function, Some(first))) = self.called_variable(x)
+                        && function
+                            .decl
+                            .is_some_and(|name| self.function_at(name, x.node.syntax()).is_some())
+                    {
+                        uses.extend(x.args.iter().skip(first));
+                    }
+                }
+                Expr::Str(x) => {
+                    let shards = x.shards.iter().map(|x| x.lookup(script_db));
+                    uses.extend(shards.filter_map(|x| match x {
+                        StrShard::Expr { expr, .. } => Some(*expr),
+                        StrShard::Str { .. } => None,
+                    }));
+                }
+                // The elements of an array are fine with each other when
+                // none of them has a value.
+                Expr::LitArr(x) if x.exprs.iter().any(|x| self.valueless(*x).is_none()) => {
+                    uses.extend(&x.exprs);
+                }
+                Expr::LitMap(x) => uses.extend(x.kv_pairs.iter().flat_map(|x| [x.0, x.1])),
+                _ => (),
+            }
+        }
+        for stmt in &script_db.stmts {
+            match stmt {
+                Stmt::If(x) => uses.push(x.cond),
+                Stmt::While(x) => uses.push(x.cond),
+                Stmt::For(x) => uses.extend(x.cond),
+                // In brackets the variables are of whatever there is at run
+                // time.
+                Stmt::ForRange(x) if matches!(x.pat, Pat::VarDecl(_)) => uses.push(x.iterable),
+                _ => (),
+            }
+        }
+        uses.extend(script_db.var_decls.iter().filter_map(|x| x.init));
+
+        let mut calls =
+            uses.into_iter().filter_map(|x| Some((x, self.valueless(x)?))).collect_vec();
+        calls.sort_by_key(|x| x.0.node(script_db).map(|x| x.syntax().offset));
+        calls.dedup_by_key(|x| x.0);
+        for (call, (name, is_arrow)) in calls {
+            let msg = if is_arrow {
+                format!(
+                    "xNVSE's compiler has no value for a call of '{name}', which is declared with \
+                     '->': it takes one from a 'return' in braces alone"
+                )
+            } else {
+                format!("A call of '{name}' has no value: no 'return' of '{name}' has one")
+            };
+            self.report(call, msg, DeclSource::User);
+        }
+    }
+
+    /// Reports the `return`s of a function that have something else than
+    /// its first one with a value has, which is what the compiler takes the
+    /// function to return. Any other `return` has what converts to that, or
+    /// the script doesn't compile: a string is no number, and what is
+    /// anything to the compiler is nothing else to it, as nothing else is
+    /// anything.
+    ///
+    /// A function is called for anything while it is declared, so that one
+    /// that calls itself returns anything where that is all it returns, and
+    /// where an operator makes anything of it.
+    fn returned_values(&mut self) {
+        let script_db = self.script_db;
+        let items = script_db.items.iter().filter_map(|x| match x {
+            Item::FnDecl(x) => Some(x.block),
+            _ => None,
+        });
+        let stmts = script_db.stmts.iter().filter_map(|x| match x {
+            Stmt::FnDecl(x) => Some(x.block),
+            _ => None,
+        });
+        let lambdas = script_db.exprs.iter().filter_map(|x| match x {
+            Expr::Lambda(LambdaExpr { block_or_expr: BlockOrExpr::Block(x), .. }) => Some(*x),
+            _ => None,
+        });
+
+        let mut mismatched = vec![];
+        for block in items.chain(stmts).chain(lambdas) {
+            let mut values = vec![];
+            self.returned(block, &mut values);
+
+            let mut first = None;
+            for value in values {
+                let Some((ty, source)) = self.static_ty(value) else {
+                    // What is not known might be the first value, and then
+                    // nothing is known of the ones after it.
+                    if first.is_none() {
+                        break;
+                    }
+                    continue;
+                };
+                match (first, ty.returned()) {
+                    // A call without a value is no first value.
+                    (None, StaticTy::Nothing) => (),
+                    (None, ty) => first = Some((ty, source)),
+                    (Some((first, first_source)), ty) if !ty.is_returned_with(first) => {
+                        mismatched.push((value, first, ty, source.least_trusted(first_source)));
+                    }
+                    (Some(_), _) => (),
+                }
+            }
+        }
+
+        mismatched.sort_by_key(|x| x.0.node(script_db).map(|x| x.syntax().offset));
+        for (value, first, ty, source) in mismatched {
+            use StaticTy::*;
+            // A variable has the type that it is declared with, whatever is
+            // put in it.
+            let hint = match (first, ty) {
+                (Ambiguous | Element | AssignableString, _) => {
+                    ". Put the value of the first one in a variable, which has a type"
+                }
+                (_, Ambiguous) | (Ref, Form) => {
+                    ". Put the value in a variable first, which has a type"
+                }
+                _ => "",
+            };
+            let msg = format!(
+                "A 'return' can't have {} where the first one of the function has {}: xNVSE's \
+                 compiler takes the first for what the function returns{hint}",
+                returned_as(ty),
+                returned_as(first),
+            );
+            self.report(value, msg, source);
+        }
     }
 
     fn guards(&self, node: ExprId) -> Guards {
@@ -808,7 +1272,8 @@ impl<'a> InferCtx<'a> {
             Expr::NameRef(name) => (name, None),
             _ => return None,
         };
-        let decl = self.declared_fn(name)?;
+        let pos = if receiver.is_some() { NamePos::Method } else { NamePos::Callee };
+        let decl = self.declared_fn(name, pos)?;
         let (target, expr) = match receiver {
             Some(x) => (GuardTarget::Receiver, Some(x)),
             None => (GuardTarget::Arg, node.args.first().copied()),
@@ -859,10 +1324,11 @@ impl<'a> InferCtx<'a> {
         })
     }
 
-    fn declared_fn(&self, name_ref: &NameRef) -> Option<FnDeclRef> {
-        match self.doc.db.globals.get(&fold_name(&name_ref.name))? {
-            Symbol::Global(gdb_id, name) => self.doc.db[*gdb_id].fns.get(name).cloned(),
-            Symbol::Local(..) => None,
+    /// The command that a call runs, if that is what the name it calls is.
+    fn declared_fn(&self, name_ref: &NameRef, pos: NamePos) -> Option<FnDeclRef> {
+        match self.doc.db.global(&name_ref.name, pos)? {
+            Global::Command(x) => Some(x.decl.clone()),
+            Global::Script(..) | Global::Form(_) | Global::Unknown(_) => None,
         }
     }
 
@@ -1055,7 +1521,10 @@ impl<'a> InferCtx<'a> {
             Expr::Call(x) => {
                 let expr_ty = self.expr_call(x, node);
                 self.forget_shared();
-                expr_ty
+                // That the compiler has no value for a call says more than
+                // that the call returns nothing, and is said for it.
+                let is_nothing = expr_ty.ty == Ty::void() && self.valueless(node).is_some();
+                if is_nothing { ExprTy::any() } else { expr_ty }
             }
             Expr::Paren(x) => self.expr(x.expr),
             Expr::Lambda(x) => self.expr_lambda(x, node),
@@ -1100,7 +1569,7 @@ impl<'a> InferCtx<'a> {
             BinOpKind::Eq => {
                 let rhs = self.expr(node.rhs);
                 let lhs = self.expr(node.lhs);
-                self.assign(node.lhs, node.rhs, &lhs, &rhs);
+                self.assign(node, &lhs, &rhs);
                 rhs
             }
             BinOpKind::PlusEq
@@ -1115,7 +1584,7 @@ impl<'a> InferCtx<'a> {
                 let lhs = self.expr(node.lhs);
                 let expr_ty =
                     ExprTy::from(self.arithmetic(compound_op(node.op), id, node, &lhs, &rhs));
-                self.assign(node.lhs, node.rhs, &lhs, &expr_ty);
+                self.assign(node, &lhs, &expr_ty);
 
                 expr_ty
             }
@@ -1207,11 +1676,21 @@ impl<'a> InferCtx<'a> {
         let target = Ty::any_array();
         self.upper_bound(&expr_ty, target.clone());
         // An element is anything to the compiler, and so no array for it to
-        // search, even when it holds one.
-        if self.static_ty(node) == Some(StaticTy::Element) {
-            let msg = "An 'in' doesn't take an element of an array for its right side, even one \
-                       that is an array: put it in an 'array' variable first";
-            return self.report(node, msg.into(), DeclSource::User);
+        // search, even when it holds one. A call is one where its function
+        // returns one.
+        if let Some((StaticTy::Element, source)) = self.static_ty(node) {
+            let what = match self.called_function(node) {
+                Some(name) => format!(
+                    "a call of '{name}' for its right side, as '{name}' returns an element of an \
+                     array"
+                ),
+                None => "an element of an array for its right side".into(),
+            };
+            let msg = format!(
+                "An 'in' doesn't take {what}, even one that is an array: put it in an 'array' \
+                 variable first"
+            );
+            return self.report(node, msg, source);
         }
         if expr_ty.ty.reaches(&target, Target::Value) {
             return;
@@ -1268,13 +1747,20 @@ impl<'a> InferCtx<'a> {
         }
     }
 
-    fn assign(&mut self, target: ExprId, value: ExprId, lhs: &ExprTy, rhs: &ExprTy) {
+    /// Stores what an assignment has for its left side, which is the value of
+    /// its right side for `=`, and what the operator makes of both sides for
+    /// any other one.
+    fn assign(&mut self, node: &BinExpr, lhs: &ExprTy, rhs: &ExprTy) {
+        let (target, value) = (node.lhs, node.rhs);
         // The variable might be narrowed, which doesn't change where it stores.
         if let Expr::NameRef(x) = target.lookup(self.script_db)
             && let Some(name) = x.decl
         {
             let declared = self.declared_ty(name);
-            self.check(value, rhs, &declared, Target::Variable, DeclSource::User);
+            let is_function = node.op == BinOpKind::Eq && self.assigned_function(x, name, value);
+            if !is_function {
+                self.check(value, rhs, &declared, Target::Variable, DeclSource::User);
+            }
             self.sink(rhs, TyVar::new(TvRoot::Local(self.file_id, name)));
             self.store(name, rhs);
 
@@ -1292,6 +1778,44 @@ impl<'a> InferCtx<'a> {
                 self.upper_bound(&base, Ty::arrays(ArrayKinds::for_key(&key), Ty::Any));
             }
         }
+    }
+
+    /// Reports an `=` that has a function for either side, and returns
+    /// whether it is one. The compiler makes no variable of one that is
+    /// declared with a function: it keeps the function under the name, and
+    /// looks it up wherever the name is used. So the name has nothing to
+    /// assign to, and no other variable takes a function that is written
+    /// where a value is assigned.
+    ///
+    /// A function is declared with a variable when it is all that the
+    /// variable is declared with, and a function that a statement declares
+    /// is. Written for a value, it is one in parentheses too, and as the
+    /// first branch of a `?:`. The function of another variable is a value
+    /// like any other.
+    fn assigned_function(&mut self, variable: &NameRef, name: NameId, value: ExprId) -> bool {
+        let syntax = variable.node.syntax();
+        let name_text = &variable.name;
+
+        let msg = if self.function_at(name, syntax).is_some() {
+            format!(
+                "'{name_text}' holds the function that it is declared with, and can't be assigned \
+                 to"
+            )
+        } else if let Some((StaticTy::Lambda, _)) = self.static_ty(value)
+            // Any other variable has the error of a value that it doesn't
+            // take.
+            && self.static_var(name) == Some(StaticTy::RefVar)
+        {
+            format!(
+                "A variable takes a function where it is declared, and nowhere else: declare \
+                 another one with the function, and assign that to '{name_text}'"
+            )
+        } else {
+            return false;
+        };
+        self.report_at(syntax, msg, DeclSource::User, false);
+
+        true
     }
 
     fn expr_unary(&mut self, node: &UnaryExpr, id: ExprId) -> ExprTy {
@@ -1412,7 +1936,8 @@ impl<'a> InferCtx<'a> {
         // A plugin might not be loaded, and its commands not be any.
         let db = self.doc.db;
         let command = field.and_then(|x| {
-            Some((x, db.commands.get(&fold_name(&x.name)).filter(|x| !x.is_plugin)?))
+            let command = db.commands.get(&fold_name(&x.name));
+            Some((x, command.filter(|x| !db[x.source].is_plugin)?))
         });
 
         if let Some((field, command)) = command {
@@ -1470,7 +1995,7 @@ impl<'a> InferCtx<'a> {
                     return ExprTy::any();
                 };
 
-                let binding = self.global_binding(name);
+                let binding = self.global_binding(name, NamePos::Method);
                 let target = match &binding {
                     NameBinding::Fn(decl) => decl.receiver.clone().map(|x| (x, decl.source)),
                     _ => None,
@@ -1490,7 +2015,7 @@ impl<'a> InferCtx<'a> {
                 (binding, callee, Some(receiver))
             }
             Expr::NameRef(name) => {
-                let binding = self.binding(name);
+                let binding = self.binding(name, NamePos::Callee);
                 let callee = self.binding_ty(&binding, name);
                 self.inferred.insert(node.lhs, callee.clone());
 
@@ -1824,28 +2349,23 @@ impl<'a> InferCtx<'a> {
         self.new_array(ArrayKinds::for_key(&key) - ArrayKinds::ARRAY, Ty::Any, tv)
     }
 
-    fn binding(&mut self, name_ref: &NameRef) -> NameBinding {
+    /// What a name is bound to where it is: a variable in scope, or what
+    /// the name is of all scripts in that position.
+    fn binding(&mut self, name_ref: &NameRef, pos: NamePos) -> NameBinding {
         match name_ref.decl {
             Some(name) => NameBinding::Local(name),
-            None => self.global_binding(name_ref),
+            None => self.global_binding(name_ref, pos),
         }
     }
 
-    fn global_binding(&mut self, name_ref: &NameRef) -> NameBinding {
-        if let Some(decl) = self.declared_fn(name_ref) {
-            return NameBinding::Fn(decl);
-        }
-        match self.doc.db.globals.get(&fold_name(&name_ref.name)) {
-            Some(Symbol::Local(file_id, _)) => NameBinding::Script(*file_id),
-            Some(Symbol::Global(gdb_id, name)) => {
-                let gdb = &self.doc.db[*gdb_id];
-                match gdb.get(name) {
-                    Some(_) if gdb.from_plugin => NameBinding::PluginForm,
-                    Some(ty) => NameBinding::Declared(ty),
-                    None => self.unknown(name_ref),
-                }
-            }
-            None => self.unknown(name_ref),
+    fn global_binding(&mut self, name_ref: &NameRef, pos: NamePos) -> NameBinding {
+        let db = self.doc.db;
+        match db.global(&name_ref.name, pos) {
+            Some(Global::Command(x)) => NameBinding::Fn(x.decl.clone()),
+            Some(Global::Script(file_id, _)) => NameBinding::Script(file_id),
+            Some(Global::Form(x)) if db[x.source].is_plugin => NameBinding::PluginForm,
+            Some(Global::Form(x)) => NameBinding::Declared(x.ty.clone()),
+            Some(Global::Unknown(_)) | None => self.unknown(name_ref),
         }
     }
 
@@ -1875,7 +2395,7 @@ impl<'a> InferCtx<'a> {
     }
 
     fn name_ref(&mut self, node: &NameRef) -> ExprTy {
-        let binding = self.binding(node);
+        let binding = self.binding(node, NamePos::Value);
         // Only `0x` makes a hex number of the digits after it. With `0X`
         // they are a name, like any digits with another letter after them.
         let is_hex = |x: &str| !x.is_empty() && x.bytes().all(|x| x.is_ascii_hexdigit());
@@ -2047,6 +2567,25 @@ fn subscript_key(ty: &Ty) -> Ty {
         key = key.union(&Ty::number());
     }
     if ty.is_any() || key.is_never() { Ty::number().union(&Ty::string()) } else { key }
+}
+
+/// What a `return` has, for a message.
+fn returned_as(ty: StaticTy) -> &'static str {
+    match ty {
+        StaticTy::Number | StaticTy::NumericVar => "a number",
+        StaticTy::Boolean => "a boolean",
+        StaticTy::String | StaticTy::StringVar => "a string",
+        StaticTy::Form => "a form",
+        StaticTy::Ref | StaticTy::RefVar => "a 'ref' variable",
+        StaticTy::Array | StaticTy::ArrayVar => "an array",
+        StaticTy::Element => "an element of an array",
+        StaticTy::Slice => "a slice",
+        StaticTy::Ambiguous => "what is anything to the compiler",
+        StaticTy::Pair => "a pair",
+        StaticTy::AssignableString => "a part of a string variable",
+        StaticTy::Lambda => "a function",
+        StaticTy::Nothing => "a call without a value",
+    }
 }
 
 fn is_assignment(op: BinOpKind) -> bool {
@@ -2293,8 +2832,11 @@ mod test {
 
     #[test]
     fn assignment_refines_the_declared_type() {
-        let probes =
-            probes(&body("ref x; probe(x); x = fn () -> 1; probe(x); x = GetFoo(); probe(x);"));
+        // A variable takes a function where it is declared, and the one of
+        // another variable anywhere.
+        let probes = probes(&body(
+            "ref l = fn () -> 1; ref x; probe(x); x = l; probe(x); x = GetFoo(); probe(x);",
+        ));
         assert_eq!(probes[0].0, Ty::ref_());
         assert_eq!(probes[1].0, lambda());
         assert_eq!(probes[2].0, Ty::ref_());
@@ -2309,7 +2851,8 @@ mod test {
     #[test]
     fn branches_union_afterwards() {
         let probes = probes(&body(
-            "ref x; if (c) { x = fn () -> 1; probe(x); } else { x = GetFoo(); } probe(x);",
+            "ref l = fn () -> 1; ref x; if (c) { x = l; probe(x); } else { x = GetFoo(); } \
+             probe(x);",
         ));
         assert_eq!(probes[0].0, lambda());
         assert_eq!(probes[1].0, Ty::ref_());
@@ -2317,7 +2860,9 @@ mod test {
 
     #[test]
     fn branches_that_leave_do_not_join() {
-        let probes = probes(&body("ref x; if (c) { x = fn () -> 1; } else { return; } probe(x);"));
+        let probes = probes(&body(
+            "ref l = fn () -> 1; ref x; if (c) { x = l; } else { return; } probe(x);",
+        ));
         assert_eq!(probes[0].0, lambda());
     }
 
@@ -2341,7 +2886,8 @@ mod test {
     #[test]
     fn returns_leave_block_types_too() {
         let probes = probes(
-            "name a; ref v; GameMode { if (c) { v = fn () -> 1; } else { return; } probe(v); }",
+            "name a; ref v; GameMode { ref l = fn () -> 1; if (c) { v = l; } else { return; } \
+             probe(v); }",
         );
         assert_eq!(probes[0].0, lambda());
     }
@@ -2356,8 +2902,9 @@ mod test {
 
     #[test]
     fn loops_iterate_until_stable() {
-        let probes =
-            probes(&body("ref x = fn () -> 1; while (c) { probe(x); x = GetFoo(); } probe(x);"));
+        let probes = probes(&body(
+            "ref l = fn () -> 1; ref x = l; while (c) { probe(x); x = GetFoo(); } probe(x);",
+        ));
         assert_eq!(probes[0].0, Ty::ref_());
         assert_eq!(probes[1].0, Ty::ref_());
     }
@@ -2365,8 +2912,8 @@ mod test {
     #[test]
     fn loops_in_loops_iterate_until_stable() {
         let probes = probes(&body(
-            "ref x = fn () -> 1; while (c) { probe(x); while (c) { probe(x); x = GetFoo(); } } \
-             probe(x);",
+            "ref l = fn () -> 1; ref x = l; while (c) { probe(x); while (c) { probe(x); x = \
+             GetFoo(); } } probe(x);",
         ));
         assert_eq!(probes[0].0, Ty::ref_());
         assert_eq!(probes[1].0, Ty::ref_());
@@ -2391,7 +2938,8 @@ mod test {
     fn loops_out_of_budget_start_from_the_declared_types() {
         let nested = |n: usize, stmts: &str| {
             let (open, close) = counters(n);
-            body(&format!("ref x = fn () -> 1; string s = \"a\"; {open} {stmts} {close}"))
+            let decls = "ref x = fn () { return 1; }; string s = \"a\";";
+            body(&format!("{decls} {open} {stmts} {close}"))
         };
 
         assert_eq!(probes(&nested(4, "probe(x);"))[0].0, lambda());
@@ -2408,8 +2956,8 @@ mod test {
     fn loops_out_of_budget_leave_the_loops_before_them_alone() {
         let (open, close) = counters(30);
         let probes = probes(&body(&format!(
-            "ref x = fn () -> 1; while (c) {{ probe(x); }} {open} {close} x = fn () -> 1; while \
-             (c) {{ probe(x); }} x = fn () -> 1; probe(x);"
+            "ref x = fn () -> 1; while (c) {{ probe(x); }} {open} {close} ref y = fn () -> 1; \
+             while (c) {{ probe(y); }} ref z = fn () -> 1; probe(z);"
         )));
         assert_eq!(probes[0].0, lambda());
         // The budget is the file's, so the loops after them have none.
@@ -2452,7 +3000,7 @@ mod test {
     #[test]
     fn breaks_reach_the_end_of_the_loop() {
         let probes = probes(&body(
-            "ref x = fn () -> 1; for (;;) { if (c) { x = GetFoo(); break; } } probe(x);",
+            "ref l = fn () -> 1; ref x = l; for (;;) { if (c) { x = GetFoo(); break; } } probe(x);",
         ));
         assert_eq!(probes[0].0, Ty::ref_());
     }
@@ -2470,8 +3018,10 @@ mod test {
 
     #[test]
     fn bodies_start_from_the_declared_type() {
-        let probes =
-            probes("name a; ref v; GameMode { v = fn () -> 1; probe(v); } MenuMode { probe(v); }");
+        let probes = probes(
+            "name a; ref v; GameMode { ref l = fn () -> 1; v = l; probe(v); } MenuMode { \
+             probe(v); }",
+        );
         assert_eq!(probes[0].0, lambda());
         assert_eq!(probes[1].0, Ty::ref_());
     }
@@ -2479,7 +3029,7 @@ mod test {
     #[test]
     fn captured_variables_start_from_the_declared_type() {
         let probes = probes(&body(
-            "ref x = fn () -> 1; ref f = fn () { probe(x); x = GetFoo(); }; probe(x);",
+            "ref l = fn () -> 1; ref x = l; ref f = fn () { probe(x); x = GetFoo(); }; probe(x);",
         ));
         assert_eq!(probes[0].0, Ty::ref_());
         assert_eq!(probes[1].0, lambda());
@@ -2588,7 +3138,7 @@ mod test {
     #[test]
     fn overloads_pick_by_arity_and_overlap() {
         let mut db = Database::new();
-        let gdb = db.add_globals_db("test");
+        let gdb = db.add_source("test", false);
         db.add_test_fn(gdb, FnDecl {
             name: "Foo".into(),
             overloads: vec![
@@ -2961,6 +3511,37 @@ mod test {
     }
 
     #[test]
+    fn a_command_is_called_on_a_reference_whatever_else_has_its_name() {
+        let mut db = Database::new();
+        db.load_functions();
+        add_doc(&mut db, "lib", "name IsActor; fn (string s) {}");
+
+        // The guard is the command's, and the script is what the name is
+        // called as without a reference.
+        let text = body("ref x; if (x.IsActor()) { probe(x); } if (IsActor(x)) { probe(x); }");
+        let probes = probes_db(&mut db, &text);
+        assert_eq!(probes[0].0, Ty::forms(form_sets::ACTOR));
+        assert_eq!(probes[1].0, Ty::ref_());
+
+        let file_id = add_doc(&mut db, "calls", &body("ref x; x.IsActor(1, 2); IsActor(x);"));
+        for _ in db.analyze_workspace() {}
+        let said = db[file_id].type_diagnostics.iter().map(|x| x.msg.as_str()).collect_vec();
+        assert_eq!(said, ["Cannot convert from ref to string"]);
+    }
+
+    #[test]
+    fn a_form_is_named_by_a_name_that_a_command_has() {
+        let mut db = Database::new();
+        db.load_json();
+        // An idle of a plugin, which proves nothing, and the command that
+        // starts it.
+        let text = body("probe(StartCannibal); probe(StartCannibal());");
+        let probes = probes_db(&mut db, &text);
+        assert_eq!(probes[0].0, Ty::Any);
+        assert!(!probes[1].0.is_any());
+    }
+
+    #[test]
     fn a_script_is_not_called_on_a_reference() {
         let script = |call: &str| format!("name lib; fn (int x) {{ ref rf; {call} }}");
         assert_eq!(diagnostics(&script("lib(\"s\");")).len(), 1);
@@ -3078,14 +3659,747 @@ mod test {
         assert!(is_string("while (s[0]) {}"));
         assert!(is_string("while (s[0:1]) {}"));
 
-        // What evaluates to a string is none to the compiler: an element, what
-        // a function returns, and a name that nothing declares.
-        let stmts = "array t = [\"a\"]; ref f = fn () -> \"a\"; while (t[0]) {} while (f()) {} \
-                     while (call(f)) {} while (u) {} u = \"a\";";
+        // What evaluates to a string is none to the compiler: an element, a
+        // variable of another script and a name that nothing declares.
+        let stmts = "array t = [\"a\"]; while (t[0]) {} while (q.x) {} while (u) {} u = \"a\"; \
+                     q.x = \"a\";";
         assert_eq!(errors(stmts), []);
         // And the matched value of an arm is no variable of its name.
         assert_eq!(errors("string s; match (x) { s: s == \"a\" -> { while (s) {} } }"), []);
         assert_eq!(errors("string s; { int s; while (s) {} }"), []);
+    }
+
+    /// The conditions among the statements of a function that are no number
+    /// and no form to the compiler, each as what it is and what that rests
+    /// on. They are all that is wrong with the statements.
+    fn compared(stmts: &str) -> Vec<(&'static str, DeclSource)> {
+        let decls = "array t; string s; ref rf; int i;";
+        let conds = errors(&format!("{decls} {stmts}")).into_iter().map(|(msg, source)| {
+            assert!(msg.ends_with("a number or a form"), "{msg}");
+            (if msg.contains("can't be a string") { "string" } else { "array" }, source)
+        });
+        conds.collect()
+    }
+
+    const STRING: (&str, DeclSource) = ("string", DeclSource::User);
+    const ARRAY: (&str, DeclSource) = ("array", DeclSource::User);
+
+    #[test]
+    fn a_logical_operator_is_what_its_right_side_is() {
+        assert_eq!(compared("while (i && s) {}"), [STRING]);
+        assert_eq!(compared("while (rf || t) {}"), [ARRAY]);
+        assert_eq!(
+            compared("while (i == 1 && s) {} while (!i && s) {} while (1 && \"a\") {}"),
+            [STRING; 3]
+        );
+        assert_eq!(compared("while (i && rf && s) {} while (s && (i || s)) {}"), [STRING; 2]);
+        assert_eq!(compared("i = (i && s) ? 1 : 2; for (; i || t;) {}"), [STRING, ARRAY]);
+
+        assert_eq!(compared("while (s && i) {} while (t || rf) {} while (s && t && i) {}"), []);
+        // It is a boolean with a side that is anything to the compiler: a
+        // variable of another script, or a name that nothing declares.
+        assert_eq!(compared("while (q.x && s) {} while (u && s) {} while (i && u) {}"), []);
+        // An element is that to the compiler of the editor alone.
+        assert_eq!(compared("while (t[0] && s) {} while (*t && s) {} while (s && t[0]) {}"), []);
+    }
+
+    #[test]
+    fn strings_add_up_to_a_string() {
+        assert_eq!(compared("while (s + \"a\") {} while (\"a\" + $i) {}"), [STRING; 2]);
+        // An element is taken for one next to one.
+        assert_eq!(compared("while (s + t[0]) {} while (t[0] + s) {}"), [STRING; 2]);
+        assert_eq!(compared("while (i + 1) {} while (t[0] + t[1]) {} while (u + s) {}"), []);
+    }
+
+    #[test]
+    fn an_assignment_is_what_its_variable_is() {
+        assert_eq!(compared("while (s = \"a\") {} while ((s += \"b\")) {}"), [STRING; 2]);
+        assert_eq!(compared("while (t = u) {} i = (t = u) ? 1 : 2;"), [ARRAY; 2]);
+        assert_eq!(compared("while (i = 1) {} while (i += 1) {} while (rf = u) {}"), []);
+        assert_eq!(compared("while (t[0] = \"a\") {} while (q.x = \"a\") {}"), []);
+    }
+
+    #[test]
+    fn an_operator_makes_the_same_of_any_operand() {
+        // A box is an array, and what is in one is anything.
+        assert_eq!(compared("while (&i) {} while (&s) {}"), [ARRAY; 2]);
+        assert_eq!(compared("while (*t) {} while (*u) {} while (-i) {} while (#s) {}"), []);
+        assert_eq!(compared("while ($t) {} while ($u) {}"), [STRING; 2]);
+
+        let element = "An 'in' doesn't take an element of an array for its right side";
+        let said = errors("array t; int i; if (i in *t) {} if (i in *u) {} if (i in *t[0]) {}");
+        assert_eq!(said.len(), 3);
+        assert!(said.iter().all(|x| x.0.starts_with(element)), "{said:?}");
+        assert_eq!(errors("int i; string s; if (i in &i) {} if (i in &s) {}"), []);
+    }
+
+    #[test]
+    fn a_call_is_what_its_command_returns() {
+        assert_eq!(compared("while (TypeOf(i)) {} while (rf.GetName()) {}"), [STRING; 2]);
+        assert_eq!(compared("while (ar_List(1)) {} for (; ar_Keys(t);) {}"), [ARRAY; 2]);
+        assert_eq!(compared("i = typeof(i) ? 1 : 2; while ((TypeOf(i))[0]) {}"), [STRING; 2]);
+        assert_eq!(compared("while (i && TypeOf(i)) {} while (GetSelf() && s) {}"), [STRING; 2]);
+        // A number, a form, and what is anything to the compiler.
+        let stmts = "while (GetSecondsPassed()) {} while (GetSelf()) {} while (ar_Find(1, t)) {} \
+                     while (ar_First(t)) {} while (ar_List(1)[0]) {} while (TypeOf(i) && i) {} \
+                     while (ar_Find(1, t) && s) {}";
+        assert_eq!(compared(stmts), []);
+
+        // A plugin says what its commands return, and might say something
+        // else where the script is compiled.
+        let plugin = [("string", DeclSource::Bundled)];
+        assert_eq!(compared("while (GetTimeStamp()) {}"), plugin);
+        assert_eq!(compared("while (i && GetTimeStamp()) {}"), plugin);
+
+        let element = "An 'in' doesn't take an element of an array for its right side";
+        let said = errors("int i; if (i in GetRefs()[0]) {} if (i in GetRefs()) {}");
+        assert_eq!(said.len(), 1);
+        assert!(said[0].0.starts_with(element), "{said:?}");
+    }
+
+    #[test]
+    fn a_script_is_called_for_anything() {
+        let mut db = Database::new();
+        db.load_functions();
+        add_doc(&mut db, "lib", "name TypeOf; fn () { return \"a\"; }");
+        // The script is what the name is called as, and the command what a
+        // reference is called with.
+        let text = body("ref rf; while (TypeOf(1)) {} while (rf.TypeOf()) {}");
+        let said = published(&mut db, &text);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].1.contains("can't be a string"), "{said:?}");
+    }
+
+    #[test]
+    fn a_function_is_called_for_what_it_returns_first() {
+        let f = "ref f = fn () { return \"a\"; };";
+        assert_eq!(compared(&format!("{f} while (f()) {{}} while (call(f)) {{}}")), [STRING; 2]);
+        assert_eq!(
+            compared(&format!("{f} i = f() ? 1 : 2; while (i && Call(f)) {{}}")),
+            [STRING; 2]
+        );
+        assert_eq!(compared(&format!("{f} while (rf.Call(f)) {{}}")), [STRING]);
+        assert_eq!(compared("fn g(int x) { return [x]; }; while (g(1)) {}"), [ARRAY]);
+        assert_eq!(compared("ref f = fn () { string a = \"a\"; return a; }; while (f()) {}"), [
+            STRING
+        ]);
+        assert_eq!(compared("ref f = fn () { return TypeOf(1); }; while (f()) {}"), [STRING]);
+
+        // In the order of the text, wherever the `return` is, and with a
+        // value.
+        let first =
+            |stmts: &str| compared(&format!("ref f = fn () {{ {stmts} }}; while (f()) {{}}"));
+        assert_eq!(first("if (c) { return \"a\"; } return \"b\";"), [STRING]);
+        assert_eq!(first("if (c) { c = 1; } else { return \"a\"; } return \"b\";"), [STRING]);
+        assert_eq!(first("for (int j = 0; j < 3; j++) { return \"a\"; } return \"b\";"), [STRING]);
+        assert_eq!(first("match (c) { 1 -> { return [1]; } _ -> { return [2]; } }"), [ARRAY]);
+        assert_eq!(first("if (c) { return; } return \"a\";"), [STRING]);
+        assert_eq!(first("return 1;"), []);
+        // A function in it returns for itself.
+        assert_eq!(first("ref g = fn () { return \"a\"; }; return 1;"), []);
+        assert_eq!(first("ref g = fn () { return \"a\"; }; return g();"), [STRING]);
+
+        let element = "An 'in' doesn't take an element of an array for its right side";
+        let said =
+            errors("ref f = fn () { return [[1]]; }; int i; if (i in f()[0]) {} if (i in f()) {}");
+        assert_eq!(said.len(), 1);
+        assert!(said[0].0.starts_with(element), "{said:?}");
+    }
+
+    #[test]
+    fn a_variable_is_called_for_anything_unless_it_is_declared_with_a_function() {
+        // A function in parentheses is a value like any other, and so is one
+        // that the variable is given later, which is no script that compiles.
+        assert_eq!(compared("ref f = (fn () { return \"a\"; }); while (f()) {}"), []);
+        assert_eq!(compared("ref f = u; while (f()) {} while (call(f)) {} while (call(u)) {}"), []);
+        // Another variable of the name is another one.
+        let stmts =
+            "ref f = fn () { return \"a\"; }; { ref f = fn () { return 1; }; while (f()) {} }";
+        assert_eq!(compared(stmts), []);
+    }
+
+    #[test]
+    fn a_function_that_returns_an_element_is_called_for_one() {
+        let decls = "array t; int i; ref rf; ref f = fn () { return t[0]; };";
+        let said = |stmts: &str| errors(&format!("{decls} {stmts}"));
+        let msg = |name: &str| {
+            let msg = format!(
+                "An 'in' doesn't take a call of '{name}' for its right side, as '{name}' returns \
+                 an element of an array, even one that is an array: put it in an 'array' variable \
+                 first"
+            );
+            (msg, DeclSource::User)
+        };
+
+        assert_eq!(said("if (i in f()) {}"), [msg("f")]);
+        // However it is called.
+        assert_eq!(said("if (i in Call(f)) {} if (i not in (rf.Call(f))) {}"), [
+            msg("f"),
+            msg("f")
+        ]);
+        // And so is a function that returns what a call of it does.
+        assert_eq!(said("fn g() { return f(); }; if (i in g()) {}"), [msg("g")]);
+
+        // An element is a condition like any number, and a variable has it
+        // for what the variable is.
+        assert_eq!(said("while (f()) {} array a = f(); if (i in a) {}"), []);
+        // What the two builds make something else of is not known.
+        assert_eq!(said("if (i in f()[0]) {}"), []);
+    }
+
+    #[test]
+    fn a_function_is_called_for_anything_while_it_is_declared() {
+        // The compiler is through with a function before it knows what the
+        // function returns.
+        let in_f = |stmts: &str| {
+            let function = format!("ref f = fn (int n) {{ {stmts} return \"a\"; }};");
+            let statement = format!("fn f(int n) {{ {stmts} return \"a\"; }};");
+            // After it, the function is called for what it returns.
+            let after = |x: &str| compared(&format!("{x} while (f(1)) {{}}"));
+            assert_eq!(after(&function), [STRING], "{stmts}");
+            assert_eq!(after(&statement), [STRING], "{stmts}");
+        };
+        in_f("while (f(n - 1)) {}");
+        in_f("i = f(n) ? 1 : 2; while (n && f(n)) {} for (; Call(f, n);) {}");
+        in_f("if (n) { return \"b\"; } while (f(0)) {}");
+        // In a function in it, too, and in what that one returns.
+        in_f("ref g = fn () { while (f(1)) {} return 1; };");
+        in_f("ref g = fn () { return f(1); }; while (g()) {}");
+
+        let stmts = "array t; int i; ref f = fn () { if (i in f()[0]) {} return [[1]]; };";
+        assert_eq!(errors(stmts), []);
+        assert_eq!(errors(&format!("{stmts} if (i in f()[0]) {{}}")).len(), 1);
+
+        // A function that returns what a call of itself does returns
+        // anything, and so does one that calls a function declared after it.
+        assert_eq!(compared("fn f() { return f(); }; while (f()) {}"), []);
+        let stmts = "fn f() { return g(); }; fn g() { return f(); }; while (f()) {} while (g()) {}";
+        assert_eq!(compared(stmts), []);
+        let stmts = "ref f = fn () { ref g = fn () { return f(); }; return g(); }; while (f()) {}";
+        assert_eq!(compared(stmts), []);
+    }
+
+    /// The functions whose calls have no value where one is used among the
+    /// statements of a function, in the order of the calls, with `->` after
+    /// one that is declared with it.
+    fn no_value(stmts: &str) -> String {
+        let decls =
+            "ref f = fn () -> 1; ref h = fn () { c = 1; }; ref g = fn (int x) { return x; };";
+        let calls = errors(&format!("array t; int i; string s; {decls} {stmts}"));
+        let names = calls.into_iter().filter_map(|(msg, source)| {
+            let is_arrow = msg.starts_with("xNVSE's compiler has no value for a call of '");
+            if !is_arrow && !msg.starts_with("A call of '") {
+                return None;
+            }
+            assert_eq!(source, DeclSource::User);
+            let name = msg.split('\'').nth(if is_arrow { 2 } else { 1 }).unwrap();
+            Some(format!("{name}{}", if is_arrow { "->" } else { "" }))
+        });
+        names.collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn a_call_of_a_function_without_a_return_has_no_value() {
+        assert_eq!(no_value("i = f();"), "f->");
+        assert_eq!(no_value("i = h(); int j = h(); t[0] = h(); i += (h());"), "h h h h");
+        assert_eq!(no_value("i = Call(f); i = call(h);"), "f-> h");
+        assert_eq!(no_value("ref x; i = x.Call(h); x.Call(g, f());"), "h f->");
+        // A `return` without a value is none, and so is the one of a
+        // function that a statement declares.
+        assert_eq!(no_value("ref k = fn () { if (c) { return; } }; i = k();"), "k");
+        assert_eq!(no_value("fn k(int x) { c = x; }; i = k(1);"), "k");
+        // A function returns what its first `return` with a value has.
+        assert_eq!(no_value("ref k = fn () { return f(); }; i = k();"), "k");
+        assert_eq!(no_value("ref k = fn () { if (c) { return h(); } return 1; }; i = k();"), "");
+        assert_eq!(no_value("i = g(1);"), "");
+    }
+
+    #[test]
+    fn a_call_without_a_value_is_no_operand() {
+        assert_eq!(no_value("f() + 1; 1 < h(); i == f(); f() && i; i || h();"), "f-> h f-> f-> h");
+        assert_eq!(no_value("-f(); !h(); $f(); #h(); *f(); &h();"), "f-> h f-> h f-> h");
+        assert_eq!(
+            no_value("s = \"v: ${f()}\"; t = ar_Map(1::f()); t = {\"a\"::h()};"),
+            "f-> f-> h"
+        );
+        assert_eq!(no_value("i = t[f()]; i = h()[0]; t = t[f():2];"), "f-> h f->");
+        assert_eq!(no_value("f() == h();"), "f-> h");
+        // What is looked for in an array is anything, and each value of a
+        // list is compared with it.
+        assert_eq!(
+            no_value("if (i in f()) {} if (h() in [1]) {} if (i in [1, f()]) {}"),
+            "f-> h f->"
+        );
+        assert_eq!(no_value("if (f() in t) {}"), "");
+    }
+
+    #[test]
+    fn a_call_without_a_value_is_no_condition() {
+        assert_eq!(no_value("if (f()) {} while (h()) {} for (; f();) {}"), "f-> h f->");
+        assert_eq!(
+            no_value("i = f() ? 1 : 2; i = c ? h() : 1; i = c ? 1 : f(); i = c ?: h();"),
+            "f-> h f-> h"
+        );
+        // Two branches without a value are a `?:` without one.
+        assert_eq!(no_value("c ? f() : h();"), "");
+        assert_eq!(no_value("i = c ? f() : h();"), "f->");
+        assert_eq!(no_value("for (array a in f()) {} for (int j = h(); c;) {}"), "f-> h");
+    }
+
+    #[test]
+    fn a_call_without_a_value_is_no_argument_of_a_function() {
+        assert_eq!(no_value("g(f()); Call(g, h()); f().Kill();"), "f-> h f->");
+        // A command might take anything, and so does a variable that is
+        // called for what it holds.
+        let stmts = "TypeOf(f()); PrintC(\"a\", h()); ref v = c; v(f()); Call(v, h()); u(f());";
+        assert_eq!(no_value(stmts), "");
+    }
+
+    #[test]
+    fn a_call_without_a_value_is_a_statement() {
+        assert_eq!(no_value("f(); (h()); Call(f); for (;; h()) {}"), "");
+        assert_eq!(no_value("ref k = fn () { return f(); }; k(); ref j = fn () -> h();"), "");
+        assert_eq!(no_value("match (f()) { 1 -> {} _ -> {} } ref a = fn () -> t;"), "");
+        assert_eq!(no_value("ref a = fn () -> t; for ([int j] in a()) {}"), "");
+        // An array has it for its only element, and for all of them.
+        assert_eq!(no_value("t = [f()]; t = [f(), h()];"), "");
+        assert_eq!(no_value("t = [1, f()]; t = [h(), 1];"), "f-> h");
+    }
+
+    #[test]
+    fn a_variable_holds_a_function_that_it_is_declared_with() {
+        // In parentheses a function is a value like any other, and so is
+        // the one of another variable.
+        assert_eq!(no_value("ref k = (fn () -> 1); i = k(); ref j = f; i = j();"), "");
+        // The compiler is through with a function before it knows it.
+        assert_eq!(no_value("ref k = fn (int n) { i = k(n); if (k(1)) {} };"), "");
+        assert_eq!(no_value("ref k = fn (int n) { i = k(n); }; i = k(1);"), "k");
+        assert_eq!(no_value("{ ref f = fn () { return 1; }; i = f(); } i = f();"), "f->");
+    }
+
+    #[test]
+    fn a_call_without_a_value_is_said_once() {
+        // And not for returning nothing as well.
+        assert_eq!(errors("ref h = fn () {}; int i = h();").len(), 1);
+        assert_eq!(errors("ref h = fn () {}; if (h() < 1) {} string s = \"${h()}\";").len(), 2);
+        assert_eq!(errors("ref f = fn () -> 1; while (c) { while (c) { int i = f(); } }").len(), 1);
+        // What the function returns when it runs is still what it is.
+        let both = errors("ref f = fn () -> 1; string s = f();");
+        assert_eq!(both.len(), 2, "{both:?}");
+        assert_eq!(both[0].0, "Cannot convert from number to string");
+    }
+
+    /// The variables among the statements of a function that an `=` has
+    /// nothing to give, in the order of the text: `holds` for one that is
+    /// declared with a function, and `takes` for one that is given a
+    /// function. They are all that is wrong with the statements.
+    fn functions(stmts: &str) -> String {
+        let said = errors(&format!("array t; int c; {stmts}")).into_iter().map(|(msg, source)| {
+            assert_eq!(source, DeclSource::User);
+            let name = |x: &str| x.split('\'').nth(1).unwrap().to_string();
+            if msg
+                .ends_with("holds the function that it is declared with, and can't be assigned to")
+            {
+                return format!("{} holds", name(&msg));
+            }
+            let takes = "A variable takes a function where it is declared, and nowhere else: \
+                         declare another one with the function, and assign that to ";
+            let rest = msg.strip_prefix(takes).unwrap_or_else(|| panic!("{msg}"));
+            format!("{} takes", name(rest))
+        });
+        said.collect::<Vec<_>>().join(", ")
+    }
+
+    #[test]
+    fn a_variable_takes_a_function_where_it_is_declared() {
+        assert_eq!(functions("ref f; f = fn () { return 1; };"), "f takes");
+        assert_eq!(
+            functions("ref f; f = fn () -> 1; if (c) { f = fn () -> 2; }"),
+            "f takes, f takes"
+        );
+        // A function is one in parentheses, and as the first branch of a
+        // `?:`.
+        let stmts =
+            "ref f; f = (fn () -> 1); f = c ? fn () -> 1 : fn () -> 2; ref g = f = fn () -> 3;";
+        assert_eq!(functions(stmts), "f takes, f takes, f takes");
+        // A parameter and a variable of the script are declared like any
+        // other one.
+        let said = diagnostics("name a; ref v; fn (ref p) { v = fn () -> 1; p = fn () -> 2; }");
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said[0].0.ends_with("assign that to 'v'") && said[1].0.ends_with("to 'p'"));
+
+        // What is in a variable is a value like any other.
+        let stmts =
+            "ref g = fn () { return 1; }; ref f; f = g; f = c ? g : f; ref h = f = g; f = Call(g);";
+        assert_eq!(functions(stmts), "");
+        // An element of an array takes a function, and so does a command.
+        let stmts = "t[0] = fn () -> 1; ar_Append(t, fn () -> 2); Call(fn () -> 3);";
+        assert_eq!(functions(stmts), "");
+        // A name that nothing declares is no variable.
+        assert_eq!(functions("u = fn () -> 1;"), "");
+    }
+
+    #[test]
+    fn only_a_ref_variable_has_a_use_for_a_function() {
+        // Any other one has the error of a value that it doesn't take.
+        let said = errors("int i; string s; i = fn () -> 1; s = fn () -> 2;");
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said.iter().all(|x| x.0.starts_with("Cannot convert from fn() -> number to ")));
+    }
+
+    #[test]
+    fn a_variable_keeps_the_function_that_it_is_declared_with() {
+        assert_eq!(
+            functions("ref f = fn () -> 1; f = c; f = fn () -> 2; f = u; f = \"a\";"),
+            "f holds, f holds, f holds, f holds"
+        );
+        assert_eq!(
+            functions("fn g() { return 1; }; ref h; g = h; g = fn () -> 2;"),
+            "g holds, g holds"
+        );
+        // In another function, too.
+        assert_eq!(functions("ref f = fn () -> 1; ref g = fn () { f = c; };"), "f holds");
+        assert_eq!(functions("ref f = fn () -> 1; fn g() { if (c) { f = c; } };"), "f holds");
+
+        // In parentheses a function is a value like any other, and so is the
+        // one of another variable.
+        let stmts = "ref f = (fn () -> 1); f = c; ref g = fn () -> 1; ref h = g; h = c;";
+        assert_eq!(functions(stmts), "");
+        // Another variable of the name is another one.
+        assert_eq!(functions("ref f = fn () -> 1; { ref f; f = c; }"), "");
+        // The compiler is through with a function before it knows that the
+        // variable holds it.
+        assert_eq!(functions("ref f = fn () { f = c; };"), "");
+    }
+
+    #[test]
+    fn a_function_that_is_no_value_of_a_variable_is_said_once() {
+        // And not for being no value that the variable takes.
+        assert_eq!(functions("fn g() { return 1; }; g = c; g = t;"), "g holds, g holds");
+        // Any other operator has its own error for a `ref`.
+        let said = errors("ref f = fn () -> 1; f += 1;");
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].0.starts_with("Invalid operand types"), "{said:?}");
+    }
+
+    /// The `return`s among the statements of a function that have something
+    /// else than the first one of their function does, in the order of the
+    /// text: each as what it has after what the first one has, and with what
+    /// that rests on. They are all that is wrong with the statements.
+    fn returned(stmts: &str) -> Vec<(String, DeclSource)> {
+        let decls = "array t; string s; ref rf; int c; double d;";
+        let said = errors(&format!("{decls} {stmts}")).into_iter().map(|(msg, source)| {
+            let rest = msg.strip_prefix("A 'return' can't have ");
+            let rest = rest.unwrap_or_else(|| panic!("{msg}"));
+            let (later, rest) =
+                rest.split_once(" where the first one of the function has ").unwrap();
+            let (first, rest) = rest.split_once(": xNVSE's compiler takes the first for").unwrap();
+            assert!(rest.starts_with(" what the function returns"), "{msg}");
+            (format!("{later} after {first}"), source)
+        });
+        said.collect()
+    }
+
+    /// [`returned`] of two values, the first of which is the one of the
+    /// first `return`, where the script alone says what they are.
+    fn returned_after(first: &str, later: &str) -> Vec<String> {
+        let said = returned(&format!("if (c) {{ return {first}; }} return {later};"));
+        said.into_iter().inspect(|x| assert_eq!(x.1, DeclSource::User)).map(|x| x.0).collect()
+    }
+
+    const NONE: [&str; 0] = [];
+
+    #[test]
+    fn a_function_returns_what_its_first_return_has() {
+        assert_eq!(returned_after("1", "\"a\""), ["a string after a number"]);
+        assert_eq!(returned_after("\"a\"", "1"), ["a number after a string"]);
+        assert_eq!(returned_after("1", "[1]"), ["an array after a number"]);
+        assert_eq!(returned_after("t", "s"), ["a string after an array"]);
+        assert_eq!(returned_after("1", "GetSelf()"), ["a form after a number"]);
+        assert_eq!(returned_after("GetSelf()", "0"), ["a number after a form"]);
+        assert_eq!(returned_after("1", "fn () -> 1"), ["a function after a number"]);
+        assert_eq!(returned_after("1::2", "1"), ["a number after a pair"]);
+
+        // A variable is a value of its type, and so is what is made of one.
+        assert_eq!(returned_after("c", "1.5"), NONE);
+        assert_eq!(returned_after("d", "c + 1"), NONE);
+        assert_eq!(returned_after("s", "\"a\" + s"), NONE);
+        assert_eq!(returned_after("\"a${c}\"", "$c"), NONE);
+        assert_eq!(returned_after("t", "[1]"), NONE);
+        assert_eq!(returned_after("{\"a\"::1}", "t[0:1]"), NONE);
+        assert_eq!(returned_after("null", "-c"), NONE);
+        assert_eq!(returned_after("c", "(s)"), ["a string after a number"]);
+        assert_eq!(returned_after("c", "c ? s : 1"), ["a string after a number"]);
+        assert_eq!(returned_after("c", "s = \"a\""), ["a string after a number"]);
+        assert_eq!(returned_after("s", "c -= 1"), ["a number after a string"]);
+    }
+
+    #[test]
+    fn a_number_and_a_boolean_return_as_each_other() {
+        assert_eq!(returned_after("1", "c == 2"), NONE);
+        assert_eq!(returned_after("true", "c"), NONE);
+        assert_eq!(returned_after("!c", "c in t"), NONE);
+        // Anything is true or false, and nothing else is what a boolean is.
+        assert_eq!(returned_after("c == 1", "s"), NONE);
+        assert_eq!(returned_after("true", "t"), NONE);
+        assert_eq!(returned_after("false", "GetSelf()"), NONE);
+        assert_eq!(returned_after("s", "c == 1"), ["a boolean after a string"]);
+        assert_eq!(returned_after("GetSelf()", "true"), ["a boolean after a form"]);
+    }
+
+    #[test]
+    fn a_ref_variable_returns_as_a_form_and_no_form_as_one() {
+        assert_eq!(returned_after("GetSelf()", "rf"), NONE);
+        assert_eq!(returned_after("rf", "rf"), NONE);
+        assert_eq!(returned_after("rf", "GetSelf()"), ["a form after a 'ref' variable"]);
+        assert_eq!(returned_after("rf", "0"), ["a number after a 'ref' variable"]);
+        assert_eq!(returned_after("1", "rf"), ["a 'ref' variable after a number"]);
+        // An assignment is a form.
+        assert_eq!(returned_after("GetSelf()", "rf = GetSelf()"), NONE);
+        // A function is a form, too.
+        assert_eq!(returned_after("GetSelf()", "fn () -> 1"), NONE);
+        assert_eq!(returned_after("rf", "fn () -> 1"), ["a function after a 'ref' variable"]);
+
+        // The player is a form in every load order.
+        let mut db = Database::new();
+        db.load_functions();
+        let source = db.add_source("test", false);
+        db.add_form(source, "player".into(), Ty::form(FormType::ACHR));
+        let text = body("int c; if (c) { return 1; } return player;");
+        let said = published(&mut db, &text);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert_eq!(said[0].0, DiagnosticSeverity::Error);
+        assert!(said[0].1.starts_with("A 'return' can't have a form where"), "{said:?}");
+    }
+
+    #[test]
+    fn what_is_anything_returns_with_nothing_else() {
+        let anything = "what is anything to the compiler";
+        assert_eq!(returned_after("1", "GetModLocalData(\"a\")"), [format!(
+            "{anything} after a number"
+        )]);
+        assert_eq!(returned_after("ar_Find(1, t)", "1"), [format!("a number after {anything}")]);
+        assert_eq!(returned_after("s", "q.x"), [format!("{anything} after a string")]);
+        assert_eq!(returned_after("q.x", "GetModLocalData(\"a\")"), NONE);
+        // A command that calls a function is called for anything, with what
+        // is no function of the script.
+        assert_eq!(returned_after("1", "Call(rf)"), [format!("{anything} after a number")]);
+        assert_eq!(returned_after("1", "call(fn () -> 1)"), [format!("{anything} after a number")]);
+        assert_eq!(returned_after("rf()", "Call(u, 1)"), NONE);
+
+        // A number and anything add up to a number, and are anything times
+        // each other: a string times a number is a string.
+        let call = "GetModLocalData(\"a\")";
+        assert_eq!(returned_after("1", &format!("c + {call}")), NONE);
+        assert_eq!(returned_after("1", &format!("{call} - c")), NONE);
+        assert_eq!(returned_after("1", &format!("c * {call}")), [format!(
+            "{anything} after a number"
+        )]);
+        assert_eq!(returned_after("1", &format!("{call} * 2")), [format!(
+            "{anything} after a number"
+        )]);
+        assert_eq!(returned_after("1", &format!("{call} + {call}")), [format!(
+            "{anything} after a number"
+        )]);
+        assert_eq!(returned_after("s", &format!("s * {call}")), NONE);
+        // A variable has the type that it is declared with.
+        assert_eq!(returned_after("1", &format!("c = {call}")), NONE);
+    }
+
+    #[test]
+    fn a_function_that_calls_itself_returns_anything() {
+        let anything = "what is anything to the compiler after a number".to_string();
+        let user = |x: &String| (x.clone(), DeclSource::User);
+        let in_f = |stmts: &str| {
+            let function = returned(&format!("ref f = fn (int n) {{ {stmts} }};"));
+            assert_eq!(function, returned(&format!("fn f(int n) {{ {stmts} }};")), "{stmts}");
+            function
+        };
+        assert_eq!(in_f("if (n < 2) { return 1; } return n * f(n - 1);"), [user(&anything)]);
+        assert_eq!(in_f("if (n < 2) { return 1; } return f(n - 1) + f(n - 2);"), [user(&anything)]);
+        assert_eq!(in_f("if (n < 2) { return 1; } return Call(f, n - 1);"), [user(&anything)]);
+        let first = "a number after what is anything to the compiler".to_string();
+        assert_eq!(in_f("if (n < 2) { return f(n - 1); } return 1;"), [user(&first)]);
+
+        // A number and anything add up to a number.
+        assert_eq!(in_f("if (n < 2) { return 1; } return n + f(n - 1);"), []);
+        assert_eq!(in_f("if (n < 2) { return 1; } return f(n - 1) - 1;"), []);
+        // And a variable has its type.
+        assert_eq!(in_f("if (n < 2) { return 1; } int m = f(n - 1); return n * m;"), []);
+        // What is anything is returned with anything.
+        assert_eq!(in_f("if (n < 2) { return f(0); } return n * f(n - 1);"), []);
+        assert_eq!(in_f("return n * f(n - 1);"), []);
+
+        // A script is called for anything, and is one that calls itself.
+        let anything = "A 'return' can't have what is anything to the compiler where";
+        let text = "name fact; fn (int n) { if (n < 2) { return 1; } return n * fact(n - 1); }";
+        let said = diagnostics(text);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].0.starts_with(anything), "{said:?}");
+    }
+
+    #[test]
+    fn a_call_returns_what_its_function_returns_first() {
+        let user = |x: &str| (x.to_string(), DeclSource::User);
+        let after = |first: &str, later: &str| {
+            let decls = "ref f = fn () { return 1; }; ref g = fn () { return s; }; ref h = fn () \
+                         { c = 1; }; ref k = fn () { return rf; };";
+            returned(&format!("{decls} if (c) {{ return {first}; }} return {later};"))
+        };
+        assert_eq!(after("1", "f()"), []);
+        assert_eq!(after("1", "g()"), [user("a string after a number")]);
+        assert_eq!(after("f()", "Call(g)"), [user("a string after a number")]);
+        // A command calls the same function on a reference.
+        assert_eq!(after("1", "rf.Call(f)"), []);
+        assert_eq!(after("rf.Call(f)", "rf.CallAfterSeconds(1, f)"), []);
+        assert_eq!(after("1", "rf.Call(g)"), [user("a string after a number")]);
+        assert_eq!(after("1", "rf.Call(rf)"), [user(
+            "what is anything to the compiler after a number"
+        )]);
+        assert_eq!(after("g()", "\"a\""), []);
+        // A `ref` variable is one where the function returns it.
+        assert_eq!(after("k()", "GetSelf()"), [user("a form after a 'ref' variable")]);
+        assert_eq!(after("GetSelf()", "k()"), []);
+        // A call without a value is no first value, and no other one.
+        assert_eq!(after("h()", "1"), []);
+        assert_eq!(after("h()", "h()"), []);
+        assert_eq!(after("1", "h()"), [user("a call without a value after a number")]);
+
+        // A plugin says what its commands return.
+        let plugin = [("a string after a number".to_string(), DeclSource::Bundled)];
+        assert_eq!(returned("if (c) { return 1; } return GetTimeStamp();"), plugin);
+        assert_eq!(returned("if (c) { return GetTimeStamp(); } return c;"), [(
+            "a number after a string".to_string(),
+            DeclSource::Bundled
+        )]);
+        assert_eq!(returned("if (c) { return s; } return GetTimeStamp();"), []);
+    }
+
+    #[test]
+    fn a_script_returns_anything_where_no_command_has_its_name() {
+        let said = |name: &str| {
+            let mut db = Database::new();
+            db.load_functions();
+            add_doc(&mut db, "lib", &format!("name {name}; fn (int n) {{ return n; }}"));
+            published(&mut db, &body(&format!("if (c) {{ return 1; }} return {name}(1);")))
+        };
+        let lib = said("Lib");
+        assert_eq!(lib.len(), 1, "{lib:?}");
+        assert!(lib[0].1.starts_with("A 'return' can't have what is anything to"), "{lib:?}");
+        // The command is what is called where the script is not loaded.
+        assert_eq!(said("GetSecondsPassed"), []);
+    }
+
+    #[test]
+    fn every_function_has_its_first_return() {
+        let user = |x: &str| (x.to_string(), DeclSource::User);
+        assert_eq!(returned("ref g = fn () { return \"a\"; }; return 1;"), []);
+        assert_eq!(returned("fn g() { return \"a\"; }; if (c) { return 1; } return 2;"), []);
+        let stmts = "if (c) { return 1; } ref g = fn () { if (c) { return \"a\"; } return [1]; }; \
+                     Call(fn () { if (c) { return t; } return 2; }); return \"b\";";
+        assert_eq!(returned(stmts), [
+            user("an array after a string"),
+            user("a number after an array"),
+            user("a string after a number"),
+        ]);
+
+        // In the order of the text, wherever a `return` is.
+        let stmts = "while (c) { if (c) { return 1; } else { return s; } } for ([int v] in t) { \
+                     return v; } match (c) { 1 -> { return t; } _ -> { return 2; } } return d;";
+        assert_eq!(returned(stmts), [
+            user("a string after a number"),
+            user("an array after a number")
+        ]);
+        // A `return` without a value is no first one, and goes with any.
+        assert_eq!(returned("if (c) { return; } if (c) { return 1; } return;"), []);
+        assert_eq!(returned("if (c) { return; } if (c) { return 1; } return s;"), [user(
+            "a string after a number"
+        )]);
+    }
+
+    #[test]
+    fn a_return_that_is_not_known_proves_nothing() {
+        let user = |x: &str| (x.to_string(), DeclSource::User);
+        // The first one might be what is not known, and then nothing is
+        // known of the ones after it.
+        assert_eq!(returned("if (c) { return u; } if (c) { return 1; } return s;"), []);
+        assert_eq!(returned("if (c) { return Foo(); } if (c) { return 1; } return s;"), []);
+        assert_eq!(returned("if (c) { return 1; } if (c) { return u; } return s;"), [user(
+            "a string after a number"
+        )]);
+        assert_eq!(returned("if (c) { return 1; } return c++;"), []);
+    }
+
+    #[test]
+    fn an_element_returns_as_what_is_in_it() {
+        assert_eq!(returned_after("1", "t[0]"), NONE);
+        assert_eq!(returned_after("s", "*t"), NONE);
+        assert_eq!(returned_after("t[0]", "t[1]"), NONE);
+        assert_eq!(returned_after("t[0]", "1"), ["a number after an element of an array"]);
+        assert_eq!(returned_after("t[0]", "GetModLocalData(\"a\")"), ["what is anything to the \
+                                                                       compiler after an \
+                                                                       element of an array"]);
+        // It is anything to the compiler of the editor, and what the two
+        // builds make something else of is not known.
+        assert_eq!(returned_after("GetModLocalData(\"a\")", "t[0]"), NONE);
+        assert_eq!(returned_after("1", "t[0][1]"), NONE);
+        assert_eq!(returned_after("s", "t[0] + t[1]"), NONE);
+        assert_eq!(returned_after("s", "t[0] + 1"), ["a number after a string"]);
+
+        // A call is an element where its function returns one.
+        let user = |x: &str| (x.to_string(), DeclSource::User);
+        let f = "ref f = fn () { return t[0]; };";
+        assert_eq!(returned(&format!("{f} if (c) {{ return f(); }} return 1;")), [user(
+            "a number after an element of an array"
+        )]);
+        assert_eq!(returned(&format!("{f} if (c) {{ return 1; }} return f();")), []);
+        assert_eq!(returned(&format!("{f} if (c) {{ return f(); }} return t[1];")), []);
+
+        // A part of a string variable is a string, and no string is one.
+        assert_eq!(returned_after("\"a\"", "s[0]"), NONE);
+        assert_eq!(returned_after("s[0]", "s[1:2]"), NONE);
+        assert_eq!(returned_after("s[0]", "\"a\""), ["a string after a part of a string variable"]);
+        assert_eq!(returned_after("1", "s[0]"), ["a part of a string variable after a number"]);
+        assert_eq!(returned_after("TypeOf(c)[0]", "\"a\""), NONE);
+    }
+
+    #[test]
+    fn a_variable_gives_a_returned_value_its_type() {
+        let hint = |stmts: &str| {
+            let said = errors(&format!("array t; ref rf; int c; {stmts}"));
+            assert_eq!(said.len(), 1, "{said:?}");
+            let (_, hint) = said[0].0.split_once("what the function returns").unwrap();
+            hint.to_string()
+        };
+        let later = ". Put the value in a variable first, which has a type";
+        let first = ". Put the value of the first one in a variable, which has a type";
+        assert_eq!(hint("if (c) { return 1; } return c * GetModLocalData(\"a\");"), later);
+        assert_eq!(hint("if (c) { return rf; } return GetSelf();"), later);
+        assert_eq!(hint("if (c) { return GetModLocalData(\"a\"); } return 1;"), first);
+        assert_eq!(hint("if (c) { return t[0]; } return 1;"), first);
+        // No variable makes a number of a string.
+        assert_eq!(hint("if (c) { return 1; } return \"a\";"), "");
+        assert_eq!(hint("if (c) { return GetSelf(); } return 0;"), "");
+    }
+
+    #[test]
+    fn variables_in_brackets_go_over_an_array() {
+        let msg = |from: &str| (format!("Cannot convert from {from} to array"), DeclSource::User);
+        let errors = |stmts: &str| errors(&format!("array t; string s; ref rf; int i; {stmts}"));
+        // NVSE compiles each of these, and has an error for it in place of
+        // the loop when it runs.
+        assert_eq!(errors("for ([int j] in s) {}"), [msg("string")]);
+        assert_eq!(errors("for ([ref x] in rf) {}"), [msg("ref")]);
+        assert_eq!(errors("for ([int k, int v] in 5) {}"), [msg("5")]);
+        assert_eq!(errors("for ([_, string c] in \"abc\") {}"), [msg("\"abc\"")]);
+
+        assert_eq!(errors("for ([int j] in t) {} for ([int k, _] in [1, 2]) {}"), []);
+        assert_eq!(errors("for ([int j] in u) {} for ([string k, int v] in GetFoo()) {}"), []);
+        // Without them, a string has characters and a container items.
+        assert_eq!(errors("for (string c in s) {} for (ref x in rf) {}"), []);
+
+        let constraints = constraints(&body("for ([int j] in u) {}"));
+        assert!(constraints.contains(&Constraint::Upper(TyVar::global("u"), Ty::any_array())));
     }
 
     #[test]
@@ -3149,7 +4463,7 @@ mod test {
     #[test]
     fn variadic_params_take_every_argument_left() {
         let mut db = Database::new();
-        let gdb = db.add_globals_db("test");
+        let gdb = db.add_source("test", false);
         let numbers = decl::Param { ty: TyPat::Ty(Ty::number()), optional: true, variadic: true };
         db.add_test_fn(gdb, FnDecl {
             name: "Foo".into(),
@@ -3168,7 +4482,7 @@ mod test {
     #[test]
     fn arguments_are_bounded_by_the_parameter_they_go_to() {
         let mut db = Database::new();
-        let gdb = db.add_globals_db("test");
+        let gdb = db.add_source("test", false);
         let param = |ty, optional| decl::Param { ty: TyPat::Ty(ty), optional, variadic: false };
         db.add_test_fn(gdb, FnDecl {
             name: "Foo".into(),
@@ -3197,9 +4511,8 @@ mod test {
     fn plugin_forms_prove_nothing() {
         let mut db = Database::new();
         db.load_functions();
-        let gdb = db.add_plugin_globals_db("test");
-        db[gdb].add_global("MyCell".into(), Ty::form(FormType::CELL));
-        db.globals.insert("mycell".into(), Symbol::Global(gdb, "MyCell".into()));
+        let source = db.add_source("test", true);
+        db.add_form(source, "MyCell".into(), Ty::form(FormType::CELL));
         let file_id = add_doc(&mut db, "test", &body("int a = mycell + 1; mycell.GetDead();"));
         for _ in db.analyze_workspace() {}
         assert_eq!(db[file_id].type_diagnostics, []);
@@ -3522,7 +4835,7 @@ mod test {
     #[test]
     fn overloads_only_see_what_earlier_ones_left() {
         let mut db = Database::new();
-        let gdb = db.add_globals_db("test");
+        let gdb = db.add_source("test", false);
         let number_and_string = |x: Ty, ret: Ty| overload(vec![x, Ty::string()], ret);
         db.add_test_fn(gdb, FnDecl {
             name: "Foo".into(),
@@ -3552,7 +4865,7 @@ mod test {
     #[test]
     fn overloads_stop_at_the_first_that_covers_the_arguments() {
         let mut db = Database::new();
-        let gdb = db.add_globals_db("test");
+        let gdb = db.add_source("test", false);
         db.add_test_fn(gdb, FnDecl {
             name: "Foo".into(),
             overloads: vec![
@@ -3583,6 +4896,7 @@ mod test {
         ("new_compiler/cases/07-expr-unary.gek", 15),
         ("new_compiler/cases/format/comments_in_exprs.gek", 72),
         ("new_compiler/cases/format/complex_script.gek", 14),
+        ("new_compiler/cases/format/complex_script.gek", 28),
         ("new_compiler/cases/format/complex_script.gek", 90),
         ("new_compiler/cases/format/expr_call_field_subscript.gek", 46),
         ("new_compiler/cases/format/expr_call_field_subscript.gek", 49),
@@ -3594,6 +4908,7 @@ mod test {
         ("new_compiler/cases/format/patterns.gek", 59),
         ("new_compiler/cases/format/patterns.gek", 60),
         ("new_compiler/cases/format/stmt_foreach.gek", 11),
+        ("new_compiler/cases/lambda_forms.gek", 34),
         ("new_compiler/cases/return_break_continue.gek", 61),
     ];
 
@@ -3699,8 +5014,8 @@ mod test {
     #[test]
     fn calls_forget_what_other_functions_assign() {
         let probes = probes(&body(
-            "ref x = fn () -> 1; ref y = fn () -> 1; ref f = fn () { x = GetFoo(); }; probe(x); \
-             probe(x); probe(y); x = fn () -> 1; probe(x);",
+            "ref l = fn () -> 1; ref x = l; ref y = l; ref f = fn () { x = GetFoo(); }; probe(x); \
+             probe(x); probe(y); x = l; probe(x);",
         ));
         assert_eq!(probes[0].0, lambda());
         // The first `probe` might have called `f`.
@@ -3712,8 +5027,8 @@ mod test {
     #[test]
     fn calls_keep_what_only_this_function_assigns() {
         let probes = probes(&body(
-            "ref x = fn () -> 1; ref f = fn () { probe(x); x = fn () -> 1; probe(0); probe(x); }; \
-             probe(0); probe(x);",
+            "ref l = fn () -> 1; ref x = l; ref f = fn () { ref m = fn () -> 1; probe(x); x = m; \
+             probe(0); probe(x); }; probe(0); probe(x);",
         ));
         // The lambda is the only function to assign `x`, so no call changes it
         // under the lambda. One can under the function that declares it.

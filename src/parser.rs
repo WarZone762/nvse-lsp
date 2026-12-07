@@ -1063,16 +1063,20 @@ pub mod test {
         assert_eq!(stmt_errors("x = \"a${ f(\"{\") }b{c}\" + \"${ \"${y}\" }}\";"), [""; 0]);
     }
 
-    /// What each warning of the statements of a function covers. They are
-    /// all that the statements have, and each is of a crash of the compiler.
-    fn crashes(stmts: &str) -> Vec<String> {
-        let text = format!("name a; fn () {{ {stmts} }}");
+    /// What each warning of a script covers. They are all that the script
+    /// has, and each is of a crash of the compiler.
+    fn script_crashes(text: &str) -> Vec<String> {
         let cover = |x: Diagnostic| {
             assert_eq!(x.severity, DiagnosticSeverity::Warning, "{}", x.msg);
             assert!(x.msg.starts_with("xNVSE's compiler crashes on "), "{}", x.msg);
             text.chars().skip(x.offset as usize).take(x.len as usize).collect()
         };
-        parse_str(&text).1.into_iter().map(cover).collect()
+        parse_str(text).1.into_iter().map(cover).collect()
+    }
+
+    /// [`script_crashes`] of the statements of a function.
+    fn crashes(stmts: &str) -> Vec<String> {
+        script_crashes(&format!("name a; fn () {{ {stmts} }}"))
     }
 
     #[test]
@@ -1089,10 +1093,36 @@ pub mod test {
                      ShowMessage(msg, x); return ShowMessage(msg, x);";
         assert_eq!(crashes(stmts), [""; 0]);
 
+        assert_eq!(crashes("x = 0b; x = 0bF0 + 0x; x = 3b;"), ["0b", "0bF0", "0x", "3b"]);
+        assert_eq!(crashes("x = 0b1 + 0x1 + 0b01;"), [""; 0]);
+
         assert_eq!(crashes("b = x in []; b = x not in [ ];"), ["[]", "[ ]"]);
         // A list in parentheses is an array, which nothing is in when it is
         // empty.
         assert_eq!(crashes("b = x in ([]); b = x in [1]; b = x == [];"), [""; 0]);
+    }
+
+    #[test]
+    fn a_block_that_is_no_function_returns_no_value() {
+        let in_block = |stmts: &str| script_crashes(&format!("name a; GameMode {{ {stmts} }}"));
+        assert_eq!(in_block("return 1;"), ["1"]);
+        assert_eq!(in_block("if (x) { return x + 1; } while (x) { return (\"a\"); }"), [
+            "x + 1", "(\"a\")"
+        ]);
+        assert_eq!(in_block("return; if (x) { return; }"), [""; 0]);
+        // A function in the block returns for itself.
+        let stmts = "ref f = fn () { return 1; }; fn g() { return 2; }; call(fn () { return 3; });";
+        assert_eq!(in_block(stmts), [""; 0]);
+        assert_eq!(in_block("ref f = fn () { return 1; }; return f();"), ["f()"]);
+        // And the function of a script is one.
+        assert_eq!(crashes("return 1; if (x) { return 2; }"), [""; 0]);
+
+        let said = parse_str("name a; MenuMode::1 { return 1; }").1;
+        assert_eq!(
+            said[0].msg,
+            "xNVSE's compiler crashes on a 'return' with a value outside of a function: \
+             'MenuMode' has none to return, and 'return;' leaves it"
+        );
     }
 
     #[test]
@@ -1104,8 +1134,34 @@ pub mod test {
 
         let msg = "'0B101' is the number 0: a binary number starts with '0b', in lower case";
         assert_eq!(warnings("x = 0B101;"), [(DiagnosticSeverity::Warning, msg.into())]);
-        // Another base, and the hex digits that a number of any base takes.
-        assert_eq!(warnings("x = 0b101 + 0x0B1 + 0B1F + 0B;"), []);
+        assert_eq!(warnings("x = 0b101 + 0x0B1 + 0xAbC + 007 + 1.5;"), []);
+    }
+
+    #[test]
+    fn a_number_is_as_far_as_the_compiler_reads_it() {
+        let read = |stmts: &str| {
+            let (_, diagnostics) = parse_str(&format!("name a; fn () {{ {stmts} }}"));
+            let said = diagnostics.into_iter().map(|x| {
+                assert_eq!(x.severity, DiagnosticSeverity::Warning, "{}", x.msg);
+                let rest = ": the compiler reads no more of it";
+                x.msg.strip_suffix(rest).unwrap_or_else(|| panic!("{}", x.msg)).to_string()
+            });
+            said.collect::<Vec<_>>()
+        };
+
+        // The hex digits that a number of any base takes are no part of a
+        // decimal one, and an exponent has no sign.
+        assert_eq!(read("x = 2ab;"), ["'2ab' is the number 2"]);
+        assert_eq!(read("x = 1e-5 + 12e;"), ["'1e' is the number 1", "'12e' is the number 12"]);
+        assert_eq!(read("x = 1.5e;"), ["'1.5e' is the number 1.5"]);
+        // A binary number is its own digits after the `b`, whatever else it
+        // has, and `x` is for hex after a 0.
+        assert_eq!(read("x = 0b1a + 3b1;"), ["'0b1a' is the number 1", "'3b1' is the number 1"]);
+        assert_eq!(read("x = 1x5 + 0B1F;"), ["'1x5' is the number 1", "'0B1F' is the number 0"]);
+
+        // An exponent is one with digits, and an `f` says what a number is
+        // anyway.
+        assert_eq!(read("x = 1e5 + 1.5e3 + 1.5f + 2F + 0x1e;"), [""; 0]);
     }
 
     #[test]
