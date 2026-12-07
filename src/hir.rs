@@ -10,6 +10,7 @@ pub mod constraint;
 pub mod decl;
 pub mod infer;
 pub mod lower;
+#[cfg(test)]
 pub mod printer;
 pub mod solve;
 pub mod ty;
@@ -213,7 +214,6 @@ hir_children! {
 
 #[derive(Debug, Clone)]
 pub struct BlockTypeItem {
-    pub blocktype_kind: u8,
     pub block: BlockId,
     pub node: ast::BlockTypeItem,
 }
@@ -726,6 +726,7 @@ impl UnaryOpKind {
 #[derive(Debug, Clone)]
 pub struct PostfixExpr {
     pub operand: ExprId,
+    #[cfg_attr(not(test), expect(dead_code))]
     pub op: PostfixOpKind,
     pub node: ast::PostfixExpr,
 }

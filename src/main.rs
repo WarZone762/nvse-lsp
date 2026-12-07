@@ -1,4 +1,4 @@
-#![feature(const_ops, const_trait_impl, debug_closure_helpers, gen_blocks, get_mut_unchecked)]
+#![feature(const_ops, const_trait_impl, gen_blocks, get_mut_unchecked)]
 
 mod ast;
 mod backend;

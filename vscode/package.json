@@ -3,7 +3,7 @@
     "publisher": "WarZone762",
     "version": "1.0.0",
     "engines": {
-        "vscode": "^1.81.0"
+        "vscode": "^1.82.0"
     },
     "main": "./dist/extension",
     "repository": "https://github.com/WarZone762/nvse-lsp",
@@ -58,6 +58,10 @@
             {
                 "id": "null",
                 "description": "Style for 'null'"
+            },
+            {
+                "id": "punctuation",
+                "description": "Style for brackets, ';' and '->'"
             }
         ],
         "semanticTokenScopes": [
@@ -69,6 +73,9 @@
                     ],
                     "null": [
                         "constant.language"
+                    ],
+                    "punctuation": [
+                        "punctuation"
                     ]
                 }
             }
@@ -80,7 +87,7 @@
         "esbuild": "npm run esbuild-base -- --sourcemap",
         "esbuild-watch": "npm run esbuild-base -- --sourcemap --watch",
         "tsc-compile": "tsc -b",
-        "lint": "eslint ./src --ext .js, .ts",
+        "lint": "eslint ./src --ext .js,.ts",
         "clean": "rm -rf ./out ./dist",
         "build-lsp": "cargo build --release && mkdir -p dist && cp ../target/release/nvse-lsp ./dist/",
         "pack": "vsce pack -o ./out/vscode-nvse-lsp.vsix && 7z a ./out/vscode-nvse-lsp.7z ./out/vscode-nvse-lsp.vsix",
@@ -91,7 +98,7 @@
     },
     "devDependencies": {
         "@types/node": "^20.11",
-        "@types/vscode": "^1.81",
+        "@types/vscode": "^1.82",
         "@typescript-eslint/eslint-plugin": "^7.1",
         "@typescript-eslint/parser": "^7.1",
         "@vscode/test-electron": "^2.1",

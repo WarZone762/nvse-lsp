@@ -3,6 +3,7 @@ use std::{iter, sync::Arc};
 use super::{Node, NodeOrToken, NodeOrTokenRef, Token};
 
 impl<'a> NodeOrTokenRef<'a> {
+    #[expect(dead_code)]
     pub fn siblings(&self) -> Option<impl Iterator<Item = &'a NodeOrToken> + 'a> {
         Some(self.parent()?.children.iter())
     }
@@ -13,6 +14,7 @@ impl<'a> NodeOrTokenRef<'a> {
         Some(&parent.children[idx.checked_sub(1)?])
     }
 
+    #[expect(dead_code)]
     pub fn next_sibling(&self) -> Option<&'a NodeOrToken> {
         let parent = self.parent()?;
         let idx = parent.children.iter().position(|x| NodeOrTokenRef::from(x) == *self)?;
@@ -59,6 +61,7 @@ impl Token {
         iter::successors(self.parent(), |x| x.parent())
     }
 
+    #[expect(dead_code)]
     pub fn next_token(&self) -> Option<&Token> {
         let mut r = NodeOrTokenRef::from(self);
         loop {

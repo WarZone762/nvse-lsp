@@ -141,7 +141,7 @@ impl<'a> LowerCtx<'a> {
     }
 
     fn block_type(&mut self, node: ast::BlockTypeItem) -> Option<BlockTypeItem> {
-        Some(BlockTypeItem { blocktype_kind: 0, block: self.block(node.block())?, node })
+        Some(BlockTypeItem { block: self.block(node.block())?, node })
     }
 
     fn stmt(&mut self, node: ast::Stmt) -> Option<StmtId> {

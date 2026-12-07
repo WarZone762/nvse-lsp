@@ -201,6 +201,7 @@ impl Parser {
         self.do_next(kind);
     }
 
+    #[expect(dead_code)]
     pub fn warn_and_next(&mut self, msg: &str) {
         self.push_event(Event::Diagnostic(
             msg.into(),
@@ -210,6 +211,7 @@ impl Parser {
         self.next_any();
     }
 
+    #[expect(dead_code)]
     pub fn warn(&mut self, msg: &str) {
         self.push_event(Event::Diagnostic(
             msg.into(),
@@ -353,15 +355,6 @@ impl CompletedMarker {
         *forward_parent = Some(new_pos.pos - self.pos);
         Some(new_pos)
     }
-
-    /// Extend `self` to the left until `m`
-    pub fn extend_to(self, p: &mut Parser, m: Marker) -> CompletedMarker {
-        let Event::Start(_, forward_parent) = &mut p.events[self.pos] else {
-            panic!("tried to extend_to a non-start Marker")
-        };
-        *forward_parent = Some(self.pos - m.pos);
-        self
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -394,6 +387,7 @@ impl Marker {
         CompletedMarker::new(self.pos, kind, height)
     }
 
+    #[expect(dead_code)]
     pub fn abandon(self, p: &mut Parser) {
         if self.pos == p.events.len() - 1 {
             let Event::Start(NodeKind::TOMBSTONE, None) = p.events.pop().unwrap() else {
@@ -532,6 +526,7 @@ pub mod test {
     }
 
     // strip node offset range on Windows because CRLF messes them up
+    #[cfg(target_os = "windows")]
     fn strip_range(string: &str) -> String {
         let mut buf = String::new();
         let mut chars = string.chars();

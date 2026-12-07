@@ -2032,10 +2032,8 @@ mod test {
 
     #[test]
     fn bodies_start_from_the_declared_type() {
-        let probes = probes(
-            "name a; ref v; begin GameMode { v = fn () -> 1; probe(v); } begin MenuMode { \
-             probe(v); }",
-        );
+        let probes =
+            probes("name a; ref v; GameMode { v = fn () -> 1; probe(v); } MenuMode { probe(v); }");
         assert_eq!(probes[0].0, lambda());
         assert_eq!(probes[1].0, Ty::ref_());
     }

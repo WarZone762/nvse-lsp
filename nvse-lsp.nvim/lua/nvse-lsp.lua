@@ -105,34 +105,23 @@ function M.setup(opts)
     vim.cmd("hi link @lsp.type.boolean @boolean")
     vim.cmd("hi link @lsp.type.null @constant.builtin")
 
-    local util = require("lspconfig.util")
-    local cmd = { "nvse-lsp", "--stdio" }
+    if vim.fn.has("nvim-0.11") == 0 then
+        error("nvse-lsp.nvim needs Neovim 0.11 or newer")
+    end
 
-    local default_config = {
-        default_config = {
-            cmd = cmd,
-            filetypes = { "nvsescript" },
-            root_dir = util.find_git_ancestor,
-            single_file_support = true,
-            handlers = {
-                ["nvse-lsp/ast"] = function(err, result, ctx, config)
-                    set_ast(result.uri, result.ast)
-                end
-            }
+    -- A file that is in no repository gets a server of its own, with no
+    -- workspace.
+    vim.lsp.config("nvse-lsp", vim.tbl_deep_extend("force", {
+        cmd = { "nvse-lsp" },
+        filetypes = { "nvsescript" },
+        root_markers = { ".git" },
+        handlers = {
+            ["nvse-lsp/ast"] = function(err, result, ctx)
+                set_ast(result.uri, result.ast)
+            end
         },
-        docs = {
-            description = [[
-    https://github.com/WarZone762/nvse-lsp
-    ]],
-            default_config = {
-                root_dir = [[util.find_git_ancestor]],
-            },
-        },
-    }
-
-    local configs = require("lspconfig.configs")
-    configs["nvse-lsp"] = default_config
-    configs["nvse-lsp"].setup(opts)
+    }, opts or {}))
+    vim.lsp.enable("nvse-lsp")
 
     api.nvim_create_user_command("NvseInspect", function()
         open_buf()

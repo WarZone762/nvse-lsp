@@ -32,7 +32,9 @@ ${PARSER}: ${GRAMMAR}/src/parser.c
 	mkdir -p ${@D}
 	${CC} -shared -fPIC -Os -I ${GRAMMAR}/src -o $@ $<
 
-# To run after a change of `grammar.js`. ABI 14 is the newest that Neovim 0.10
-# loads.
+# To run after a change of `grammar.js`. ABI 15 is the newest that Neovim 0.11
+# loads, which is the oldest Neovim that the plugin runs on. It takes a
+# `tree-sitter` CLI of 0.27 or newer: an older one wants a `tree-sitter.json`
+# for that ABI, and writes ABI 14 without it.
 generate-parser:
-	cd ${GRAMMAR} && tree-sitter generate --abi 14
+	cd ${GRAMMAR} && tree-sitter generate --abi 15

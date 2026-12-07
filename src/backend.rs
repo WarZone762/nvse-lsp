@@ -160,10 +160,7 @@ impl Backend {
         for file_id in analyzed {
             self.publish_diagnostics(&db.doc(file_id)).await;
         }
-        #[cfg(debug_assertions)]
-        self.client
-            .send_notification::<AstNotification>(AstNotificationParams::new(&db.doc(file_id)))
-            .await;
+        self.send_ast(&db.doc(file_id)).await;
     }
 
     pub async fn update_doc(
@@ -188,10 +185,16 @@ impl Backend {
         for file_id in analyzed {
             self.publish_diagnostics(&db.doc(file_id)).await;
         }
-        let doc = db.doc(file_id);
-        #[cfg(debug_assertions)]
-        self.client.send_notification::<AstNotification>(AstNotificationParams::new(&doc)).await;
+        self.send_ast(&db.doc(file_id)).await;
         Ok(())
+    }
+
+    /// The syntax tree of a document, which `:NvseInspect` of the Neovim
+    /// plugin shows. Only a debug build sends it.
+    async fn send_ast(&self, doc: &Doc<'_>) {
+        if cfg!(debug_assertions) {
+            self.client.send_notification::<AstNotification>(AstNotificationParams::new(doc)).await;
+        }
     }
 
     pub async fn publish_diagnostics(&self, doc: &Doc<'_>) {

@@ -115,7 +115,9 @@ impl Print for FnDeclItem {
 
 impl Print for BlockTypeItem {
     fn print(&self, p: &mut Printer<'_>) {
-        p.push(&self.blocktype_kind.to_string());
+        if let Some(blocktype) = self.node.blocktype() {
+            p.push(blocktype.text(&p.doc.text));
+        }
         p.push(" ");
         self.block.print(p);
     }

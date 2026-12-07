@@ -1,10 +1,12 @@
 #!/usr/bin/env sh
+set -eu
 
 BIN=./target/release/nvse-lsp
+CASES=test_data/new_compiler/cases
+ASTS=test_data/new_compiler/ast
 
-for file in $(find test_data/new_compiler/cases -type f -name "*.gek"); do
+find "$CASES" -type f -name '*.gek' | while IFS= read -r file; do
     echo "Generating AST for $file"
-    ast_file="${file/cases/ast}"
-    ast_file="${ast_file/\.gek/\.ast}"
-    ${BIN} generate-ast "$file" -o "$ast_file"
+    case=${file#"$CASES"/}
+    "$BIN" generate-ast "$file" -o "$ASTS/${case%.gek}.ast"
 done

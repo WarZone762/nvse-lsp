@@ -42,6 +42,7 @@ impl NodeOrToken {
         }
     }
 
+    #[expect(dead_code)]
     pub fn offset(&self) -> u32 {
         match self {
             Self::Node(x) => x.offset,
@@ -56,6 +57,7 @@ impl NodeOrToken {
         }
     }
 
+    #[expect(dead_code)]
     pub fn parent(&self) -> &Option<Weak<Node>> {
         match self {
             Self::Node(x) => &x.parent,
@@ -92,6 +94,7 @@ impl<'a> NodeOrTokenRef<'a> {
         }
     }
 
+    #[expect(dead_code)]
     pub fn offset(&self) -> u32 {
         match self {
             NodeOrTokenRef::Node(x) => x.offset,
@@ -99,6 +102,7 @@ impl<'a> NodeOrTokenRef<'a> {
         }
     }
 
+    #[expect(dead_code)]
     pub fn end(&self) -> u32 {
         match self {
             NodeOrTokenRef::Node(x) => x.end(),

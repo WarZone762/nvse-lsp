@@ -16,14 +16,6 @@ pub trait AstNode {
     fn syntax(&self) -> &Arc<Node>;
 }
 
-pub trait AstToken {
-    fn can_cast(kind: TokenKind) -> bool;
-    fn cast(syntax_node: Token) -> Option<Self>
-    where
-        Self: Sized;
-    fn syntax(&self) -> &Token;
-}
-
 #[derive(Debug, Clone)]
 pub struct AstChildren<'a, N> {
     inner: std::slice::Iter<'a, NodeOrToken>,
