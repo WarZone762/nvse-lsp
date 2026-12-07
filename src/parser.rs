@@ -1088,6 +1088,24 @@ pub mod test {
         let stmts = "ShowMessage(msg); ShowMessage(msg, 5); (ShowMessage(msg, x)); r = \
                      ShowMessage(msg, x); return ShowMessage(msg, x);";
         assert_eq!(crashes(stmts), [""; 0]);
+
+        assert_eq!(crashes("b = x in []; b = x not in [ ];"), ["[]", "[ ]"]);
+        // A list in parentheses is an array, which nothing is in when it is
+        // empty.
+        assert_eq!(crashes("b = x in ([]); b = x in [1]; b = x == [];"), [""; 0]);
+    }
+
+    #[test]
+    fn a_binary_number_has_its_prefix_in_lower_case() {
+        let warnings = |stmts: &str| {
+            let (_, diagnostics) = parse_str(&format!("name a; fn () {{ {stmts} }}"));
+            diagnostics.into_iter().map(|x| (x.severity, x.msg)).collect::<Vec<_>>()
+        };
+
+        let msg = "'0B101' is the number 0: a binary number starts with '0b', in lower case";
+        assert_eq!(warnings("x = 0B101;"), [(DiagnosticSeverity::Warning, msg.into())]);
+        // Another base, and the hex digits that a number of any base takes.
+        assert_eq!(warnings("x = 0b101 + 0x0B1 + 0B1F + 0B;"), []);
     }
 
     #[test]
@@ -1108,6 +1126,7 @@ pub mod test {
             "match (x) { _ -> { x = \"a\\q\"; } }",
             "ShowMessage(msg x);",
             "ShowMessage(msg, x)",
+            "b = x in [;",
         ] {
             let (_, diagnostics) = parse_str(&format!("name a; fn () {{ {stmts} }}"));
             assert!(!diagnostics.is_empty(), "{stmts}");

@@ -623,6 +623,9 @@ pub enum BinOpKind {
     Gt2,
     Colon,
     Colon2,
+    In,
+    /// `not in`.
+    NotIn,
     #[default]
     Unknown,
 }
@@ -659,6 +662,9 @@ impl BinOpKind {
             TokenKind::GT_2 => Self::Gt2,
             TokenKind::COLON => Self::Colon,
             TokenKind::COLON_2 => Self::Colon2,
+            TokenKind::IN_KW => Self::In,
+            // The first token of `not in`, which is all that starts with it.
+            TokenKind::NOT_KW => Self::NotIn,
             _ => Self::Unknown,
         }
     }

@@ -29,6 +29,10 @@ pub struct Database {
     /// The aliases of commands as they are spelled, by their keys in
     /// `globals`, where the symbols have the names of the commands.
     pub aliases: HashMap<String, String>,
+    /// The commands by their names and their aliases, as `globals` has them.
+    /// A script or an override of the same name doesn't hide a command here,
+    /// as it doesn't from NVSE's compiler.
+    pub commands: HashMap<String, Command>,
     pub globals_dbs: Arena<GlobalsDatabase>,
     pub globals_db_name_map: HashMap<String, GlobalsDatabaseId>,
     unknown_uses: HashMap<String, usize>,
@@ -43,6 +47,7 @@ impl Database {
             files: vec![],
             globals: HashMap::new(),
             aliases: HashMap::new(),
+            commands: HashMap::new(),
             globals_dbs: Arena::new(),
             globals_db_name_map: HashMap::new(),
             unknown_uses: HashMap::new(),
@@ -101,33 +106,39 @@ impl Database {
     }
 
     pub fn load_functions(&mut self) {
+        // The game's commands and xNVSE's are in every load order, and the
+        // ones of a plugin are in those that have the plugin: whether one
+        // adds the commands of a file is what goes after its name.
         macro_rules! load_fns {
-            ($name:literal) => {
+            ($name:literal, $is_plugin:literal) => {
                 let data = include_str!(concat!("../resources/functions/", $name, ".json"));
                 let forms = serde_json::from_str::<Vec<FnData>>(data).unwrap();
 
                 let db = self.add_globals_db($name);
-                for f in forms {
+                for f in forms.into_iter().filter(|x| x.name != NO_COMMAND) {
                     let name = f.name.clone();
+                    let command = Command { name: name.clone(), source: db, is_plugin: $is_plugin };
                     if let Some(alias) = &f.alias {
                         self.globals.insert(fold_name(alias), Symbol::Global(db, name.clone()));
                         self.aliases.insert(fold_name(alias), alias.clone());
+                        self.commands.insert(fold_name(alias), command.clone());
                     }
+                    self.commands.insert(fold_name(&name), command);
                     self[db].add_fn(f.into());
                     self.globals.insert(fold_name(&name), Symbol::Global(db, name));
                 }
             };
         }
 
-        load_fns!("Base game");
-        load_fns!("JIP LN NVSE");
-        load_fns!("JohnnyGuitarNVSE");
-        load_fns!("kNVSE");
-        load_fns!("lStewieAl's Tweaks");
-        load_fns!("MCM Extensions");
-        load_fns!("NVSE");
-        load_fns!("ShowOffNVSE Plugin");
-        load_fns!("ttw_nvse");
+        load_fns!("Base game", false);
+        load_fns!("JIP LN NVSE", true);
+        load_fns!("JohnnyGuitarNVSE", true);
+        load_fns!("kNVSE", true);
+        load_fns!("lStewieAl's Tweaks", true);
+        load_fns!("MCM Extensions", true);
+        load_fns!("NVSE", false);
+        load_fns!("ShowOffNVSE Plugin", true);
+        load_fns!("ttw_nvse", true);
 
         let overrides = self.add_globals_db("Overrides");
         for mut decl in decl::overrides() {
@@ -151,6 +162,25 @@ impl Database {
             {
                 *db = overrides;
             }
+        }
+    }
+
+    /// Whether a plugin has a form of this name, or the workspace a script.
+    /// A command of the same name hides the form in `globals`.
+    pub fn has_form(&self, name: &str) -> bool {
+        match self.globals.get(&fold_name(name)) {
+            Some(Symbol::Local(..)) => true,
+            Some(Symbol::Global(gdb_id, name)) if !self[*gdb_id].fns.contains_key(name) => {
+                self[*gdb_id].get(name).is_some()
+            }
+            // There are few such commands, and far fewer are looked up here.
+            Some(Symbol::Global(..)) => {
+                let has_form = |x: &GlobalsDatabase| {
+                    x.from_plugin && x.type_map.keys().any(|x| x.eq_ignore_ascii_case(name))
+                };
+                self.globals_dbs.values().any(has_form)
+            }
+            None => false,
         }
     }
 
@@ -479,6 +509,26 @@ pub struct FileData {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FileId(pub usize);
 
+/// A command, and where it comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Command {
+    /// The name of the command, which its alias is another name of.
+    pub name: String,
+    /// What has the command: the game, xNVSE or a plugin.
+    pub source: GlobalsDatabaseId,
+    /// A plugin adds the command, which a load order might not have. The
+    /// game and xNVSE have theirs in every one.
+    pub is_plugin: bool,
+}
+
+/// The name that a plugin gave the command it keeps for an opcode whose own
+/// command is gone, which does nothing. JIP LN NVSE registers its ones as
+/// `NONE` by now, which is what its declarations here have. Those of another
+/// plugin that still have this name are left out: what the plugin registers
+/// today is not known, and a load order has no command of this name unless
+/// its plugins are old ones.
+const NO_COMMAND: &str = "EmptyCommand";
+
 /// The key of a global name. Commands, forms and scripts are case-insensitive,
 /// unlike variables.
 pub fn fold_name(name: &str) -> String {
@@ -557,6 +607,62 @@ mod test {
         db.update_doc_text(file, "name GetSelfHelper;".into());
         assert!(is_command(&db));
         assert!(matches!(db.globals.get("getselfhelper"), Some(Symbol::Local(..))));
+    }
+
+    #[test]
+    fn a_command_keeps_where_it_comes_from() {
+        let mut db = Database::new();
+        db.load_functions();
+        let from = |db: &Database, name: &str| {
+            let command = &db.commands[name];
+            (command.name.clone(), db[command.source].name.clone(), command.is_plugin)
+        };
+        assert_eq!(from(&db, "getself"), ("GetSelf".into(), "Base game".into(), false));
+        // An alias is a name of its command, and an override is the command
+        // that it is of.
+        assert_eq!(from(&db, "r"), ("Rand".into(), "NVSE".into(), false));
+        assert_eq!(from(&db, "typeof"), ("TypeOf".into(), "NVSE".into(), false));
+        assert_eq!(from(&db, "getlsx"), ("GetLeftStickX".into(), "JIP LN NVSE".into(), true));
+
+        // A script of the name hides the command from the scripts that call
+        // it, and no command from the compiler.
+        add_doc(&mut db, "a", "name GetSelf; fn () {}");
+        assert_eq!(from(&db, "getself").1, "Base game");
+    }
+
+    #[test]
+    fn a_command_for_an_opcode_without_one_has_the_name_it_is_registered_with() {
+        let mut db = Database::new();
+        db.load_functions();
+        assert!(!db.commands.contains_key("emptycommand"));
+        assert!(!db.globals.contains_key("emptycommand"));
+        assert!(db.globals_dbs.values().all(|x| !x.fns.contains_key(NO_COMMAND)));
+
+        // JIP LN NVSE has a command of this name for each of its opcodes that
+        // have no other one, and it is a command like any other.
+        let command = &db.commands["none"];
+        assert_eq!((command.name.as_str(), command.is_plugin), ("NONE", true));
+        assert_eq!(db[command.source].name, "JIP LN NVSE");
+        assert!(
+            matches!(db.globals.get("none"), Some(Symbol::Global(id, _)) if *id == command.source)
+        );
+    }
+
+    #[test]
+    fn a_form_is_found_under_a_command_of_its_name() {
+        let mut db = Database::new();
+        db.load_json();
+        // An idle of the game, which a command has the name of.
+        assert!(db.commands.contains_key("startcannibal"));
+        assert!(db.has_form("StartCannibal") && db.has_form("startcannibal"));
+        assert!(db.has_form("Player") && db.has_form("VNPCFollowers"));
+        assert!(!db.has_form("GetSelf") && !db.has_form("NoSuchForm"));
+
+        add_doc(&mut db, "a", "name MyScript; fn () { MyGlobal = 1; }");
+        for _ in db.analyze_workspace() {}
+        assert!(db.has_form("myscript"));
+        // A name that is only used is one that nothing is known of.
+        assert!(!db.has_form("MyGlobal"));
     }
 
     #[test]

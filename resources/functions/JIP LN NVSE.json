@@ -217,7 +217,7 @@
     "reqRef": false
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -256,7 +256,7 @@
     "reqRef": false
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -745,7 +745,7 @@
     "reqRef": true
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -2239,7 +2239,7 @@
     "reqRef": false
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -2264,7 +2264,7 @@
     "desc": "|DEPRECATED|"
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -2289,7 +2289,7 @@
     "desc": "|DEPRECATED|"
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -3462,7 +3462,7 @@
     "reqRef": false
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -3642,7 +3642,7 @@
     "reqRef": false
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -3795,7 +3795,7 @@
     "reqRef": false
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -3888,7 +3888,7 @@
     "reqRef": false
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -3978,7 +3978,7 @@
     "reqRef": false
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -4003,7 +4003,7 @@
     "desc": "|DEPRECATED|"
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -4485,7 +4485,7 @@
     "reqRef": false
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -4926,7 +4926,7 @@
     "reqRef": true
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -5163,7 +5163,7 @@
     "reqRef": false
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -5188,7 +5188,7 @@
     "desc": "|DEPRECATED|"
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -10008,7 +10008,7 @@
     "reqRef": true
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -11311,7 +11311,7 @@
     "reqRef": true
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -11336,7 +11336,7 @@
     "desc": "|DEPRECATED|"
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -11989,7 +11989,7 @@
     "reqRef": false
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -12014,7 +12014,7 @@
     "desc": "|DEPRECATED|"
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -12039,7 +12039,7 @@
     "desc": "|DEPRECATED|"
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -12248,7 +12248,7 @@
     "reqRef": true
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -12273,7 +12273,7 @@
     "desc": "|DEPRECATED|"
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -15733,7 +15733,7 @@
     "reqRef": true
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -16836,7 +16836,7 @@
     "reqRef": true
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -18117,7 +18117,7 @@
     "reqRef": false
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -18621,7 +18621,7 @@
     "reqRef": false
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -19277,7 +19277,7 @@
     "reqRef": false
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -19302,7 +19302,7 @@
     "desc": "|DEPRECATED|"
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -20536,7 +20536,7 @@
     "reqRef": false
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",
@@ -21442,7 +21442,7 @@
     "reqRef": true
   },
   {
-    "name": "EmptyCommand",
+    "name": "NONE",
     "params": [
       {
         "type": "Integer",

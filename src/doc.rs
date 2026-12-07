@@ -57,6 +57,7 @@ impl Doc<'_> {
         let types = self.type_diagnostics.iter().map(move |d| Diagnostic {
             range: range(d.offset, d.len),
             severity: Some(match d.source {
+                _ if d.is_warning => DiagnosticSeverity::Warning,
                 DeclSource::User | DeclSource::Override => DiagnosticSeverity::Error,
                 // The bundled declarations have known mistakes.
                 DeclSource::Bundled => DiagnosticSeverity::Warning,

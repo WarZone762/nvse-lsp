@@ -17,13 +17,14 @@ use super::{
 use crate::{
     doc::Doc,
     game_data::{FormType, form_sets},
-    syntax_node::BlockParam,
+    syntax_node::{BlockParam, Node},
 };
 
 pub fn infer(doc: &Doc<'_>) -> InferResult {
     let mut ctx = InferCtx::new(doc);
     ctx.find_writes(HirNode::Script(doc.file_id), None);
     ctx.script(&doc.hir);
+    ctx.command_names();
     ctx.into_result()
 }
 
@@ -103,6 +104,17 @@ enum NameBinding {
     /// A declared function, which never gets a type variable.
     Fn(FnDeclRef),
     Unknown,
+}
+
+/// What NVSE's compiler takes an expression for before anything runs, as far
+/// as its checks tell these apart. An element of an array is one whatever is
+/// in it, and what is in it is an array to the compiler once it is in a
+/// variable of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StaticTy {
+    String,
+    Array,
+    Element,
 }
 
 /// The type variables of a generic function at one call.
@@ -211,6 +223,70 @@ impl<'a> InferCtx<'a> {
         let block_type = node.node.blocktype().map(|x| x.text(&self.doc.text).to_lowercase());
         if let Some(BlockParam::Form { .. }) = block_type.and_then(|x| BlockParam::of(&x)) {
             self.upper_bound(&expr_ty, Ty::ref_());
+            self.block_form(param);
+        }
+    }
+
+    /// NVSE looks the name after the `::` of a block up among the forms and
+    /// nowhere else, and its compiler crashes when it finds none. Whether a
+    /// load order has a form is not known here, but a name that is a variable
+    /// or a command is likely meant to be what it is not.
+    fn block_form(&mut self, param: ExprId) {
+        let Expr::NameRef(name_ref) = param.lookup(self.script_db) else { return };
+        let db = self.doc.db;
+        let name = &name_ref.name;
+        if db.has_form(name) {
+            return;
+        }
+
+        let script = self.script_db.scope(self.doc.hir.node.syntax());
+        let what = if script.is_some_and(|x| x.map.contains_key(name)) {
+            "a variable of the script".to_string()
+        } else if let Some(command) = db.commands.get(&fold_name(name)) {
+            format!("a command from {}", db[command.source].name)
+        } else {
+            return;
+        };
+        let msg = format!(
+            "'{name}' is {what}, and the parameter of a block is the name of a form: xNVSE's \
+             compiler crashes when no form has the name"
+        );
+        self.warn(name_ref.node.syntax(), msg);
+    }
+
+    /// A variable can't have the name of a command, or of the alias of one:
+    /// NVSE's compiler takes the name for the command, whatever declares it.
+    /// That goes for a function that a statement declares, which is a
+    /// variable, and not for the name of a matched value, which the compiler
+    /// has another one for.
+    ///
+    /// The game's commands and xNVSE's are in every load order, and their
+    /// names here are the ones that the compiler objects to, all of them. A
+    /// plugin has its commands where it is loaded.
+    fn command_names(&mut self) {
+        let (db, script_db) = (self.doc.db, self.script_db);
+        let fns = script_db.stmts.iter().filter_map(|x| match x {
+            Stmt::FnDecl(x) => x.name,
+            _ => None,
+        });
+
+        for name_id in script_db.var_decls.iter().map(|x| x.name).chain(fns) {
+            let Name { name, node } = name_id.lookup(script_db);
+            let Some(command) = db.commands.get(&fold_name(name)) else { continue };
+
+            let mut msg = format!(
+                "Variable name '{name}' conflicts with a command with the same name, from {}",
+                db[command.source].name
+            );
+            let is_alias = !command.name.eq_ignore_ascii_case(name);
+            let alias = is_alias.then(|| format!("it is another name of '{}'", command.name));
+            let plugin = "the script doesn't compile where that plugin is loaded";
+            let plugin = command.is_plugin.then(|| plugin.to_string());
+            let notes = [alias, plugin].into_iter().flatten().join(", and ");
+            if !notes.is_empty() {
+                msg += &format!(": {notes}");
+            }
+            self.report_at(node.syntax(), msg, DeclSource::User, command.is_plugin);
         }
     }
 
@@ -444,7 +520,7 @@ impl<'a> InferCtx<'a> {
         }
 
         self.stable_loop(|ctx| {
-            let guards = node.cond.map(|x| ctx.cond(x)).unwrap_or_default();
+            let guards = node.cond.map(|x| ctx.loop_cond(x, "a 'for'")).unwrap_or_default();
             let exit = ctx.env.clone();
             let exit = ctx.narrowed(exit, &guards.on_false);
             ctx.env = ctx.narrowed(ctx.env.clone(), &guards.on_true);
@@ -458,7 +534,7 @@ impl<'a> InferCtx<'a> {
 
     fn stmt_for_range(&mut self, node: &ForRangeStmt) {
         let iterable = self.expr(node.iterable);
-        let target = Ty::ref_().union(&array_or_string());
+        let target = self.iterable_of(&node.pat);
         self.upper_bound(&iterable, target.clone());
         self.check_operand(node.iterable, &iterable, &target);
         let elem = element_of(&iterable);
@@ -481,6 +557,35 @@ impl<'a> InferCtx<'a> {
             let state = ctx.loop_body(node.block);
             ctx.loop_exit(exit, state)
         });
+    }
+
+    /// What a `for ... in` goes over. A variable without brackets is the one
+    /// of NVSE's `foreach`, which is an iterator over an array, a character
+    /// of a string or an item of a container, and of the type that each of
+    /// them is. A number is none of them, whatever the loop goes over.
+    fn iterable_of(&mut self, pat: &Pat) -> Ty {
+        let any = Ty::ref_().union(&array_or_string());
+        let Pat::VarDecl(var_decl) = pat else { return any };
+        let var_decl = var_decl.lookup(self.script_db);
+
+        match var_decl.decl_type {
+            VarDeclType::Array => Ty::any_array(),
+            VarDeclType::String => Ty::string(),
+            VarDeclType::Ref => Ty::ref_(),
+            VarDeclType::Int | VarDeclType::Double | VarDeclType::Float => {
+                let ty = var_decl.node.type_().map(|x| x.text(&self.doc.text).to_string());
+                let name = &var_decl.name.lookup(self.script_db).name;
+                let msg = format!(
+                    "A 'for ... in' without brackets takes an 'array', a 'string' or a 'ref' \
+                     variable, and no number: 'for ([{} {name}] in ...)' is the loop over the \
+                     values of an array",
+                    ty.unwrap_or_default()
+                );
+                self.report_at(var_decl.node.syntax(), msg, DeclSource::User, false);
+                any
+            }
+            VarDeclType::Unknown => any,
+        }
     }
 
     fn iterator_pat(&mut self, node: &Pat, elem: &ExprTy) {
@@ -544,7 +649,7 @@ impl<'a> InferCtx<'a> {
 
     fn stmt_while(&mut self, node: &WhileStmt) {
         self.stable_loop(|ctx| {
-            let guards = ctx.cond(node.cond);
+            let guards = ctx.loop_cond(node.cond, "a 'while'");
             let exit = ctx.env.clone();
             let exit = ctx.narrowed(exit, &guards.on_false);
             ctx.env = ctx.narrowed(ctx.env.clone(), &guards.on_true);
@@ -556,6 +661,67 @@ impl<'a> InferCtx<'a> {
     fn cond(&mut self, node: ExprId) -> Guards {
         self.expr(node);
         self.guards(node)
+    }
+
+    fn loop_cond(&mut self, node: ExprId, of: &str) -> Guards {
+        let guards = self.cond(node);
+        self.compared_cond(node, of);
+        guards
+    }
+
+    /// Reports a condition that NVSE has no boolean to compare with. The
+    /// condition of a loop and of a `?:` is compared with one, where the one
+    /// of an `if` is converted to one, and neither a string nor an array
+    /// compares with a boolean.
+    fn compared_cond(&mut self, node: ExprId, of: &str) {
+        let what = match self.static_ty(node) {
+            Some(StaticTy::String) => "a string",
+            Some(StaticTy::Array) => "an array",
+            Some(StaticTy::Element) | None => return,
+        };
+        let msg = format!(
+            "The condition of {of} can't be {what}: unlike the one of an 'if', it takes a number \
+             or a form"
+        );
+        self.report(node, msg, DeclSource::User);
+    }
+
+    /// What the compiler takes an expression for, where that is all it goes
+    /// by: an expression that evaluates to a string is no string to it, and
+    /// one that it takes for a string is one whatever it evaluates to.
+    ///
+    /// Only what the script says alone is here. A call is what the command
+    /// returns, which the plugin that has it says.
+    fn static_ty(&self, node: ExprId) -> Option<StaticTy> {
+        Some(match node.lookup(self.script_db) {
+            Expr::Paren(x) => self.static_ty(x.expr)?,
+            // A `?:` is what its first branch is.
+            Expr::Ternary(x) => self.static_ty(x.true_expr?)?,
+            Expr::NameRef(x) => match self.declared.get(&x.decl?)? {
+                ty if *ty == Ty::string() => StaticTy::String,
+                ty if *ty == Ty::any_array() => StaticTy::Array,
+                _ => return None,
+            },
+            Expr::Str(_) => StaticTy::String,
+            Expr::Unary(x) if x.op == UnaryOpKind::Dollar => StaticTy::String,
+            Expr::LitArr(_) | Expr::LitMap(_) => StaticTy::Array,
+            Expr::Subscript(x) => {
+                let is_slice = matches!(
+                    x.subscript.lookup(self.script_db),
+                    Expr::Bin(x) if x.op == BinOpKind::Colon
+                );
+                match self.static_ty(x.lhs)? {
+                    // A slice of an array is an array, and an element of it
+                    // is anything.
+                    StaticTy::Array if is_slice => StaticTy::Array,
+                    StaticTy::Array => StaticTy::Element,
+                    // A character of a string is a string, like a slice.
+                    StaticTy::String => StaticTy::String,
+                    StaticTy::Element => return None,
+                }
+            }
+            _ => return None,
+        })
     }
 
     fn guards(&self, node: ExprId) -> Guards {
@@ -730,10 +896,20 @@ impl<'a> InferCtx<'a> {
     }
 
     fn report(&mut self, node: ExprId, msg: String, source: DeclSource) {
-        let Some(ast) = node.node(self.script_db).map(|x| x.syntax().clone()) else { return };
+        if let Some(syntax) = node.node(self.script_db).map(|x| x.syntax().clone()) {
+            self.report_at(&syntax, msg, source, false);
+        }
+    }
+
+    /// Reports what is likely a mistake, and still might compile.
+    fn warn(&mut self, syntax: &Node, msg: String) {
+        self.report_at(syntax, msg, DeclSource::User, true);
+    }
+
+    fn report_at(&mut self, syntax: &Node, msg: String, source: DeclSource, is_warning: bool) {
         if self.quiet == 0 {
-            let (offset, len) = (ast.offset, ast.end() - ast.offset);
-            self.diagnostics.push(TypeDiagnostic { msg, offset, len, source });
+            let (offset, len) = (syntax.offset, syntax.end() - syntax.offset);
+            self.diagnostics.push(TypeDiagnostic { msg, offset, len, source, is_warning });
         }
     }
 
@@ -894,9 +1070,22 @@ impl<'a> InferCtx<'a> {
             BinOpKind::Eq2 | BinOpKind::ExclamationEq => {
                 let lhs = self.expr(node.lhs);
                 let rhs = self.expr(node.rhs);
-                self.upper_bound(&lhs, equality_operand(&rhs.ty));
-                self.upper_bound(&rhs, equality_operand(&lhs.ty));
-                self.check_operator(id, equality_is_valid(&lhs.ty, &rhs.ty), &lhs, &rhs);
+                self.equality(id, &lhs, &rhs);
+                ExprTy::from(Ty::bool_())
+            }
+            BinOpKind::In | BinOpKind::NotIn => {
+                let lhs = self.expr(node.lhs);
+                match node.rhs.lookup(self.script_db) {
+                    // The values of a list in brackets are compared with the
+                    // left side one by one, and no array is made of them.
+                    Expr::LitArr(list) => {
+                        for value in &list.exprs {
+                            let rhs = self.expr(*value);
+                            self.equality(*value, &lhs, &rhs);
+                        }
+                    }
+                    _ => self.searched_array(node.rhs),
+                }
                 ExprTy::from(Ty::bool_())
             }
             BinOpKind::Lt | BinOpKind::LtEq | BinOpKind::Gt | BinOpKind::GtEq => {
@@ -934,6 +1123,40 @@ impl<'a> InferCtx<'a> {
                 ExprTy::any()
             }
         }
+    }
+
+    /// What `==` and `!=` take for operands, and an `in [...]` for each of
+    /// its values next to its left side.
+    fn equality(&mut self, id: ExprId, lhs: &ExprTy, rhs: &ExprTy) {
+        self.upper_bound(lhs, equality_operand(&rhs.ty));
+        self.upper_bound(rhs, equality_operand(&lhs.ty));
+        self.check_operator(id, equality_is_valid(&lhs.ty, &rhs.ty), lhs, rhs);
+    }
+
+    /// The right side of an `in` without a list, which is an array. It is all
+    /// that follows the `in`, whatever binds looser than it: the `b && c` of
+    /// `a in b && c`, which is no array.
+    fn searched_array(&mut self, node: ExprId) {
+        let expr_ty = self.expr(node);
+        let target = Ty::any_array();
+        self.upper_bound(&expr_ty, target.clone());
+        // An element is anything to the compiler, and so no array for it to
+        // search, even when it holds one.
+        if self.static_ty(node) == Some(StaticTy::Element) {
+            let msg = "An 'in' doesn't take an element of an array for its right side, even one \
+                       that is an array: put it in an 'array' variable first";
+            return self.report(node, msg.into(), DeclSource::User);
+        }
+        if expr_ty.ty.reaches(&target, Target::Value) {
+            return;
+        }
+
+        let mut msg = format!("Cannot convert from {} to {target}", expr_ty.ty);
+        if matches!(node.lookup(self.script_db), Expr::Bin(_) | Expr::Ternary(_)) {
+            msg += ": the right side of an 'in' is all that follows it, unless the 'in' and its \
+                    operands are in parentheses";
+        }
+        self.report(node, msg, expr_ty.source);
     }
 
     fn arithmetic(
@@ -1058,6 +1281,7 @@ impl<'a> InferCtx<'a> {
 
     fn expr_ternary(&mut self, node: &TernaryExpr, id: ExprId) -> ExprTy {
         let cond = self.expr(node.cond);
+        self.compared_cond(node.cond, "a '?:'");
         let guards = self.guards(node.cond);
         let pre = self.env.clone();
         self.env = self.narrowed(pre.clone(), &guards.on_true);
@@ -1084,16 +1308,64 @@ impl<'a> InferCtx<'a> {
     fn expr_field(&mut self, node: &FieldExpr) -> ExprTy {
         let lhs = self.expr(node.lhs);
         self.upper_bound(&lhs, Ty::ref_());
-        self.check_operand(node.lhs, &lhs, &Ty::ref_());
-        let Expr::NameRef(name) = node.field.lookup(self.script_db) else {
-            return ExprTy::any();
+        let field = match node.field.lookup(self.script_db) {
+            Expr::NameRef(x) => Some(x),
+            _ => None,
         };
+        // What is no name of a form has one error, and not another one for
+        // being no form.
+        if !self.member_access(node, field) {
+            self.check_operand(node.lhs, &lhs, &Ty::ref_());
+        }
+        let Some(name) = field else { return ExprTy::any() };
 
         let base = self.doc.field_base(node.lhs, &lhs);
         let expr_ty = ExprTy::new(Ty::Any, base.and_then(|x| x.field(&name.name)));
         self.inferred.insert(node.field, expr_ty.clone());
 
         expr_ty
+    }
+
+    /// Reports a `.` without a call that NVSE has no variable for, and returns
+    /// whether its left side is why.
+    ///
+    /// The `.` reads a variable of the script of a form, and NVSE takes the
+    /// form by its name: a quest, or a persistent reference. A variable that
+    /// holds one is no name of it, and neither is any other expression. Nor
+    /// does a script have a variable with the name of a command that the
+    /// compiler knew, so that the name of one after the `.` is a call without
+    /// its parentheses, unless the command is newer than the script.
+    fn member_access(&mut self, node: &FieldExpr, field: Option<&NameRef>) -> bool {
+        let variable = match node.lhs.lookup(self.script_db) {
+            Expr::NameRef(x) if x.decl.is_none() => None,
+            Expr::NameRef(x) => Some(Some(&x.name)),
+            Expr::Field(_) | Expr::Call(_) | Expr::Paren(_) => Some(None),
+            // The parser has an error for a `.` after anything else.
+            _ => return false,
+        };
+        // A plugin might not be loaded, and its commands not be any.
+        let db = self.doc.db;
+        let command = field.and_then(|x| {
+            Some((x, db.commands.get(&fold_name(&x.name)).filter(|x| !x.is_plugin)?))
+        });
+
+        if let Some((field, command)) = command {
+            let (name, source) = (&field.name, &db[command.source].name);
+            let msg = format!(
+                "'{name}' is a command from {source}, and a call takes parentheses: '{name}()'"
+            );
+            self.report_at(field.node.syntax(), msg, DeclSource::User, variable.is_none());
+        } else if let Some(variable) = variable {
+            let mut msg = "Member access not valid here: the left side of '.' must be the name of \
+                           a form or of a persistent reference"
+                .to_string();
+            if let Some(name) = variable {
+                msg += &format!(", and '{name}' is a variable");
+            }
+            self.report(node.lhs, msg, DeclSource::User);
+        }
+
+        variable.is_some()
     }
 
     fn expr_subscript(&mut self, node: &SubscriptExpr) -> ExprTy {
@@ -1452,6 +1724,12 @@ impl<'a> InferCtx<'a> {
 
         for expr in &node.exprs {
             let expr_ty = self.expr(*expr);
+            // A pair is what a map is made of, and an array has none.
+            if !expr_ty.ty.is_never() && expr_ty.ty.is_subset(&Ty::pair(Ty::Any, Ty::Any)) {
+                let msg =
+                    "A pair can't be an element of an array: a map is in braces, as in '{1::2}'";
+                self.report(*expr, msg.into(), expr_ty.source);
+            }
             self.sink(&expr_ty, tv.elem());
         }
 
@@ -1532,6 +1810,19 @@ impl<'a> InferCtx<'a> {
 
     fn name_ref(&mut self, node: &NameRef) -> ExprTy {
         let binding = self.binding(node);
+        // Only `0x` makes a hex number of the digits after it. With `0X`
+        // they are a name, like any digits with another letter after them.
+        let is_hex = |x: &str| !x.is_empty() && x.bytes().all(|x| x.is_ascii_hexdigit());
+        if matches!(binding, NameBinding::Unknown)
+            && node.name.strip_prefix("0X").is_some_and(is_hex)
+        {
+            let msg = format!(
+                "'{}' is a name, and no number: a hex number starts with '0x', in lower case",
+                node.name
+            );
+            self.warn(node.node.syntax(), msg);
+        }
+
         self.binding_ty(&binding, node)
     }
 
@@ -1777,7 +2068,8 @@ pub struct InferResult {
     diagnostics: Vec<TypeDiagnostic>,
 }
 
-/// A value that can't reach where it's used.
+/// A value that can't reach where it's used, or anything else that the
+/// compiler has against a script that parses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeDiagnostic {
     pub msg: String,
@@ -1785,6 +2077,9 @@ pub struct TypeDiagnostic {
     pub len: u32,
     /// The least trusted declaration behind the error.
     pub source: DeclSource,
+    /// The script might still compile, or does where the server can't know
+    /// it. It is a warning then, whatever it rests on.
+    pub is_warning: bool,
 }
 
 impl InferResult {
@@ -1802,7 +2097,7 @@ impl InferResult {
 mod test {
     use std::{fs, path::Path};
 
-    use tower_lsp_server::gen_lsp_types::{Message, TextDocumentItem, Uri};
+    use tower_lsp_server::gen_lsp_types::{DiagnosticSeverity, Message, TextDocumentItem, Uri};
 
     use super::*;
     use crate::hir::{
@@ -2223,18 +2518,345 @@ mod test {
         diagnostics(&body(stmts))
     }
 
+    /// What the client is told of the statements of a function, with the
+    /// severity of each.
+    fn published(db: &mut Database, text: &str) -> Vec<(DiagnosticSeverity, String)> {
+        let file_id = add_doc(db, "test", text);
+        for _ in db.analyze_workspace() {}
+        let doc = db.doc(file_id);
+        doc.diagnostics()
+            .map(|x| {
+                let Message::String(msg) = x.message else { panic!("{:?}", x.message) };
+                (x.severity.unwrap(), msg)
+            })
+            .collect()
+    }
+
+    fn warnings(text: &str) -> Vec<String> {
+        let mut db = Database::new();
+        db.load_functions();
+        let is_warning = |x: &(DiagnosticSeverity, String)| {
+            assert_eq!(x.0, DiagnosticSeverity::Warning, "{}", x.1);
+        };
+        published(&mut db, text).into_iter().inspect(is_warning).map(|x| x.1).collect()
+    }
+
+    const NO_NUMBER: &str = "A 'for ... in' without brackets takes an 'array', a 'string' or a \
+                             'ref' variable, and no number";
+
+    #[test]
+    fn a_loop_variable_without_brackets_is_no_number() {
+        let errors = errors("for (int v in t) {} for (double v in t) {} for (bool v in t) {}");
+        assert_eq!(errors.len(), 3);
+        assert!(errors.iter().all(|x| x.0.starts_with(NO_NUMBER) && x.1 == DeclSource::User));
+        assert!(
+            errors[1]
+                .0
+                .ends_with("'for ([double v] in ...)' is the loop over the values of an array")
+        );
+        // Whatever the loop goes over.
+        let stmts =
+            "array t; string s; for (float v in t) {} for (int v in s) {} for (int v in 5) {}";
+        assert_eq!(
+            super::test::errors(stmts).iter().filter(|x| x.0.starts_with(NO_NUMBER)).count(),
+            3
+        );
+
+        assert_eq!(super::test::errors("for ([int v] in t) {} for ([int k, float v] in t) {}"), []);
+    }
+
+    #[test]
+    fn a_loop_variable_without_brackets_goes_over_its_own_type() {
+        let decls = "array t; string s; ref rf;";
+        let errors = |stmts: &str| errors(&format!("{decls} {stmts}"));
+
+        let stmts = "for (array i in t) {} for (string c in s) {} for (ref i in rf) {}";
+        assert_eq!(errors(stmts), []);
+        // An element of an array is whatever is in the array, and so is a
+        // name that nothing declares.
+        let stmts = "for (array i in t[0]) {} for (string c in t[0]) {} for (ref i in t[0]) {}";
+        assert_eq!(errors(stmts), []);
+        assert_eq!(errors("for (array i in u) {} for (string c in v) {} for (ref i in w) {}"), []);
+
+        let msg = |from: &str, to: &str| {
+            (format!("Cannot convert from {from} to {to}"), DeclSource::User)
+        };
+        assert_eq!(errors("for (string c in t) {}"), [msg("array", "string")]);
+        assert_eq!(errors("for (ref i in t) {}"), [msg("array", "ref")]);
+        assert_eq!(errors("for (array i in s) {}"), [msg("string", "array")]);
+        assert_eq!(errors("for (ref i in s) {}"), [msg("string", "ref")]);
+        assert_eq!(errors("for (array i in rf) {}"), [msg("ref", "array")]);
+        assert_eq!(errors("for (string c in rf) {}"), [msg("ref", "string")]);
+        // What a command returns is as its declaration has it.
+        assert_eq!(errors("for (array i in GetSelf()) {}")[0].1, DeclSource::Bundled);
+    }
+
+    #[test]
+    fn a_loop_variable_without_brackets_bounds_what_it_goes_over() {
+        let constraints = constraints(&body("for (string c in u) {} for (array i in v) {}"));
+        assert!(constraints.contains(&Constraint::Upper(TyVar::global("u"), Ty::string())));
+        assert!(constraints.contains(&Constraint::Upper(TyVar::global("v"), Ty::any_array())));
+    }
+
+    #[test]
+    fn an_array_has_no_pairs() {
+        let msg = "A pair can't be an element of an array: a map is in braces, as in '{1::2}'";
+        // How many of them an array has, with no other error.
+        let pairs = |stmts: &str| {
+            let errors = errors(stmts);
+            assert!(errors.iter().all(|x| x.0 == msg && x.1 == DeclSource::User), "{errors:?}");
+            errors.len()
+        };
+        assert_eq!(pairs("array t = [1::2, 3::4];"), 2);
+        assert_eq!(pairs("array t = [1, (\"k\"::2)];"), 1);
+        assert_eq!(pairs("array t = [c ? 1::2 : 3::4];"), 1);
+        assert_eq!(pairs("array t = [[1::2]];"), 1);
+
+        assert_eq!(pairs("array t = [1, 2]; array m = {1::2, 3::4}; ar_Map(1::2);"), 0);
+        // A value that might be something else is no error.
+        assert_eq!(pairs("array t = [c ? 1::2 : 3, u];"), 0);
+    }
+
+    const NO_MEMBERS: &str = "Member access not valid here: the left side of '.' must be the name \
+                              of a form or of a persistent reference";
+
+    #[test]
+    fn only_the_name_of_a_form_has_members() {
+        let msg = |x: &str| (format!("{NO_MEMBERS}{x}"), DeclSource::User);
+        assert_eq!(errors("ref rf; int i = rf.x;"), [msg(", and 'rf' is a variable")]);
+        assert_eq!(errors("int i = GetSelf().x;"), [msg("")]);
+        assert_eq!(errors("int i = (q).x; q.a.b = 1;"), [msg(""), msg("")]);
+        // A variable of the script and a parameter are variables.
+        let variable = [msg(", and 'rf' is a variable")];
+        assert_eq!(diagnostics("name a; ref rf; GameMode { int i = rf.x; }"), variable);
+        assert_eq!(diagnostics("name a; fn (ref rf) { int i = rf.x; }"), variable);
+        assert_eq!(errors("ref f = fn (ref rf) -> rf.x;"), variable);
+        // And what is no form is not said twice.
+        assert_eq!(errors("int n; int i = n.x;"), [msg(", and 'n' is a variable")]);
+
+        // A name that nothing declares is the name of a form.
+        assert_eq!(errors("int i = q.x; q.x = 1; \"${q.x}\";"), []);
+        // A call is on a reference, whatever holds it.
+        assert_eq!(errors("ref rf; rf.Kill(); GetSelf().Kill(); (rf).Kill();"), []);
+    }
+
+    #[test]
+    fn a_command_after_a_dot_is_called() {
+        let msg = |x: &str| {
+            format!("'{x}' is a command from Base game, and a call takes parentheses: '{x}()'")
+        };
+        let said = warnings(&body("int i = q.IsInCombat; q.Kill;"));
+        assert_eq!(said, [msg("IsInCombat"), msg("Kill")]);
+        // By its alias, too, and in any case.
+        assert_eq!(warnings(&body("int i = q.GetAV + q.getav;")), [msg("GetAV"), msg("getav")]);
+        // And from wherever every load order has it.
+        let xnvse = "'TypeOf' is a command from NVSE, and a call takes parentheses: 'TypeOf()'";
+        assert_eq!(warnings(&body("int i = q.TypeOf;")), [xnvse]);
+
+        // A variable has no members, so that it can't be anything else.
+        let error = [(msg("IsInCombat"), DeclSource::User)];
+        assert_eq!(errors("ref rf; int i = rf.IsInCombat;"), error);
+        assert_eq!(errors("int i = GetSelf().IsInCombat;"), error);
+
+        // A script might have a variable with the name of a command of a
+        // plugin that its author doesn't have.
+        assert_eq!(warnings(&body("int i = q.GetArrayValue; int j = q.NoCommand;")), [""; 0]);
+        assert_eq!(
+            errors("ref rf; int i = rf.GetArrayValue;")[0].0,
+            format!("{NO_MEMBERS}, and 'rf' is a variable")
+        );
+    }
+
+    #[test]
+    fn a_variable_has_no_name_of_a_command() {
+        let msg = |x: &str, from: &str| {
+            let conflict = "conflicts with a command with the same name";
+            (format!("Variable name '{x}' {conflict}, from {from}"), DeclSource::User)
+        };
+        assert_eq!(errors("int MenuMode = 1;"), [msg("MenuMode", "Base game")]);
+        let both = errors("int menumode; ref Floor;");
+        assert_eq!(both, [msg("menumode", "Base game"), msg("Floor", "NVSE")]);
+        // An override of a command is the command, from where it was.
+        assert_eq!(errors("string TypeOf;"), [msg("TypeOf", "NVSE")]);
+
+        let alias = |x: &str, from: &str, of: &str| {
+            (format!("{}: it is another name of '{of}'", msg(x, from).0), DeclSource::User)
+        };
+        let both = errors("ref r; int GetAV;");
+        assert_eq!(both, [
+            alias("r", "NVSE", "Rand"),
+            alias("GetAV", "Base game", "GetActorValue")
+        ]);
+
+        assert_eq!(errors("int MenuModes; int GetSelf2; int rf;"), []);
+        // A name that a plugin had for a command that does nothing, and has
+        // no more.
+        assert_eq!(errors("int EmptyCommand;"), []);
+    }
+
+    #[test]
+    fn whatever_declares_a_variable_declares_its_name() {
+        let conflicts = |text: &str| {
+            let names = diagnostics(text).into_iter().map(|x| {
+                assert!(x.0.contains(" conflicts with a command with the same name"), "{}", x.0);
+                x.0.split('\'').nth(1).unwrap().to_string()
+            });
+            names.collect::<Vec<_>>().join(" ")
+        };
+
+        assert_eq!(conflicts("name a; int GetSelf; GameMode { ref Enable; }"), "GetSelf Enable");
+        assert_eq!(conflicts("name a; fn (int GetSelf, ref Enable) {}"), "GetSelf Enable");
+        assert_eq!(conflicts(&body("ref f = fn (int GetSelf) -> 1;")), "GetSelf");
+        assert_eq!(conflicts(&body("for (int GetSelf = 0; c;) {}")), "GetSelf");
+        assert_eq!(conflicts(&body("for ([int GetSelf, ref Enable] in t) {}")), "GetSelf Enable");
+        assert_eq!(conflicts(&body("for (array GetSelf in t) {}")), "GetSelf");
+        // A function that a statement declares is a variable.
+        assert_eq!(conflicts(&body("fn GetSelf() {};")), "GetSelf");
+        // A loop that is gone over more than once says it once.
+        assert_eq!(conflicts(&body("while (c) { while (c) { int GetSelf; } }")), "GetSelf");
+
+        // The matched value of an arm has another name in what NVSE compiles.
+        assert_eq!(conflicts(&body("match (x) { GetSelf: GetSelf > 1 -> {} }")), "");
+        // A script has the name that it has.
+        assert_eq!(conflicts("name GetSelf; fn () {}"), "");
+        // And still declares no variable with it.
+        assert_eq!(conflicts("name GetSelf; fn () { int GetSelf; }"), "GetSelf");
+    }
+
+    #[test]
+    fn the_name_of_a_command_of_a_plugin_is_a_warning() {
+        let msg = |x: &str, rest: &str| {
+            format!(
+                "Variable name '{x}' conflicts with a command with the same name, from JIP LN \
+                 NVSE: {rest}the script doesn't compile where that plugin is loaded"
+            )
+        };
+        assert_eq!(warnings(&body("int GetArrayValue;")), [msg("GetArrayValue", "")]);
+        let alias = "it is another name of 'GetLeftStickX', and ";
+        assert_eq!(warnings(&body("int GetLSX;")), [msg("GetLSX", alias)]);
+        // The command that JIP has for an opcode without one, which is one
+        // that a variable is easily named like.
+        assert_eq!(warnings(&body("int none;")), [msg("none", "")]);
+        // Where a value has a name of its own, it is no command.
+        assert_eq!(warnings(&body("ref rf; rf.SetCriticalStage(None); x = NONE();")), [""; 0]);
+    }
+
+    #[test]
+    fn in_takes_an_array_or_a_list() {
+        let decls = "array t; string s; int i;";
+        let errors = |stmts: &str| errors(&format!("{decls} {stmts}"));
+
+        assert_eq!(
+            errors("if (i in t) {} if (i not in t) {} if (s in u) {} if (i in ([1])) {}"),
+            []
+        );
+        assert_eq!(errors("if (i in [1, 2] && i not in [3]) {} if ((i in t) && (i in t)) {}"), []);
+        assert_eq!(errors("int j = (i in t) ? 1 : 2; if (i in (c ? t : u)) {}"), []);
+
+        let msg = |from: &str| (format!("Cannot convert from {from} to array"), DeclSource::User);
+        assert_eq!(errors("if (i in s) {}"), [msg("string")]);
+        assert_eq!(errors("if (i in 5) {}"), [msg("5")]);
+        assert_eq!(errors("if (i not in GetSelf()) {}")[0].1, DeclSource::Bundled);
+    }
+
+    #[test]
+    fn in_takes_all_that_follows_it() {
+        let rest = ": the right side of an 'in' is all that follows it, unless the 'in' and its \
+                    operands are in parentheses";
+        let msg =
+            |from: &str| (format!("Cannot convert from {from} to array{rest}"), DeclSource::User);
+        let errors = |stmts: &str| errors(&format!("array t; int i; {stmts}"));
+
+        assert_eq!(errors("if (i in t && i in t) {}"), [msg("bool")]);
+        assert_eq!(errors("if (i not in t || i) {}"), [msg("bool")]);
+        // The `t ? 1 : 2` that it takes has an array for a condition, too.
+        assert_eq!(errors("int j = i in t ? 1 : 2;")[1..], [msg("1 | 2")]);
+    }
+
+    #[test]
+    fn the_values_of_an_in_list_compare_with_its_left_side() {
+        assert_eq!(errors("int i; string s; if (i in [1, i, u]) {} if (s in [\"a\", s]) {}"), []);
+
+        let msg =
+            |a: &str, b: &str| (format!("Invalid operand types {a} and {b}"), DeclSource::User);
+        assert_eq!(errors("int i; if (i in [1, \"a\"]) {}"), [msg("number", "\"a\"")]);
+        assert_eq!(errors("string s; if (s in [1, 2]) {}"), [
+            msg("string", "1"),
+            msg("string", "2")
+        ]);
+        assert_eq!(errors("int i; if (i in [1::2]) {}"), [msg("number", "pair<number, number>")]);
+
+        // A name that nothing declares is what it is compared with.
+        let constraints = constraints(&body("if (u in [\"a\"]) {}"));
+        assert!(constraints.contains(&Constraint::Upper(TyVar::global("u"), Ty::string())));
+    }
+
+    #[test]
+    fn in_is_a_condition() {
+        let probes = probes(&body("array t; probe(1 in t); probe(1 not in [1, 2]);"));
+        assert_eq!(probes[0].0, Ty::bool_());
+        assert_eq!(probes[1].0, Ty::bool_());
+    }
+
+    #[test]
+    fn the_parameter_of_a_block_is_no_variable_and_no_command() {
+        let msg = |name: &str, what: &str| {
+            format!(
+                "'{name}' is {what}, and the parameter of a block is the name of a form: xNVSE's \
+                 compiler crashes when no form has the name"
+            )
+        };
+        let variable = warnings("name a; ref myVar; OnActivate::myVar {}");
+        assert_eq!(variable, [msg("myVar", "a variable of the script")]);
+        let command = warnings("name a; OnActivate::GetSelf {} OnHit::flr {}");
+        let commands = [("GetSelf", "Base game"), ("flr", "NVSE")];
+        assert_eq!(command, commands.map(|x| msg(x.0, &format!("a command from {}", x.1))));
+
+        // A name that nothing is known of might be the name of a form.
+        assert_eq!(warnings("name a; OnActivate::Foo {} OnActivate {}"), [""; 0]);
+        // A variable of a block is no variable of the script.
+        assert_eq!(warnings("name a; OnActivate::Foo { ref Foo; }"), [""; 0]);
+    }
+
+    #[test]
+    fn the_parameter_of_a_block_is_a_form_that_has_its_name() {
+        let mut db = Database::new();
+        db.load_json();
+        // A script is a form.
+        add_doc(&mut db, "lib", "name lib; fn () {}");
+
+        // Each of the names is one of a form, whatever else has it: the
+        // player, a quest, an idle with the name of a command, and a script.
+        for name in ["Player", "VNPCFollowers", "StartCannibal", "startcannibal", "lib"] {
+            let text = format!("name a; ref {name}; OnActivate::{name} {{}}");
+            let said = published(&mut db, &text);
+            assert!(!said.iter().any(|x| x.1.contains("the parameter of a block")), "{said:?}");
+        }
+        let said = published(&mut db, "name a; OnActivate::GetSelf {}");
+        assert_eq!(said.len(), 1, "{said:?}");
+    }
+
+    #[test]
+    fn a_hex_number_has_its_prefix_in_lower_case() {
+        let msg = "'0X1F' is a name, and no number: a hex number starts with '0x', in lower case";
+        assert_eq!(warnings(&body("int i = 0X1F;")), [msg]);
+        assert_eq!(warnings(&body("while (c) { while (c) { i = 0X1F; } }")), [msg]);
+        // A number, and a name that is no number in either case.
+        assert_eq!(warnings(&body("int i = 0x1F + 0X1G + 0X;")), [""; 0]);
+    }
+
     #[test]
     fn a_script_is_not_called_on_a_reference() {
-        let script = |call: &str| format!("name lib; fn (int x) {{ ref r; {call} }}");
+        let script = |call: &str| format!("name lib; fn (int x) {{ ref rf; {call} }}");
         assert_eq!(diagnostics(&script("lib(\"s\");")).len(), 1);
         // Only a command is, so the parameters of the script say nothing of
         // the call.
-        assert_eq!(diagnostics(&script("r.lib(\"s\");")), []);
+        assert_eq!(diagnostics(&script("rf.lib(\"s\");")), []);
     }
 
     #[test]
     fn inference_never_causes_an_error() {
-        assert_eq!(errors("foo = 1; string s = foo; int i = foo; ref r = foo;"), []);
+        assert_eq!(errors("foo = 1; string s = foo; int i = foo; ref rf = foo;"), []);
     }
 
     #[test]
@@ -2244,7 +2866,7 @@ mod test {
 
     #[test]
     fn refs_do_not_coerce_to_number() {
-        assert_eq!(errors("ref r; int i = r;")[0].0, "Cannot convert from ref to number");
+        assert_eq!(errors("ref rf; int i = rf;")[0].0, "Cannot convert from ref to number");
     }
 
     #[test]
@@ -2255,36 +2877,121 @@ mod test {
 
     #[test]
     fn bools_and_numbers_convert() {
-        assert_eq!(errors("int a = true; ref r; int b = IsReference(r); Assert(1);"), []);
+        assert_eq!(errors("int a = true; ref rf; int b = IsReference(rf); Assert(1);"), []);
     }
 
     #[test]
     fn overlapping_sets_are_not_errors() {
-        assert_eq!(errors("ref r = GetSelf(); r.IsInCombat(); ref x = GetActorValue(1);"), []);
+        assert_eq!(errors("ref rf = GetSelf(); rf.IsInCombat(); ref x = GetActorValue(1);"), []);
         assert_eq!(errors("int n = GetActorValue(1); string s = $GetActorValue(1);"), []);
     }
 
     #[test]
     fn disjoint_forms_are_errors() {
-        let errors = errors("ref r; if (IsBaseForm(r)) { r.GetDead(); }");
+        let errors = errors("ref rf; if (IsBaseForm(rf)) { rf.GetDead(); }");
         assert_eq!(errors[0].1, DeclSource::Bundled);
     }
 
     #[test]
     fn guards_prevent_errors_on_narrowed_forms() {
-        assert_eq!(errors("ref r; if (r.IsActor()) { r.Kill(); }"), []);
-        assert_eq!(errors("ref r; if (GetType(r) == 42) { r.Kill(); }"), []);
+        assert_eq!(errors("ref rf; if (rf.IsActor()) { rf.Kill(); }"), []);
+        assert_eq!(errors("ref rf; if (GetType(rf) == 42) { rf.Kill(); }"), []);
     }
 
     #[test]
     fn conditions_and_bool_params_accept_any_value() {
         assert_eq!(
             errors(
-                "array a; string s; ref r; if (a) {} while (s) {} int i = r ? 1 : 2; Assert(a); \
-                 Assert(s); Assert(r);"
+                "array a; string s; ref rf; if (a) {} if (s) {} else if (\"x\") {} Assert(a); \
+                 Assert(s); Assert(rf); match (rf) { n: s -> {} }"
             ),
             []
         );
+    }
+
+    #[test]
+    fn a_loop_and_a_ternary_compare_their_condition() {
+        let msg = |of: &str, what: &str| {
+            let rest = "unlike the one of an 'if', it takes a number or a form";
+            (format!("The condition of {of} can't be {what}: {rest}"), DeclSource::User)
+        };
+        let decls = "array t; string s; ref rf; int i; double d;";
+        let errors = |stmts: &str| errors(&format!("{decls} {stmts}"));
+
+        assert_eq!(errors("while (s) {}"), [msg("a 'while'", "a string")]);
+        assert_eq!(errors("while (t) {}"), [msg("a 'while'", "an array")]);
+        assert_eq!(errors("for (int j = 0; s; j += 1) {}"), [msg("a 'for'", "a string")]);
+        assert_eq!(errors("for (; t;) {}"), [msg("a 'for'", "an array")]);
+        assert_eq!(errors("i = s ? 1 : 2;"), [msg("a '?:'", "a string")]);
+        assert_eq!(errors("t = t ?: t;"), [msg("a '?:'", "an array")]);
+
+        let stmts = "while (i) {} while (d) {} while (rf) {} while (true) {} while (null) {} for \
+                     (; rf;) {} for (;;) {} i = rf ? 1 : 2; i = i ?: 2;";
+        assert_eq!(errors(stmts), []);
+        // What is made of a string or an array is neither.
+        let stmts = "while (!s) {} while (s != \"\") {} while (i in t) {} i = t == t ? 1 : 2;";
+        assert_eq!(errors(stmts), []);
+    }
+
+    #[test]
+    fn a_condition_is_what_the_compiler_takes_it_for() {
+        let is_string = |stmts: &str| {
+            let errors = errors(&format!("array t; string s; int i; {stmts}"));
+            let string = errors.iter().filter(|x| x.0.ends_with("a number or a form"));
+            string.inspect(|x| assert!(x.0.contains("can't be a string"), "{}", x.0)).count() == 1
+        };
+        assert!(is_string("while (\"a\") {}"));
+        assert!(is_string("while (\"a${i}\") {}"));
+        assert!(is_string("while ((s)) {}"));
+        assert!(is_string("while ($i) {}"));
+        // A `?:` is what its first branch is.
+        assert!(is_string("while (i ? s : \"b\") {}"));
+        assert!(!is_string("while (i ? 1 : s) {}"));
+
+        let is_array = |stmts: &str| {
+            let errors = errors(&format!("array t; int i; {stmts}"));
+            errors.iter().filter(|x| x.0.contains("can't be an array")).count() == 1
+        };
+        assert!(is_array("while ([1]) {}"));
+        assert!(is_array("while ({\"a\"::1}) {}"));
+        // A slice of an array is an array, and an element of it is anything.
+        assert!(is_array("while (t[0:1]) {}"));
+        assert!(!is_array("while (t[0]) {}"));
+        assert!(!is_array("while (t[0][1:2]) {}"));
+        assert!(!is_array("while (*t) {}"));
+        // A string has strings for characters.
+        assert!(is_string("while (s[0]) {}"));
+        assert!(is_string("while (s[0:1]) {}"));
+
+        // What evaluates to a string is none to the compiler: an element, what
+        // a function returns, and a name that nothing declares.
+        let stmts = "array t = [\"a\"]; ref f = fn () -> \"a\"; while (t[0]) {} while (f()) {} \
+                     while (call(f)) {} while (u) {} u = \"a\";";
+        assert_eq!(errors(stmts), []);
+        // And the matched value of an arm is no variable of its name.
+        assert_eq!(errors("string s; match (x) { s: s == \"a\" -> { while (s) {} } }"), []);
+        assert_eq!(errors("string s; { int s; while (s) {} }"), []);
+    }
+
+    #[test]
+    fn in_takes_no_element_of_an_array() {
+        let msg = "An 'in' doesn't take an element of an array for its right side, even one that \
+                   is an array: put it in an 'array' variable first";
+        let element = [(msg.to_string(), DeclSource::User)];
+        let errors = |stmts: &str| errors(&format!("array t; array m; int i; {stmts}"));
+
+        assert_eq!(errors("if (i in t[0]) {}"), element);
+        assert_eq!(errors("if (i not in m[\"k\"]) {}"), element);
+        assert_eq!(errors("if (i in (t[i])) {}"), element);
+        assert_eq!(errors("if (i in ([[1], [2]][0])) {}"), element);
+        assert_eq!(errors("if (i in (c ? t[0] : t[1])) {}"), element);
+        // Whatever is in the array, it is said once.
+        assert_eq!(super::test::errors("array t = [1, 2]; if (1 in t[0]) {}"), element);
+
+        // A slice of an array is an array, and so is an element in a variable.
+        assert_eq!(errors("if (i in t[0:1]) {} array e = t[0]; if (i in e) {}"), []);
+        // What an element of an element is to the compiler is not known here.
+        assert_eq!(errors("if (i in t[0][1]) {} if (i in u[0]) {} if (i in GetFoo()[0]) {}"), []);
     }
 
     #[test]
@@ -2292,7 +2999,7 @@ mod test {
         assert_eq!(errors("string s = 1;")[0].1, DeclSource::User);
         assert_eq!(errors("Print(1);")[0].1, DeclSource::Bundled);
         assert_eq!(errors("ar_Append(1, 2);")[0].1, DeclSource::Override);
-        assert_eq!(errors("ref r = GetSelf(); int x = r;")[0].1, DeclSource::Bundled);
+        assert_eq!(errors("ref rf = GetSelf(); int x = rf;")[0].1, DeclSource::Bundled);
     }
 
     #[test]
@@ -2312,10 +3019,10 @@ mod test {
     #[test]
     fn operators_follow_nvse_rules() {
         assert_eq!(errors("string s = \"a\" + \"b\"; int i = 1 + 2; string t = \"a\" * 2;"), []);
-        assert_eq!(errors("ref r; if (r == 0) {} if (r == r) {} string s; if (s < s) {}"), []);
+        assert_eq!(errors("ref rf; if (rf == 0) {} if (rf == rf) {} string s; if (s < s) {}"), []);
         assert_eq!(errors("1 + \"a\";").len(), 1);
-        assert_eq!(errors("ref r; r - 1;").len(), 1);
-        assert_eq!(errors("ref r; if (r < 1) {}").len(), 1);
+        assert_eq!(errors("ref rf; rf - 1;").len(), 1);
+        assert_eq!(errors("ref rf; if (rf < 1) {}").len(), 1);
         assert_eq!(errors("if (1 == \"a\") {}").len(), 1);
     }
 
@@ -2362,7 +3069,7 @@ mod test {
 
         // The first call skips the optional number, and the second passes a
         // string variable for it by ID.
-        let file_id = add_doc(&mut db, "test", &body("ref r; Foo(r); string s; Foo(s, r);"));
+        let file_id = add_doc(&mut db, "test", &body("ref rf; Foo(rf); string s; Foo(s, rf);"));
         for _ in db.analyze_workspace() {}
         assert_eq!(db[file_id].type_diagnostics, []);
 
@@ -2434,7 +3141,7 @@ mod test {
         assert_eq!(probes[4].0, Ty::number());
 
         // The slot is 5 by the time it's read, which a weapon can be in.
-        let slot = fn_probes(&body("ref r; int i = 4; i++; probe(r.GetEquippedObject(i));"));
+        let slot = fn_probes(&body("ref rf; int i = 4; i++; probe(rf.GetEquippedObject(i));"));
         assert!(Ty::form(FormType::WEAP).is_subset(&slot[0].0));
     }
 
@@ -2636,8 +3343,8 @@ mod test {
             errors("ar_Construct(1);")[0],
             ("Cannot convert from 1 to string".to_string(), DeclSource::Override)
         );
-        assert_eq!(errors("ref r; ar_Construct(r);").len(), 1);
-        assert_eq!(errors("ref r; r.GetEquippedObject(\"a\");").len(), 1);
+        assert_eq!(errors("ref rf; ar_Construct(rf);").len(), 1);
+        assert_eq!(errors("ref rf; rf.GetEquippedObject(\"a\");").len(), 1);
     }
 
     #[test]
@@ -2646,15 +3353,15 @@ mod test {
             errors("ar_Construct(\"anything\"); string s; ar_Construct(s); ar_Construct(y);"),
             []
         );
-        assert_eq!(errors("ref r; r.GetEquippedObject(99); int i; r.GetEquippedObject(i);"), []);
-        assert_eq!(errors("ref r; string s; r.GetEquippedObject(s);"), []);
+        assert_eq!(errors("ref rf; rf.GetEquippedObject(99); int i; rf.GetEquippedObject(i);"), []);
+        assert_eq!(errors("ref rf; string s; rf.GetEquippedObject(s);"), []);
     }
 
     #[test]
     fn type_of_names_the_type_of_its_argument() {
         let probes = fn_probes(&body(
-            "probe(TypeOf(1)); probe(TypeOf(true)); probe(TypeOf(\"a\")); ref r; \
-             probe(TypeOf(r)); probe(TypeOf(ar_Construct(\"stringmap\"))); probe(TypeOf([1]));",
+            "probe(TypeOf(1)); probe(TypeOf(true)); probe(TypeOf(\"a\")); ref rf; \
+             probe(TypeOf(rf)); probe(TypeOf(ar_Construct(\"stringmap\"))); probe(TypeOf([1]));",
         ));
         let bad = Ty::string_lit("<Bad Array>");
         assert_eq!(probes[0].0, Ty::string_lit("Number"));
@@ -2680,9 +3387,9 @@ mod test {
         let armor = Ty::form(FormType::ARMO);
         let weapon_slot = Ty::form(FormType::WEAP).union(&armor);
         let probes = fn_probes(&body(
-            "ref r; probe(r.GetEquippedObject(5)); probe(r.GetEquippedObject(2)); \
-             probe(r.GetEquippedObject(19)); int i; probe(r.GetEquippedObject(i)); \
-             probe(r.GetEquippedObject(20)); probe(r.GetEqObj(5));",
+            "ref rf; probe(rf.GetEquippedObject(5)); probe(rf.GetEquippedObject(2)); \
+             probe(rf.GetEquippedObject(19)); int i; probe(rf.GetEquippedObject(i)); \
+             probe(rf.GetEquippedObject(20)); probe(rf.GetEqObj(5));",
         ));
         assert_eq!(probes[0].0, weapon_slot);
         assert_eq!(probes[1].0, armor);
@@ -2694,7 +3401,7 @@ mod test {
 
     #[test]
     fn get_equipped_object_still_needs_an_actor() {
-        assert_eq!(errors("ref r; if (IsBaseForm(r)) { r.GetEquippedObject(5); }").len(), 1);
+        assert_eq!(errors("ref rf; if (IsBaseForm(rf)) { rf.GetEquippedObject(5); }").len(), 1);
     }
 
     #[test]
@@ -2753,13 +3460,26 @@ mod test {
         assert_eq!(probes[3].0, Ty::number().union(&Ty::bool_()).union(&Ty::ref_()));
     }
 
-    /// Fixtures that are syntactically valid but really are badly typed. They
-    /// test the parser, so nothing requires them to compile.
+    /// Fixtures that are syntactically valid but really are badly typed, or
+    /// have a name or a member that NVSE doesn't take. They test the parser
+    /// and the formatter, so nothing requires them to compile.
     const INVALID_FIXTURES: &[(&str, u32)] = &[
         ("new_compiler/cases/07-expr-unary.gek", 12),
         ("new_compiler/cases/07-expr-unary.gek", 15),
+        ("new_compiler/cases/format/comments_in_exprs.gek", 72),
+        ("new_compiler/cases/format/complex_script.gek", 14),
+        ("new_compiler/cases/format/complex_script.gek", 90),
+        ("new_compiler/cases/format/expr_call_field_subscript.gek", 46),
+        ("new_compiler/cases/format/expr_call_field_subscript.gek", 49),
+        ("new_compiler/cases/format/expr_call_field_subscript.gek", 91),
         ("new_compiler/cases/format/expr_lambda.gek", 31),
         ("new_compiler/cases/format/expr_unary_postfix.gek", 30),
+        ("new_compiler/cases/format/patterns.gek", 57),
+        ("new_compiler/cases/format/patterns.gek", 58),
+        ("new_compiler/cases/format/patterns.gek", 59),
+        ("new_compiler/cases/format/patterns.gek", 60),
+        ("new_compiler/cases/format/stmt_foreach.gek", 11),
+        ("new_compiler/cases/return_break_continue.gek", 61),
     ];
 
     #[test]
@@ -2842,7 +3562,7 @@ mod test {
     #[test]
     fn a_name_in_another_scope_is_another_variable() {
         assert_eq!(
-            errors("for (int i = 0; i < 3; i += 1) {} for (string i in a) { string s = i; }"),
+            errors("for (int i = 0; i < 3; i += 1) {} for (string i in t) { string s = i; }"),
             []
         );
         assert_eq!(

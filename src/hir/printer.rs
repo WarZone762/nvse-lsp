@@ -345,6 +345,8 @@ impl Print for BinOpKind {
             BinOpKind::Gt2 => p.push(">>"),
             BinOpKind::Colon => p.push(":"),
             BinOpKind::Colon2 => p.push("::"),
+            BinOpKind::In => p.push("in"),
+            BinOpKind::NotIn => p.push("not in"),
             BinOpKind::Unknown => p.push("<?>"),
         }
     }

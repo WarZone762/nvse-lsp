@@ -57,6 +57,8 @@ impl Validator<'_> {
             NodeKind::FOR_STMT => self.check(node, Self::stmt_for),
             NodeKind::MATCH_STMT => self.check(node, Self::stmt_match),
             NodeKind::EXPR_STMT => self.check(node, Self::show_message),
+            NodeKind::BIN_EXPR => self.check(node, Self::in_list),
+            NodeKind::LITERAL => self.check(node, Self::number_base),
             _ => (),
         }
     }
@@ -82,6 +84,17 @@ impl Validator<'_> {
     fn crash(&mut self, (offset, len): Span, what: &str) {
         self.diagnostics.push(Diagnostic {
             msg: format!("xNVSE's compiler crashes on {what}"),
+            severity: DiagnosticSeverity::Warning,
+            offset,
+            len,
+        });
+    }
+
+    /// A warning for what the compiler takes, as something else than it
+    /// reads as.
+    fn warning(&mut self, (offset, len): Span, msg: String) {
+        self.diagnostics.push(Diagnostic {
+            msg,
             severity: DiagnosticSeverity::Warning,
             offset,
             len,
@@ -203,6 +216,38 @@ impl Validator<'_> {
             && arm.underscore().is_some()
         {
             self.crash(token_span(&match_kw), "a 'match' with no arm but its default one");
+        }
+    }
+
+    /// The compiler tells the list of an `in [...]` from any other right side
+    /// by the values that it has, and goes on to an expression that isn't
+    /// there when it has none.
+    fn in_list(&mut self, node: ast::BinExpr) {
+        let is_in =
+            node.op().is_some_and(|x| matches!(x.kind, TokenKind::IN_KW | TokenKind::NOT_KW));
+        if let Some(ast::Expr::LitArr(list)) = node.rhs()
+            && is_in
+            && list.rsq_brack().is_some()
+            && list.exprs().next().is_none()
+            && !self.has_error(node.syntax())
+        {
+            self.crash(node_span(list.syntax()), "an 'in' with an empty list");
+        }
+    }
+
+    /// Only `0b` makes a binary number of the digits after it. With `0B`
+    /// they are a decimal number as far as that goes, which is up to the
+    /// `B`.
+    fn number_base(&mut self, node: ast::Literal) {
+        let Some(token) = node.literal().filter(|x| x.kind == TokenKind::NUMBER) else { return };
+        let text = token.text(self.text);
+        let is_binary =
+            |digits: &str| !digits.is_empty() && digits.bytes().all(|x| matches!(x, b'0' | b'1'));
+        if text.strip_prefix("0B").is_some_and(is_binary) {
+            let msg = format!(
+                "'{text}' is the number 0: a binary number starts with '0b', in lower case"
+            );
+            self.warning(token_span(&token), msg);
         }
     }
 
