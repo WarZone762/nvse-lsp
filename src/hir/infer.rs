@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     mem,
+    rc::Rc,
 };
 
 use db::{Database, FileId, fold_name};
@@ -41,6 +42,8 @@ struct InferCtx<'a> {
     env: Env,
     loops: Vec<Loop>,
     quiet: u32,
+    /// What the passes over the loops have walked, see [`LOOP_BUDGET`].
+    spent: usize,
     /// The function being walked, by its body.
     body: Option<BlockOrExpr>,
     /// The functions that assign each variable, by their bodies.
@@ -48,13 +51,21 @@ struct InferCtx<'a> {
 }
 
 const MAX_LOOP_ITERATIONS: usize = 8;
-/// How many loops a loop can be inside of and still be iterated until it is
-/// stable. Each of the loops around it goes over it again, more than once.
-const MAX_LOOP_NESTING: usize = 12;
+/// How many statements and expressions the passes over the loops of a file
+/// walk, the last pass over each loop aside. A loop takes several passes for
+/// every pass over the loop around it, so their number multiplies with each
+/// level, and so does the time they take. Past this, the loops start from the
+/// declared types, which takes one pass.
+///
+/// A test has less, so that a small script runs out.
+const LOOP_BUDGET: usize = if cfg!(test) { 20_000 } else { 2_000_000 };
 
 #[derive(Debug, Clone, Default, PartialEq)]
 struct Env {
-    vars: HashMap<NameId, EnvEntry>,
+    /// Shared until it is written. Every branch and every pass over a loop
+    /// starts from a copy of the state before it, and what comes after them
+    /// from another, and few of the copies get to differ.
+    vars: Rc<HashMap<NameId, EnvEntry>>,
     dead: bool,
 }
 
@@ -143,6 +154,7 @@ impl<'a> InferCtx<'a> {
             env: Env::default(),
             loops: vec![],
             quiet: 0,
+            spent: 0,
             body: None,
             writers: HashMap::new(),
         }
@@ -353,7 +365,9 @@ impl<'a> InferCtx<'a> {
         let (writers, body) = (&self.writers, self.body);
         let is_shared =
             |name: &NameId| writers.get(name).is_some_and(|x| x.iter().any(|x| Some(*x) != body));
-        self.env.vars.retain(|name, _| !is_shared(name));
+        if self.env.vars.keys().any(&is_shared) {
+            Rc::make_mut(&mut self.env.vars).retain(|name, _| !is_shared(name));
+        }
     }
 
     fn fn_decl(&mut self, node: &FnDeclItem, tv: impl Into<Option<TyVar>>) {
@@ -399,7 +413,30 @@ impl<'a> InferCtx<'a> {
         }
     }
 
+    /// Counts a statement or an expression that a pass over a loop comes to,
+    /// unless the pass is the last one over every loop it is in. Returns
+    /// whether the pass leaves it out, as one that is [cut
+    /// short](Self::cut_short) does.
+    fn spend(&mut self) -> bool {
+        if self.quiet > 0 {
+            self.spent += 1;
+        }
+        self.cut_short()
+    }
+
+    /// Whether the passes are out of [budget](LOOP_BUDGET), and this one is
+    /// not the last one over every loop it is in. Such a pass leaves out what
+    /// it comes to: it reports nothing, and no loop goes on from the state it
+    /// ends with.
+    fn cut_short(&self) -> bool {
+        self.quiet > 0 && self.spent > LOOP_BUDGET
+    }
+
     fn stmt(&mut self, node: StmtId) {
+        if self.spend() {
+            return;
+        }
+
         match node.lookup(self.script_db) {
             Stmt::FnDecl(x) => self.fn_decl(x, None),
             Stmt::For(x) => self.stmt_for(x),
@@ -425,6 +462,11 @@ impl<'a> InferCtx<'a> {
         };
         self.env.dead = true;
 
+        // The function can be one that the pass didn't start, and the value
+        // one that the pass left out.
+        if self.cut_short() {
+            return;
+        }
         let Some(body) = self.fn_bodies.last_mut() else { return };
         body.ret = body.ret.union(&expr_ty.ty.widened());
 
@@ -452,15 +494,17 @@ impl<'a> InferCtx<'a> {
         let entry = self.env.clone();
         let mut head = entry.clone();
 
-        // A loop that is too deep in other loops is one that never gets stable.
-        let iterations = if self.loops.len() < MAX_LOOP_NESTING { MAX_LOOP_ITERATIONS } else { 0 };
-
         self.quiet += 1;
         let mut stable = false;
         let mut exit = Env::default();
-        for _ in 0..iterations {
+        for _ in 0..MAX_LOOP_ITERATIONS {
             self.env = head.clone();
             exit = iteration(self);
+            // A pass that was cut short left no state to compare, and the
+            // loop is one that never gets stable.
+            if self.cut_short() {
+                break;
+            }
             let next = self.join(&entry, &self.env.clone(), &entry);
 
             stable = next == head;
@@ -480,7 +524,7 @@ impl<'a> InferCtx<'a> {
             return;
         }
 
-        self.env = if stable { head } else { Env { vars: HashMap::new(), dead: entry.dead } };
+        self.env = if stable { head } else { Env { vars: Rc::default(), dead: entry.dead } };
         self.env = iteration(self);
     }
 
@@ -837,9 +881,11 @@ impl<'a> InferCtx<'a> {
     fn set_entry(&self, env: &mut Env, name: NameId, entry: EnvEntry) {
         if !entry.guarded && entry.source == DeclSource::User && entry.ty == self.declared_ty(name)
         {
-            env.vars.remove(&name);
-        } else {
-            env.vars.insert(name, entry);
+            if env.vars.contains_key(&name) {
+                Rc::make_mut(&mut env.vars).remove(&name);
+            }
+        } else if env.vars.get(&name) != Some(&entry) {
+            Rc::make_mut(&mut env.vars).insert(name, entry);
         }
     }
 
@@ -866,8 +912,22 @@ impl<'a> InferCtx<'a> {
             (false, false) => (),
         }
 
-        let mut env = Env::default();
-        for name in a.vars.keys().chain(b.vars.keys()).collect::<HashSet<_>>() {
+        // Neither of them was written.
+        let same_as_pre = Rc::ptr_eq(&a.vars, &pre.vars);
+        if same_as_pre && Rc::ptr_eq(&a.vars, &b.vars) {
+            return a.clone();
+        }
+
+        // What `a` says of a variable stands where the other two say the
+        // same, which is of nearly all of them.
+        let mut env = a.clone();
+        let only_b = b.vars.keys().filter(|x| !a.vars.contains_key(x));
+        for name in a.vars.keys().chain(only_b) {
+            let in_a = a.vars.get(name);
+            if in_a == b.vars.get(name) && (same_as_pre || in_a == pre.vars.get(name)) {
+                continue;
+            }
+
             let (x, y) = (self.entry(a, *name), self.entry(b, *name));
             let before = self.entry(pre, *name);
             let ty = x.ty.union(&y.ty);
@@ -972,12 +1032,18 @@ impl<'a> InferCtx<'a> {
                 self.store(var_decl.name, &expr_ty);
             }
             None => {
-                self.env.vars.remove(&var_decl.name);
+                if self.env.vars.contains_key(&var_decl.name) {
+                    Rc::make_mut(&mut self.env.vars).remove(&var_decl.name);
+                }
             }
         }
     }
 
     fn expr(&mut self, node: ExprId) -> ExprTy {
+        if self.spend() {
+            return ExprTy::any();
+        }
+
         let expr_ty = match node.lookup(self.script_db) {
             Expr::Missing => ExprTy::any(),
             Expr::Bin(x) => self.expr_bin(x, node),
@@ -2308,30 +2374,79 @@ mod test {
     }
 
     #[test]
-    fn loops_deep_in_loops_start_from_the_declared_types() {
+    fn loops_iterate_until_stable_however_deep_in_loops() {
+        let (open, close) = ("while (c) {".repeat(30), "}".repeat(30));
+        let probes = probes(&body(&format!("ref x = fn () -> 1; {open} probe(x); {close}")));
+        assert_eq!(probes[0].0, lambda());
+    }
+
+    /// Loops in loops that take twice the passes with each one: a counter is
+    /// a literal the first time around, so every loop starts the ones inside
+    /// it twice with something else.
+    fn counters(n: usize) -> (String, String) {
+        ("for (int i = 0; i < 3; i++) {".repeat(n), "}".repeat(n))
+    }
+
+    #[test]
+    fn loops_out_of_budget_start_from_the_declared_types() {
         let nested = |n: usize, stmts: &str| {
-            let (open, close) = ("while (c) {".repeat(n), "}".repeat(n));
+            let (open, close) = counters(n);
             body(&format!("ref x = fn () -> 1; string s = \"a\"; {open} {stmts} {close}"))
         };
 
-        assert_eq!(probes(&nested(MAX_LOOP_NESTING, "probe(x);"))[0].0, lambda());
-        assert_eq!(probes(&nested(MAX_LOOP_NESTING + 1, "probe(x);"))[0].0, Ty::ref_());
+        assert_eq!(probes(&nested(4, "probe(x);"))[0].0, lambda());
+        assert_eq!(probes(&nested(30, "probe(x);"))[0].0, Ty::ref_());
 
         // The declared types are right as well, and say less.
-        for n in [1, MAX_LOOP_NESTING + 1] {
-            assert_eq!(diagnostics(&nested(n, "int i = x(); s = s + \"b\";")), []);
-            assert_eq!(diagnostics(&nested(n, "int i = s;")).len(), 1);
+        for n in [1, 30] {
+            assert_eq!(diagnostics(&nested(n, "int j = x(); s = s + \"b\";")), []);
+            assert_eq!(diagnostics(&nested(n, "int j = s;")).len(), 1);
+        }
+    }
+
+    #[test]
+    fn loops_out_of_budget_leave_the_loops_before_them_alone() {
+        let (open, close) = counters(30);
+        let probes = probes(&body(&format!(
+            "ref x = fn () -> 1; while (c) {{ probe(x); }} {open} {close} x = fn () -> 1; while \
+             (c) {{ probe(x); }} x = fn () -> 1; probe(x);"
+        )));
+        assert_eq!(probes[0].0, lambda());
+        // The budget is the file's, so the loops after them have none.
+        assert_eq!(probes[1].0, Ty::ref_());
+        assert_eq!(probes[2].0, lambda());
+    }
+
+    #[test]
+    fn passes_out_of_budget_leave_the_function_around_them_alone() {
+        // Nearly all that a pass walks is the returned value, so that is what
+        // the budget runs out in, wherever the loops start.
+        let (open, close) = counters(15);
+        let value = format!("{}s{}", "(".repeat(150), ")".repeat(150));
+        let ret = Ty::string().union(&Ty::void());
+
+        for padding in 0..5 {
+            let padding = "c; ".repeat(padding);
+            let probes = probes(&body(&format!(
+                "ref f = fn () {{ string s = \"a\"; {padding} {open} return {value}; {close} }}; \
+                 probe(f);"
+            )));
+            let sig = FunctionSignature { ret: ret.clone(), params: vec![] };
+            assert_eq!(probes[0].0, Ty::func(sig));
         }
     }
 
     #[test]
     fn loops_in_loops_dont_multiply_the_work() {
-        // A counter is a literal the first time around, so every loop starts
-        // the ones inside it twice with something else.
-        let n = MAX_LOOP_NESTING + 8;
-        let (open, close) = ("for (int i = 0; i < 3; i++) {".repeat(n), "}".repeat(n));
-        let probes = probes(&body(&format!("{open} probe(i); {close}")));
-        assert_eq!(probes[0].0, Ty::number());
+        // Whatever is between them: these would take 2^30 passes.
+        let (open, close) = counters(15);
+        for inner in [
+            format!("{open} probe(i); {close}"),
+            format!("ref f = fn () {{ {open} probe(i); {close} }};"),
+            format!("fn g() {{ {open} probe(i); {close} }}"),
+        ] {
+            assert_eq!(probes(&body(&format!("{open} {inner} {close}")))[0].0, Ty::number());
+        }
     }
 
     #[test]
