@@ -191,6 +191,11 @@ mod test {
             ]),
             ["name a; fn () { new = 1; r.MyQuest; }", "name b; fn () { new; r.new(); }"]
         );
+        // The parameter of a block is a use like any other.
+        assert_eq!(
+            renamed_files(&["name a; OnActivate::§MyRef {}", "name b; GameMode { myref.Kill(); }"]),
+            ["name a; OnActivate::new {}", "name b; GameMode { new.Kill(); }"]
+        );
     }
 
     #[test]

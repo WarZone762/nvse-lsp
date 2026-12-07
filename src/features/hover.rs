@@ -210,6 +210,28 @@ mod test {
     }
 
     #[test]
+    fn the_parameter_of_a_block_is_a_form() {
+        assert_eq!(hover("name a; OnActivate::§Foo {}"), "ref Foo // inferred");
+        // Whatever the script declares with its name.
+        assert_eq!(hover("name a; int Foo; OnActivate::§Foo { Foo; }"), "ref Foo // inferred");
+        assert_eq!(hover("name a; int Foo; OnActivate::Foo { §Foo; }"), "number Foo");
+        // A block that takes a number takes no name, so it says nothing of
+        // one.
+        assert_eq!(hover("name a; MenuMode::§Foo {}"), "any Foo");
+
+        let mut db = Database::new();
+        let gdb = db.add_globals_db("test");
+        db[gdb].add_global("Player".into(), Ty::form(FormType::ACHR));
+        db.globals.insert("player".into(), Symbol::Global(gdb, "Player".into()));
+        assert_eq!(hover_db(&mut db, &["name a; OnActivate::§player {}"]), "ACHR player");
+
+        // A script is a form, which is all that the block says of it.
+        let block = "name b; OnActivate::§a {}";
+        assert_eq!(hover_files(&[block, "name a; GameMode {}"]), "SCPT a");
+        assert_eq!(hover_files(&[block, "name a; fn (int x) {}"]), "fn a(number) // inferred");
+    }
+
+    #[test]
     fn undeclared_global() {
         assert_eq!(hover("name a; fn () { §foo = 1; foo = 2; }"), "number foo // inferred");
     }

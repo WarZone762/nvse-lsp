@@ -214,12 +214,16 @@ hir_children! {
 
 #[derive(Debug, Clone)]
 pub struct BlockTypeItem {
+    /// What the block is for, after its `::`: a number, or the name of a
+    /// form.
+    pub param: Option<ExprId>,
     pub block: BlockId,
     pub node: ast::BlockTypeItem,
 }
 
 hir_children! {
     BlockTypeItem,
+    child_opt!(param)
     child!(block)
 }
 

@@ -118,6 +118,10 @@ impl Print for BlockTypeItem {
         if let Some(blocktype) = self.node.blocktype() {
             p.push(blocktype.text(&p.doc.text));
         }
+        if let Some(param) = &self.param {
+            p.push("::");
+            param.print(p);
+        }
         p.push(" ");
         self.block.print(p);
     }

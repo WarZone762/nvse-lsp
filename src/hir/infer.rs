@@ -17,6 +17,7 @@ use super::{
 use crate::{
     doc::Doc,
     game_data::{FormType, form_sets},
+    syntax_node::BlockParam,
 };
 
 pub fn infer(doc: &Doc<'_>) -> InferResult {
@@ -193,8 +194,23 @@ impl<'a> InferCtx<'a> {
                 let root = script.name.map(|x| TyVar::global(&x.lookup(self.script_db).name));
                 self.fn_decl(x, root);
             }
-            Item::BlockType(x) => self.in_new_body(None, |ctx| ctx.block(x.block)),
+            Item::BlockType(x) => {
+                self.block_param(x);
+                self.in_new_body(None, |ctx| ctx.block(x.block));
+            }
             Item::VarDecl(x) => self.stmt_var_decl(x),
+        }
+    }
+
+    /// A block that takes a form says of the name after its `::` that it is
+    /// one, like a call says of what it is called on.
+    fn block_param(&mut self, node: &BlockTypeItem) {
+        let Some(param) = node.param else { return };
+        let expr_ty = self.expr(param);
+
+        let block_type = node.node.blocktype().map(|x| x.text(&self.doc.text).to_lowercase());
+        if let Some(BlockParam::Form { .. }) = block_type.and_then(|x| BlockParam::of(&x)) {
+            self.upper_bound(&expr_ty, Ty::ref_());
         }
     }
 
@@ -1830,6 +1846,18 @@ mod test {
         assert!(constraints.iter().any(
             |x| matches!(x, Constraint::Sub(from, _) if from.path == [TvProj::Ret] && from.root == foo.root)
         ));
+    }
+
+    #[test]
+    fn block_params_are_forms_where_a_block_takes_one() {
+        let is_form = |text: &str| {
+            constraints(text).contains(&Constraint::Upper(TyVar::global("foo"), Ty::ref_()))
+        };
+        assert!(is_form("name a; OnActivate::foo {}"));
+        assert!(is_form("name a; onpackagestart::Foo {}"));
+        // A name is no number, so it has no place there to say anything of.
+        assert!(!is_form("name a; MenuMode::foo {}"));
+        assert!(!is_form("name a; GameMode::foo {}"));
     }
 
     #[test]

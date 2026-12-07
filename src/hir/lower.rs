@@ -141,7 +141,20 @@ impl<'a> LowerCtx<'a> {
     }
 
     fn block_type(&mut self, node: ast::BlockTypeItem) -> Option<BlockTypeItem> {
-        Some(BlockTypeItem { block: self.block(node.block())?, node })
+        let param = node.param().map(|x| self.block_param(x));
+        Some(BlockTypeItem { param, block: self.block(node.block())?, node })
+    }
+
+    /// A name after the `::` of a block is a form, whatever the script
+    /// declares with that name: NVSE looks it up among the forms alone.
+    fn block_param(&mut self, node: ast::Expr) -> ExprId {
+        match node {
+            ast::Expr::NameRef(x) => {
+                let name_ref = self.unbound_name_ref(x);
+                self.script_db.add_expr(name_ref.map_or(Expr::Missing, Expr::from))
+            }
+            x => self.expr(Some(x)),
+        }
     }
 
     fn stmt(&mut self, node: ast::Stmt) -> Option<StmtId> {
@@ -735,6 +748,27 @@ mod test {
         // Each function is lowered before the next one declares the name
         // again.
         assert_eq!(bindings("name a; fn (int x) { x; } fn (string x) { x; }", "x"), "Int String");
+    }
+
+    #[test]
+    fn the_parameter_of_a_block_is_not_a_variable() {
+        // NVSE compiles this, and the block is still the player's.
+        assert_eq!(
+            bindings("name a; int Player; OnActivate::Player { Player; }", "Player"),
+            "- Int"
+        );
+
+        let text = "name a; OnActivate::Player {} MenuMode::1012 {} GameMode {}";
+        let (script, db) = lower(text, FileId(0), parse_str(text).0);
+        let params = script.items.iter().map(|x| match x.lookup(&db) {
+            Item::BlockType(x) => x.param.map(|x| x.lookup(&db)),
+            _ => None,
+        });
+        assert!(matches!(params.collect::<Vec<_>>().as_slice(), [
+            Some(Expr::NameRef(NameRef { decl: None, .. })),
+            Some(Expr::Literal(_)),
+            None
+        ]));
     }
 
     #[test]

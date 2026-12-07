@@ -136,6 +136,19 @@ mod test {
     }
 
     #[test]
+    fn the_parameter_of_a_block_is_a_use_of_its_form() {
+        // The variable of the script is another name.
+        let block = "name a;\nint Player;\nOnActivate::§Player { Player = 1; }";
+        let files = [block, "name b;\nGameMode { player.Kill(); }"];
+        assert_eq!(refs(&files, true), ["a 2:12-18", "b 1:11-17"]);
+        assert_eq!(goto_def(&files), None);
+
+        // From another use of the form, too.
+        let files = ["name a;\nGameMode { §player.Kill(); }", "name b;\nOnActivate::Player {}"];
+        assert_eq!(refs(&files, true), ["a 1:11-17", "b 1:12-18"]);
+    }
+
+    #[test]
     fn fields_are_not_globals() {
         // A field is a variable of another script, whatever shares its name.
         let files = ["name a;\nfn () { §lib; r.lib; r.lib(); }", "name lib;"];
