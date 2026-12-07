@@ -1,13 +1,13 @@
 SCRIPT@0..77
-    COMMENT@0..4 "// 1"
-    WHITESPACE@4..6 "\n\n"
-    COMMENT@6..10 "// 2"
-    WHITESPACE@10..11 "\n"
-    NAME_KW@11..15 "name"
-    WHITESPACE@15..16 " "
-    NAME@16..19
-        IDENT@16..19 "foo"
-    SEMICOLON@19..20 ";"
+    NAME_KW@0..4 "name"
+    WHITESPACE@4..5 " "
+    NAME@5..8
+        IDENT@5..8 "foo"
+    SEMICOLON@8..9 ";"
+    WHITESPACE@9..10 "\n"
+    COMMENT@10..14 "// 1"
+    WHITESPACE@14..16 "\n\n"
+    COMMENT@16..20 "// 2"
     WHITESPACE@20..21 "\n"
     COMMENT@21..25 "// 3"
     WHITESPACE@25..27 "\n\n"

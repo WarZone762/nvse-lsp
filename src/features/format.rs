@@ -435,12 +435,6 @@ mod test {
     }
 
     #[test]
-    fn comments_before_the_name_stay() {
-        let text = "// header\n// more\nname a;\n\nfn () {\n    foo();\n}\n";
-        assert_eq!(format(text), text);
-    }
-
-    #[test]
     fn every_declared_name_stays() {
         assert_eq!(body("int a,b ,c;"), "int a, b, c;");
         assert_eq!(body("int a, b=2;"), "int a, b = 2;");
@@ -571,6 +565,8 @@ mod test {
             "name a;\n\nfn () {\n    foo(); /* c */\n}\n",
             "name a;\n\nfn () {\n    ++x;\n}\n",
             "name a;\n\nMenuMode:1012 {\n}\n",
+            "// header\n// more\nname a;\n\nfn () {\n    foo();\n}\n",
+            "\nname a;\n\nfn () {}\n",
             "",
         ] {
             assert_eq!(try_format(text), Err(FormatError::SyntaxErrors), "{text}");

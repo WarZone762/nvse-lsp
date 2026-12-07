@@ -1,6 +1,7 @@
 //! What the compiler makes of a script that parses, where the parser can't
-//! say it: a rule that goes by the text of a token, which the parser doesn't
-//! have, or no rule at all, where the compiler crashes on what it parses.
+//! say it: a rule that goes by the text of a token or by what is between two
+//! of them, which the parser doesn't have, or no rule at all, where the
+//! compiler crashes on what it parses.
 
 use std::sync::Arc;
 
@@ -9,6 +10,7 @@ use tower_lsp_server::gen_lsp_types::DiagnosticSeverity;
 
 use crate::{
     ast::{self, AstNode},
+    lexer::BYTE_ORDER_MARK,
     syntax_node::{BlockParam, Node, NodeKind, Token, TokenKind},
     tree_builder::Diagnostic,
 };
@@ -49,6 +51,7 @@ struct Validator<'a> {
 impl Validator<'_> {
     fn node(&mut self, node: &Arc<Node>) {
         match node.kind {
+            NodeKind::SCRIPT => self.check(node, Self::script_start),
             NodeKind::BLOCK_TYPE_ITEM => self.check(node, Self::block_param),
             NodeKind::VERSION_DIRECTIVE => self.plugin_version(node),
             NodeKind::FOR_STMT => self.check(node, Self::stmt_for),
@@ -83,6 +86,29 @@ impl Validator<'_> {
             offset,
             len,
         });
+    }
+
+    /// xNVSE gives a script to this compiler when its text starts with
+    /// `name`, and to the one of the old syntax when anything is before it,
+    /// which has no use for the script. The error is on the `name`, as a
+    /// space or a byte order mark has nothing to show it on.
+    fn script_start(&mut self, script: ast::Script) {
+        // The parser takes nothing but trivia before it.
+        let Some(name_kw) = script.name_kw().filter(|x| x.offset > 0) else { return };
+
+        let mut before = script.syntax().leaves().take_while(|x| x.offset < name_kw.offset);
+        let what = if self.text.starts_with(BYTE_ORDER_MARK) {
+            "a byte order mark"
+        } else if before.any(|x| x.kind == TokenKind::COMMENT) {
+            "a comment"
+        } else {
+            "whitespace"
+        };
+        let msg = format!(
+            "'name' has to be the first thing in a script, and {what} is before it: xNVSE takes a \
+             text that starts with anything else for a script in the old syntax"
+        );
+        self.error(token_span(&name_kw), &msg);
     }
 
     /// Each block type has a parameter of its own.

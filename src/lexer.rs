@@ -69,7 +69,7 @@ impl<'a> Lexer<'a> {
 
         if let Some(c) = self.peek(0) {
             if self.state() == LexerState::Normal {
-                if c.is_whitespace() {
+                if c.is_whitespace() || (c == BYTE_ORDER_MARK && self.pos == 0) {
                     return Some(self.whitespace());
                 }
 
@@ -136,6 +136,13 @@ impl<'a> Lexer<'a> {
     }
 
     fn whitespace(&mut self) -> Token {
+        // What a text starts with to say how it is encoded is none of its
+        // characters. It is whitespace here, so that the script after it
+        // parses as what it is.
+        if self.pos == 0 && self.peek(0) == Some(BYTE_ORDER_MARK) {
+            self.next_char();
+        }
+
         let mut line_end = None;
         while let Some(c) = self.peek(0)
             && c.is_whitespace()
@@ -393,6 +400,9 @@ fn is_line_end(c: char) -> bool {
     c == '\n' || c == '\r'
 }
 
+/// What some editors start a file with.
+pub const BYTE_ORDER_MARK: char = '\u{feff}';
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LexerState {
     Normal,
@@ -593,6 +603,22 @@ mod test {
         assert_eq!(errors(text), ["/*", "/*"]);
         // Not in a string or a line comment.
         assert_eq!(errors("\"/* a */\" // /* b */"), [""; 0]);
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_whitespace_where_a_text_starts() {
+        use TokenKind::*;
+
+        let all = |text| Lexer::new(text).map(|x| x.kind).collect::<Vec<_>>();
+        assert_eq!(all("\u{feff}name"), [WHITESPACE, NAME_KW, EOF]);
+        // With the whitespace after it.
+        assert_eq!(all("\u{feff} \n name"), [WHITESPACE, NAME_KW, EOF]);
+        assert_eq!(all("\u{feff}"), [WHITESPACE, EOF]);
+        assert_eq!(errors("\u{feff}\"a\""), [""; 0]);
+
+        // It is no character of a script anywhere else.
+        assert_eq!(kinds("name\u{feff}"), [NAME_KW, ERROR]);
+        assert_eq!(kinds(" \u{feff}name"), [ERROR, NAME_KW]);
     }
 
     #[test]

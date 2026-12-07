@@ -786,6 +786,49 @@ pub mod test {
     }
 
     #[test]
+    fn the_text_of_a_script_starts_with_name() {
+        let before = |what: &str| {
+            format!(
+                "parsing error: 'name' has to be the first thing in a script, and {what} is \
+                 before it: xNVSE takes a text that starts with anything else for a script in the \
+                 old syntax"
+            )
+        };
+        for (start, what) in [
+            ("// A header.\n", "a comment"),
+            ("\n", "whitespace"),
+            (" ", "whitespace"),
+            ("\t// A header.\n ", "a comment"),
+            ("\u{feff}", "a byte order mark"),
+            ("\u{feff}// A header.\n", "a byte order mark"),
+        ] {
+            let text = format!("{start}name a; fn () {{}}");
+            assert_eq!(messages(&text), [before(what)], "{text:?}");
+            // A space has nothing to show an error on.
+            assert_eq!(covered(&text), ["name"], "{text:?}");
+            // Nothing of the text is lost.
+            let (script, _) = parse_str(&text);
+            let tokens = script.syntax().leaves().map(|x| x.text(&text)).collect::<String>();
+            assert_eq!(tokens, text);
+        }
+        // NVSE has no block comments, and that is not all.
+        assert_eq!(messages("/* A header. */ name a; fn () {}"), [
+            "parsing error: block comments are not supported, use '//'".to_string(),
+            before("a comment")
+        ]);
+
+        // xNVSE takes it in any case.
+        for text in ["name a; fn () {}", "Name a; fn () {}", "NAME a; fn () {}"] {
+            assert_eq!(messages(text), [""; 0], "{text}");
+        }
+        // A script without it has the error of that.
+        assert_eq!(messages("// A header.\nfn () {}")[0], "parsing error: expected 'name'");
+        assert!(!messages("// A header.\nfn () {}").iter().any(|x| x.contains("first thing")));
+        // Only the start of a text has a byte order mark.
+        assert_eq!(covered("name a;\u{feff} fn () {}"), ["\u{feff}"]);
+    }
+
+    #[test]
     fn keywords_of_one_place_are_names_in_every_other_one() {
         assert_eq!(messages("name OnSell; fn () {}"), [""; 0]);
         let stmts =
@@ -1216,6 +1259,46 @@ pub mod test {
             assert!(find(script.syntax(), NodeKind::IF_STMT).is_some(), "{stmts}");
             let call = find(script.syntax(), NodeKind::CALL_EXPR).expect("no call");
             assert!(find(call, NodeKind::ERROR).is_none(), "{stmts}");
+        }
+    }
+
+    #[test]
+    fn an_interpolation_without_its_expression_ends_at_its_brace() {
+        use NodeKind::{EXPR_STMT, IF_STMT};
+
+        // The review's cases: the next `}` is the one of a block, and no `;`
+        // comes before it.
+        let cases: [(&str, &[&str], &[NodeKind]); 6] = [
+            (r#"if (c) { Print("${}") } y = 1;"#, &["expected expression", "expected ';'"], &[
+                IF_STMT, EXPR_STMT,
+            ]),
+            (
+                r#"if (c) { Print("${a.}") } y = 1;"#,
+                &["expected an identifier", "expected ';'"],
+                &[IF_STMT, EXPR_STMT],
+            ),
+            (r#"if (c) { Print("${a +}") } y = 1;"#, &["expected expression", "expected ';'"], &[
+                IF_STMT, EXPR_STMT,
+            ]),
+            (
+                r#"if (c) { Print("${f(}") } y = 1;"#,
+                &["expected expression", "expected ')'", "expected ';'"],
+                &[IF_STMT, EXPR_STMT],
+            ),
+            (r#"x = {"${}" :: 1}; y = 1;"#, &["expected expression"], &[EXPR_STMT, EXPR_STMT]),
+            (r#"if (s == "${}") { y = 1; }"#, &["expected expression"], &[IF_STMT]),
+        ];
+        for (stmts, errors, kinds) in cases {
+            assert_eq!(stmt_errors(stmts), errors, "{stmts}");
+
+            // The block of the function has its statements and its `}`.
+            let text = format!("name a; fn () {{ {stmts} }}");
+            let (script, _) = parse_str(&text);
+            let block = find(script.syntax(), NodeKind::BLOCK_STMT).expect("no block");
+            let stmt_kinds = block.children.iter().filter_map(|x| x.node()).map(|x| x.kind);
+            assert_eq!(stmt_kinds.collect::<Vec<_>>(), kinds, "{stmts}");
+            let end = block.last_token().map(|x| (x.kind, x.end() as usize));
+            assert_eq!(end, Some((TokenKind::RBRACK, text.len())), "{stmts}");
         }
     }
 
