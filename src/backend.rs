@@ -32,6 +32,8 @@ pub struct Backend {
     folders: Arc<RwLock<Vec<PathBuf>>>,
     /// Whether the client shows the progress of what the server does.
     work_done_progress: AtomicBool,
+    /// Whether the client completes with snippets.
+    snippets: AtomicBool,
     /// Whether the server shut down when the client asked it to, which
     /// whoever runs the server wants to know when it ends.
     shut_down: Arc<AtomicBool>,
@@ -49,6 +51,7 @@ impl Backend {
             client,
             folders: Arc::new(vec![].into()),
             work_done_progress: AtomicBool::new(false),
+            snippets: AtomicBool::new(false),
             shut_down,
             db: Arc::new(db.into()),
         }
@@ -216,6 +219,10 @@ impl LanguageServer for Backend {
         let work_done_progress = window.and_then(|x| x.work_done_progress).unwrap_or(false);
         self.work_done_progress.store(work_done_progress, Ordering::Relaxed);
 
+        let completion = params.capabilities.text_document.and_then(|x| x.completion);
+        let snippets = completion.and_then(|x| x.completion_item?.snippet_support).unwrap_or(false);
+        self.snippets.store(snippets, Ordering::Relaxed);
+
         Ok(InitializeResult {
             capabilities: ServerCapabilities {
                 text_document_sync: Some(TextDocumentSync::Kind(TextDocumentSyncKind::Full)),
@@ -269,7 +276,7 @@ impl LanguageServer for Backend {
         let pos_params = params.text_document_position_params;
         let doc = db.doc(Self::find_file(&db, &pos_params.text_document.uri)?);
 
-        Ok(doc.completion(pos_params.position))
+        Ok(doc.completion(pos_params.position, self.snippets.load(Ordering::Relaxed)))
     }
 
     async fn formatting(&self, params: DocumentFormattingParams) -> Result<Option<Vec<TextEdit>>> {

@@ -49,6 +49,12 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// A lexer of a text that goes on where this one ended: in the string
+    /// or the interpolation that its text leaves open, if it does.
+    pub fn followed_by<'b>(&self, text: &'b str) -> Lexer<'b> {
+        Lexer { state_stack: self.state_stack.clone(), ..Lexer::new(text) }
+    }
+
     /// The errors of the tokens that were lexed so far.
     pub fn into_errors(self) -> Vec<LexError> {
         self.errors

@@ -224,8 +224,8 @@ impl<'a> InferCtx<'a> {
         let Some(param) = node.param else { return };
         let expr_ty = self.expr(param);
 
-        let block_type = node.node.blocktype().map(|x| x.text(&self.doc.text).to_lowercase());
-        if let Some(BlockParam::Form { .. }) = block_type.and_then(|x| BlockParam::of(&x)) {
+        let block_type = node.node.blocktype().map(|x| x.text(&self.doc.text));
+        if let Some(BlockParam::Form { .. }) = block_type.and_then(BlockParam::of) {
             self.upper_bound(&expr_ty, Ty::ref_());
             self.block_form(param);
         }

@@ -20,6 +20,53 @@ pub fn parse(input: Input) -> Vec<Event> {
     p.finish()
 }
 
+/// Whether the last `len` tokens of an input go where they are, which is how
+/// a word is known to fit where it is typed. The parser takes each of them
+/// for what the lexer does, doesn't skip it, and has no error from when it
+/// first looks at them until it has taken them all: an error before that is
+/// there whatever they are, and one after it is for what follows them.
+pub fn takes_last(input: Input, len: usize) -> bool {
+    let first = input.tokens.len() - len;
+    let mut p = Parser::new(input);
+    p.watched = Some(first);
+    script(&mut p);
+
+    let tokens = &p.input.tokens;
+    let seen_at = p.seen_at.get();
+    // How many tokens the parser took so far, and the nodes that it has open.
+    let mut taken = 0;
+    let mut open = vec![];
+
+    for (i, event) in p.events.iter().enumerate() {
+        match event {
+            Event::Start(kind, _) => open.push(*kind),
+            Event::Finish => _ = open.pop(),
+            Event::Diagnostic(_, DiagnosticSeverity::Error, _)
+                if seen_at.is_some_and(|x| i >= x) =>
+            {
+                return false;
+            }
+            Event::Diagnostic(..) => (),
+            Event::Token(kind) => {
+                // The events are in the order that the parser made them,
+                // in which a node that goes around an earlier one starts
+                // after it. A node of what the parser skips is none of
+                // those and has no node in it, so a token is in one when
+                // that is the last node that was opened.
+                let is_skipped = open.last() == Some(&NodeKind::ERROR);
+                if taken >= first && (*kind != tokens[taken] || is_skipped) {
+                    return false;
+                }
+                taken += 1;
+                if taken == tokens.len() {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 #[derive(Debug)]
 pub struct Parser {
     input: Input,
@@ -36,6 +83,12 @@ pub struct Parser {
     /// The token that the string the parser is in ends before, see
     /// [`Self::start_string`].
     string_end: usize,
+    /// The first of the tokens that [`takes_last`] asks about, if it is what
+    /// the parser runs for.
+    watched: Option<usize>,
+    /// How many events there were when a rule first looked at one of those
+    /// tokens.
+    seen_at: Cell<Option<usize>>,
 }
 
 impl Parser {
@@ -55,6 +108,8 @@ impl Parser {
             gave_up: false,
             unclosed: [0; 3],
             string_end: usize::MAX,
+            watched: None,
+            seen_at: None.into(),
         }
     }
 
@@ -81,7 +136,13 @@ impl Parser {
     /// past the end of the string that the parser is in.
     fn kind(&self, n: usize) -> TokenKind {
         let pos = self.pos + n;
-        if pos < self.string_end { self.input.kind(pos) } else { TokenKind::EOF }
+        if pos >= self.string_end {
+            return TokenKind::EOF;
+        }
+        if self.watched.is_some_and(|x| pos >= x) && self.seen_at.get().is_none() {
+            self.seen_at.set(Some(self.events.len()));
+        }
+        self.input.kind(pos)
     }
 
     /// Starts a string at its quote, which the string ends with the line of:

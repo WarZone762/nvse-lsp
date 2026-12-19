@@ -79,7 +79,7 @@ mod test {
         let end = doc.pos_at(text.chars().count() as u32);
         for character in [end.character, end.character.saturating_sub(1)] {
             let pos = Position { character, ..end };
-            let _ = doc.completion(pos);
+            let _ = doc.completion(pos, true);
             let _ = doc.hover(pos);
             let _ = doc.goto_def(pos);
             let _ = doc.refs(pos, true);

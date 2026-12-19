@@ -286,6 +286,13 @@ macro_rules! tokens {
         }
 
         impl TokenKind {
+            /// The kinds that are one text, each with that text.
+            pub const FIXED: &[(&str, Self)] = &[
+                $($(
+                    $(($lit, Self::$ident),)?
+                )*)*
+            ];
+
             pub fn from_str(string: &str) -> Option<Self> {
                 match string {
                     $($(
@@ -337,26 +344,61 @@ pub enum BlockParam {
 }
 
 impl BlockParam {
-    /// The parameter of a block type, by its name in lower case. These are
-    /// the 38 block commands of the game's executable, each with what NVSE's
-    /// compiler takes for its parameter.
+    /// The parameter of a block type, whatever the case of its name.
     pub fn of(block_type: &str) -> Option<Self> {
-        Some(match block_type {
-            "gamemode" | "onclose" | "oncombatend" | "onfire" | "ongrab" | "onload"
-            | "onnpcactivate" | "onopen" | "onrelease" | "onreset" | "scripteffectfinish"
-            | "scripteffectstart" | "scripteffectupdate" | "unused2" => Self::None,
-            "function" | "menumode" | "ondestructionstagechange" => Self::Int,
-            "onactivate" | "onadd" | "ondeath" | "ondrop" | "onequip" | "onhit" | "onhitwith"
-            | "onmagiceffecthit" | "onmurder" | "onsell" | "onstartcombat" | "ontrigger"
-            | "ontriggerenter" | "ontriggerleave" | "onunequip" | "saytodone" => {
-                Self::Form { required: false }
-            }
-            "onactorequip" | "onactorunequip" | "onpackagechange" | "onpackagedone"
-            | "onpackagestart" => Self::Form { required: true },
-            _ => return None,
-        })
+        let block = BLOCK_TYPES.iter().find(|x| x.0.eq_ignore_ascii_case(block_type))?;
+        Some(block.1)
     }
 }
+
+/// The 38 block commands of the game's executable, as it spells them, each
+/// with what NVSE's compiler takes for its parameter.
+pub const BLOCK_TYPES: [(&str, BlockParam); 38] = {
+    use BlockParam as P;
+    const OPTIONAL: P = P::Form { required: false };
+    const REQUIRED: P = P::Form { required: true };
+
+    [
+        ("GameMode", P::None),
+        ("OnClose", P::None),
+        ("OnCombatEnd", P::None),
+        ("OnFire", P::None),
+        ("OnGrab", P::None),
+        ("OnLoad", P::None),
+        ("OnNPCActivate", P::None),
+        ("OnOpen", P::None),
+        ("OnRelease", P::None),
+        ("OnReset", P::None),
+        ("ScriptEffectFinish", P::None),
+        ("ScriptEffectStart", P::None),
+        ("ScriptEffectUpdate", P::None),
+        ("Unused2", P::None),
+        ("Function", P::Int),
+        ("MenuMode", P::Int),
+        ("OnDestructionStageChange", P::Int),
+        ("OnActivate", OPTIONAL),
+        ("OnAdd", OPTIONAL),
+        ("OnDeath", OPTIONAL),
+        ("OnDrop", OPTIONAL),
+        ("OnEquip", OPTIONAL),
+        ("OnHit", OPTIONAL),
+        ("OnHitWith", OPTIONAL),
+        ("OnMagicEffectHit", OPTIONAL),
+        ("OnMurder", OPTIONAL),
+        ("OnSell", OPTIONAL),
+        ("OnStartCombat", OPTIONAL),
+        ("OnTrigger", OPTIONAL),
+        ("OnTriggerEnter", OPTIONAL),
+        ("OnTriggerLeave", OPTIONAL),
+        ("OnUnequip", OPTIONAL),
+        ("SayToDone", OPTIONAL),
+        ("OnActorEquip", REQUIRED),
+        ("OnActorUnequip", REQUIRED),
+        ("OnPackageChange", REQUIRED),
+        ("OnPackageDone", REQUIRED),
+        ("OnPackageStart", REQUIRED),
+    ]
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(non_camel_case_types, clippy::upper_case_acronyms)]

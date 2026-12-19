@@ -1,8 +1,9 @@
-use std::iter;
+use std::{iter, sync::LazyLock};
 
 use itertools::Itertools;
 use tower_lsp_server::gen_lsp_types::{
-    CompletionItem, CompletionItemKind, CompletionList, CompletionResponse, Position,
+    CompletionItem, CompletionItemKind, CompletionList, CompletionResponse, InsertTextFormat,
+    Position,
 };
 
 use crate::{
@@ -13,7 +14,9 @@ use crate::{
         constraint::TyVar,
         ty::{Symbol, Ty},
     },
-    syntax_node::{NodeKind, Token, TokenKind},
+    lexer::Lexer,
+    parser::{Input, takes_last},
+    syntax_node::{BLOCK_TYPES, BlockParam, NodeKind, Token, TokenKind},
 };
 
 /// The most global names in a response. There are far more of them than a
@@ -27,14 +30,123 @@ const MAX_GLOBALS: usize = 1000;
 enum Rank {
     /// A variable in scope, or a field of what is left of a `.`.
     Local,
+    /// A word of the language, or a snippet of one.
+    Keyword,
     /// A global name that is likely to be meant where the name is typed.
     Likely,
     /// The other global names.
     Rest,
 }
 
+/// A word of the language, or a snippet that starts with one. It completes
+/// where the parser takes its tokens.
+#[derive(Debug)]
+struct Keyword {
+    label: String,
+    /// The text of a snippet, which a word has none of.
+    snippet: Option<String>,
+    /// The word, or the snippet before anything is typed into it.
+    text: String,
+    /// The tokens of that text on its own.
+    kinds: Vec<TokenKind>,
+}
+
+impl Keyword {
+    fn new(label: String, snippet: Option<String>) -> Self {
+        let text = snippet.as_deref().map_or_else(|| label.clone(), expanded);
+        let kinds = kinds(Lexer::new(&text)).expect("a keyword that the lexer has an error for");
+        Self { label, snippet, text, kinds }
+    }
+}
+
+/// The snippets of the statements and of the functions, each with its label.
+/// A tab stop has a placeholder wherever the parser wants something.
+const SNIPPETS: [(&str, &str); 11] = [
+    ("if (..) {..}", "if (${1:condition}) {\n\t$0\n}"),
+    ("else {..}", "else {\n\t$0\n}"),
+    ("else if (..) {..}", "else if (${1:condition}) {\n\t$0\n}"),
+    ("while (..) {..}", "while (${1:condition}) {\n\t$0\n}"),
+    ("for (..; ..; ..) {..}", "for (int ${1:i} = ${2:0}; $1 < ${3:count}; $1++) {\n\t$0\n}"),
+    ("for ([..] in ..) {..}", "for ([${1:int} ${2:value}] in ${3:values}) {\n\t$0\n}"),
+    (
+        "for ([.., ..] in ..) {..}",
+        "for ([${1:int} ${2:key}, ${3:int} ${4:value}] in ${5:values}) {\n\t$0\n}",
+    ),
+    ("match (..) {..}", "match (${1:value}) {\n\t${2:1} -> {\n\t\t$0\n\t}\n}"),
+    ("fn name(..) {..}", "fn ${1:func}($2) {\n\t$0\n};"),
+    ("fn (..) {..}", "fn ($1) {\n\t$0\n}"),
+    ("fn (..) -> ..", "fn ($1) -> ${2:value}"),
+];
+
+static KEYWORDS: LazyLock<Vec<Keyword>> = LazyLock::new(|| {
+    let word = |x: &str| Keyword::new(x.into(), None);
+    let snippet = |label: String, text: String| Keyword::new(label, Some(text));
+
+    // `not` is half of an operator, and `true` and `false` are one kind of
+    // token.
+    let fixed = TokenKind::FIXED.iter().filter(|x| is_word(x.1) && x.1 != TokenKind::NOT_KW);
+    let words = fixed.map(|x| x.0).chain(["not in", "true", "false"]);
+    // As its name says, no script has a use for `Unused2`.
+    let blocks = BLOCK_TYPES.iter().filter(|x| x.0 != "Unused2");
+
+    let mut keywords = words.map(word).collect_vec();
+    keywords.extend(SNIPPETS.iter().map(|x| snippet(x.0.into(), x.1.into())));
+    for (name, param) in blocks {
+        keywords.push(word(name));
+        // The parameter that a block can't do without is in its snippet.
+        keywords.push(match param {
+            BlockParam::Form { required: true } => {
+                snippet(format!("{name}::.. {{..}}"), format!("{name}::${{1:form}} {{\n\t$0\n}}"))
+            }
+            _ => snippet(format!("{name} {{..}}"), format!("{name} {{\n\t$0\n}}")),
+        });
+    }
+    keywords
+});
+
+/// The tokens that the parser reads of what a lexer has left, unless the
+/// lexer has an error for any of it.
+fn kinds(mut lexer: Lexer<'_>) -> Option<Vec<TokenKind>> {
+    let is_read =
+        |x: &TokenKind| !matches!(x, TokenKind::WHITESPACE | TokenKind::COMMENT | TokenKind::EOF);
+    let kinds = lexer.by_ref().map(|x| x.kind).filter(is_read).collect();
+    lexer.into_errors().is_empty().then_some(kinds)
+}
+
+/// The text of a snippet before anything is typed into it, which has the
+/// placeholder of each tab stop where the tab stop is.
+fn expanded(snippet: &str) -> String {
+    let mut text = String::new();
+    // The placeholders so far, each with the number of its tab stop.
+    let mut placeholders: Vec<(&str, &str)> = vec![];
+    let mut rest = snippet;
+
+    while let Some((before, stop)) = rest.split_once('$') {
+        text.push_str(before);
+        if let Some(stop) = stop.strip_prefix('{') {
+            // `${1:placeholder}`.
+            let (stop, after) = stop.split_once('}').expect("a tab stop has no '}'");
+            let (number, placeholder) = stop.split_once(':').expect("a tab stop has no ':'");
+            placeholders.push((number, placeholder));
+            text.push_str(placeholder);
+            rest = after;
+        } else {
+            // `$1`, which is where the placeholder of its tab stop is too,
+            // if that has one.
+            let len = stop.bytes().take_while(u8::is_ascii_digit).count();
+            let (number, after) = stop.split_at(len);
+            text.push_str(placeholders.iter().find(|x| x.0 == number).map_or("", |x| x.1));
+            rest = after;
+        }
+    }
+    text.push_str(rest);
+    text
+}
+
 impl Doc<'_> {
-    pub fn completion(&self, pos: Position) -> Option<CompletionResponse> {
+    /// What completes at a position, for a client that has snippets or
+    /// doesn't.
+    pub fn completion(&self, pos: Position, snippets: bool) -> Option<CompletionResponse> {
         let offset = self.offset_at(pos);
         // The token that the cursor is in or right after, which is where a
         // name is typed.
@@ -88,7 +200,7 @@ impl Doc<'_> {
                 // has what is typed, which is the commands without a field.
                 let no_field = fields.iter().all(|x| x.preselect.is_none());
                 let rank = |x: &Global<'_>| self.command_rank(x);
-                let (commands, _) = self.globals(&prefix, NamePos::Method, rank, no_field);
+                let (commands, _) = self.globals(&prefix, NamePos::Method, &[], rank, no_field);
                 // Which names those are changes with what is typed, so the
                 // client is to ask again however few names there are.
                 (fields, (commands, true))
@@ -100,10 +212,19 @@ impl Doc<'_> {
                 let rank = |x: &Global<'_>| {
                     Some(if self.is_plugin_form(x) { Rank::Rest } else { Rank::Likely })
                 };
+                // A word goes after what is before it, whatever is typed of
+                // it so far.
+                let start = word_token.map_or(offset, |x| x.offset) as usize;
+                let before =
+                    self.text.char_indices().nth(start).map_or(&*self.text, |x| &self.text[..x.0]);
+                let keywords = keywords(before, &prefix, snippets);
                 // A name is typed before the arguments that make a call of
                 // it, so that it is what it would be with them.
-                let globals = self.globals(&prefix, NamePos::Callee, rank, false);
-                (self.locals(word_token.or(prev)), globals)
+                let globals = self.globals(&prefix, NamePos::Callee, &keywords, rank, false);
+
+                let mut items = self.locals(word_token.or(prev));
+                items.extend(keywords);
+                (items, globals)
             }
         };
         items.extend(globals);
@@ -163,12 +284,13 @@ impl Doc<'_> {
 
     /// The first of the global names that start with a prefix and have a
     /// rank, and whether there are more of them. Each is what it is in a
-    /// position. The ones of the best rank there is can be for the client to
-    /// select one of.
+    /// position, and none is a keyword that completes there. The ones of the
+    /// best rank there is can be for the client to select one of.
     fn globals(
         &self,
         prefix: &str,
         pos: NamePos,
+        keywords: &[CompletionItem],
         rank: impl Fn(&Global<'_>) -> Option<Rank>,
         select_best: bool,
     ) -> (Vec<CompletionItem>, bool) {
@@ -177,6 +299,17 @@ impl Doc<'_> {
             // the one that is being typed is a use.
             !(*key == prefix && matches!(global, Global::Unknown(_)))
         });
+        // A word that is a keyword where it is typed is no name there,
+        // whatever has it: NVSE's `while` is a command, and so is the game's
+        // `MenuMode`, which is a name wherever it is no block type.
+        let is_name = |key: &str| match TokenKind::from_str(key) {
+            Some(x) if x.is_contextual() => {
+                !keywords.iter().any(|x| x.label.eq_ignore_ascii_case(key))
+            }
+            Some(_) => false,
+            None => true,
+        };
+        let globals = globals.filter(|(key, _)| is_name(key));
         let ranked = globals.filter_map(|(key, global)| Some((rank(&global)?, key, global)));
         let first = ranked.k_smallest_by(MAX_GLOBALS + 1, |a, b| (a.0, a.1).cmp(&(b.0, b.1)));
         let mut globals = first.collect_vec();
@@ -273,6 +406,52 @@ impl Doc<'_> {
     }
 }
 
+/// The words of the language that start with what is typed and go after a
+/// text, and the snippets of them for a client that has snippets. The lexer
+/// and the parser say which go there: each is asked about a word with the
+/// text before it.
+fn keywords(before: &str, typed: &str, snippets: bool) -> Vec<CompletionItem> {
+    let mut lexer = Lexer::new(before);
+    let mut tokens = lexer.by_ref().map(|x| x.kind).collect_vec();
+    // The end of the text, which is where the word goes.
+    tokens.pop();
+    let len = tokens.len();
+
+    // What the parser said of the tokens that it was asked about. Many words
+    // are the same tokens to it.
+    let mut asked: Vec<(&[TokenKind], bool)> = vec![];
+    let mut fits = |kinds: &'static [TokenKind]| {
+        if let Some((_, fits)) = asked.iter().find(|x| x.0 == kinds) {
+            return *fits;
+        }
+        tokens.extend_from_slice(kinds);
+        let input = Input::new(tokens.iter().copied(), lexer.string_ends());
+        tokens.truncate(len);
+
+        let fits = takes_last(input, kinds.len());
+        asked.push((kinds, fits));
+        fits
+    };
+
+    let keywords = KEYWORDS.iter().filter(|x| snippets || x.snippet.is_none());
+    let started = keywords.filter(|x| fold_name(&x.label).starts_with(typed));
+    // In a string a word is text, and in an interpolation the lexer has an
+    // error for a `{` and for the end of a line.
+    let lexed = started.filter(|x| kinds(lexer.followed_by(&x.text)).as_ref() == Some(&x.kinds));
+    let items = lexed.filter(|x| fits(&x.kinds)).map(|x| CompletionItem {
+        kind: Some(match x.snippet {
+            Some(_) => CompletionItemKind::Snippet,
+            None => CompletionItemKind::Keyword,
+        }),
+        sort_text: Some(sort_text(Rank::Keyword, &x.label)),
+        insert_text_format: x.snippet.as_ref().map(|_| InsertTextFormat::Snippet),
+        insert_text: x.snippet.clone(),
+        label: x.label.clone(),
+        ..Default::default()
+    });
+    items.collect()
+}
+
 /// Where a name that nothing declares is said to be from.
 const UNDECLARED: &str = "Scriptrunner";
 
@@ -293,12 +472,13 @@ fn sort_text(rank: Rank, label: &str) -> String {
 mod test {
     use std::collections::HashSet;
 
+    use itertools::Itertools;
     use tower_lsp_server::gen_lsp_types::{
-        CompletionItem, CompletionItemKind, CompletionList, CompletionResponse, Position,
-        TextDocumentItem, Uri,
+        CompletionItem, CompletionItemKind, CompletionList, CompletionResponse, InsertTextFormat,
+        Position, TextDocumentItem, Uri,
     };
 
-    use super::MAX_GLOBALS;
+    use super::{KEYWORDS, MAX_GLOBALS, expanded};
     use crate::{
         db::{Database, FileId},
         features::test::open_files,
@@ -327,7 +507,7 @@ mod test {
         for _ in db.analyze_workspace() {}
 
         let character = text.find("My;").unwrap() as u32 + 2;
-        let completion = db.doc(file_id).completion(Position { line: 0, character });
+        let completion = db.doc(file_id).completion(Position { line: 0, character }, true);
         let Some(CompletionResponse::CompletionList(list)) = completion else {
             panic!("no completion")
         };
@@ -345,7 +525,7 @@ mod test {
 
         let labels = |nth: usize| {
             let character = text.match_indices("My;").nth(nth).unwrap().0 as u32 + 2;
-            let completion = db.doc(file_id).completion(Position { line: 0, character });
+            let completion = db.doc(file_id).completion(Position { line: 0, character }, true);
             let Some(CompletionResponse::CompletionList(list)) = completion else {
                 panic!("no completion")
             };
@@ -371,7 +551,7 @@ mod test {
 
         let typed = &text[..text.find("При;").unwrap() + "При".len()];
         let character = typed.encode_utf16().count() as u32;
-        let completion = db.doc(file_id).completion(Position { line: 0, character });
+        let completion = db.doc(file_id).completion(Position { line: 0, character }, true);
         let Some(CompletionResponse::CompletionList(list)) = completion else {
             panic!("no completion")
         };
@@ -388,7 +568,7 @@ mod test {
         set_up(&mut db);
         let (file_id, pos) = open_files(&mut db, files);
 
-        match db.doc(file_id).completion(pos)? {
+        match db.doc(file_id).completion(pos, true)? {
             CompletionResponse::CompletionList(list) => Some(list),
             CompletionResponse::CompletionItemList(_) => panic!("not a list"),
         }
@@ -704,10 +884,10 @@ mod test {
 
         for (label, sort_text) in [
             ("ZedLocal", "0zedlocal"),
-            ("ZedCommand", "1zedcommand"),
-            ("ZedScript", "1zedscript"),
-            ("ZedUnknown", "1zedunknown"),
-            ("ZedForm", "2zedform"),
+            ("ZedCommand", "2zedcommand"),
+            ("ZedScript", "2zedscript"),
+            ("ZedUnknown", "2zedunknown"),
+            ("ZedForm", "3zedform"),
         ] {
             assert_eq!(item(&list, label).sort_text.as_deref(), Some(sort_text));
         }
@@ -728,9 +908,9 @@ mod test {
         for (label, sort_text) in [
             ("zedField", "0zedfield"),
             // A name that nothing declares is called for a reason.
-            ("ZedCalled", "1zedcalled"),
-            ("ZedOnRef", "1zedonref"),
-            ("Zed0000", "2zed0000"),
+            ("ZedCalled", "2zedcalled"),
+            ("ZedOnRef", "2zedonref"),
+            ("Zed0000", "3zed0000"),
         ] {
             assert_eq!(item(&list, label).sort_text.as_deref(), Some(sort_text));
         }
@@ -741,6 +921,347 @@ mod test {
         let labels = list.items.iter().map(|x| x.label.clone()).collect::<Vec<_>>();
         assert!(has(&labels, &format!("Zed{:04}", MAX_GLOBALS - 3)), "{labels:?}");
         assert!(!has(&labels, &format!("Zed{:04}", MAX_GLOBALS - 2)), "{labels:?}");
+    }
+
+    /// The words and the snippets that complete at the marker of a script,
+    /// in the order of their labels.
+    fn keywords(text: &str) -> Vec<String> {
+        let list = completion(&[text], |_| ()).unwrap_or_else(|| panic!("{text}"));
+        let is_keyword = |x: &CompletionItem| {
+            matches!(x.kind, Some(CompletionItemKind::Keyword | CompletionItemKind::Snippet))
+        };
+        list.items.into_iter().filter(is_keyword).map(|x| x.label).sorted().collect()
+    }
+
+    /// The same at the marker in the statements of a function.
+    fn keywords_in(stmts: &str) -> Vec<String> {
+        keywords(&format!("name a; fn () {{ {stmts} }}"))
+    }
+
+    const TYPES: [&str; 7] = ["array", "bool", "double", "float", "int", "ref", "string"];
+
+    #[test]
+    fn a_statement_starts_with_its_keywords() {
+        for stmts in [
+            "§",
+            "x = 1; §",
+            "{ §",
+            "while (c) { § }",
+            "if (c) {} else {} §",
+            "for (int i in a) {} §",
+            "match (v) { 1 -> {} } §",
+            "fn f() {}; §",
+        ] {
+            let words = keywords_in(stmts);
+            let starts = ["if", "while", "for", "match", "return", "break", "continue", "fn"];
+            for word in starts.into_iter().chain(TYPES) {
+                assert!(has(&words, word), "{stmts}: {words:?}");
+            }
+            // What goes on with something doesn't start a statement, and
+            // neither does what is a name in one.
+            for word in ["else", "in", "not in", "name", "version", "GameMode"] {
+                assert!(!has(&words, word), "{stmts}: {words:?}");
+            }
+        }
+        // A block is a function to its statements.
+        assert_eq!(keywords("name a; GameMode { § }"), keywords_in("§"));
+    }
+
+    #[test]
+    fn an_expression_starts_with_a_value() {
+        for stmts in [
+            "x = §",
+            "x = y + §",
+            "x = !§",
+            "x = c ? 1 : §",
+            "x = [§",
+            "int x = §",
+            "foo(§",
+            "foo(1, §",
+            "return §",
+            "if (§",
+            "for (int i = 0; §",
+            "ref f = fn () -> §",
+            "match (v) { §",
+        ] {
+            let values = ["false", "fn", "fn (..) -> ..", "fn (..) {..}", "null", "true"];
+            assert_eq!(keywords_in(stmts), values, "{stmts}");
+        }
+    }
+
+    #[test]
+    fn a_string_takes_what_the_lexer_reads_in_it() {
+        // An interpolation ends at the next `}` and its string with the
+        // line, so a snippet with a block in it doesn't go there.
+        let values = ["false", "fn", "fn (..) -> ..", "null", "true"];
+        for stmts in ["x = \"a ${§}\";", "x = \"a ${§", "x = \"${1 + §}\";"] {
+            assert_eq!(keywords_in(stmts), values, "{stmts}");
+        }
+        // And a word in the text of a string is text.
+        for stmts in ["x = \"§\";", "x = \"§", "x = \"${y}§\";"] {
+            assert_eq!(keywords_in(stmts), [""; 0], "{stmts}");
+        }
+    }
+
+    #[test]
+    fn an_operand_is_followed_by_an_operator() {
+        for stmts in ["x = y §", "x = 1 §", "x = [1, 2] §", "foo(1 §", "x = (y) §"] {
+            assert_eq!(keywords_in(stmts), ["in", "not in"], "{stmts}");
+        }
+        // The variable of a loop isn't an operand, and `not` is half of an
+        // operator.
+        for stmts in ["for (int i §", "for ([int k, int v] §", "x = y not §"] {
+            assert_eq!(keywords_in(stmts), ["in"], "{stmts}");
+        }
+    }
+
+    #[test]
+    fn else_follows_the_block_of_an_if() {
+        for stmts in ["if (c) {} §", "if (c) {} else if (d) {} §"] {
+            let words = keywords_in(stmts);
+            for word in ["else", "else {..}", "else if (..) {..}", "if", "while"] {
+                assert!(has(&words, word), "{stmts}: {words:?}");
+            }
+        }
+        // An `else` goes on with its block, or with another `if`.
+        assert_eq!(keywords_in("if (c) {} else §"), ["if", "if (..) {..}"]);
+
+        for stmts in ["if (c) {} else {} §", "while (c) {} §", "if (c) { § }", "if (c) §"] {
+            let words = keywords_in(stmts);
+            assert!(!words.iter().any(|x| x.starts_with("else")), "{stmts}: {words:?}");
+        }
+    }
+
+    #[test]
+    fn a_script_starts_with_its_name() {
+        for text in ["§", "// A header.\n§", "na§"] {
+            assert_eq!(keywords(text), ["name"], "{text}");
+        }
+        assert_eq!(keywords("name a;\n#§"), ["version"]);
+    }
+
+    #[test]
+    fn a_script_goes_on_with_its_items() {
+        for text in ["name a; §", "name a; int x; §", "name a; fn () {} §", "name a; OnLoad {} §"]
+        {
+            let words = keywords(text);
+            let items = ["fn", "fn (..) {..}", "GameMode", "GameMode {..}", "MenuMode", "OnHit"];
+            for word in items.into_iter().chain(TYPES) {
+                assert!(has(&words, word), "{text}: {words:?}");
+            }
+            // The parameter that a block can't do without is in its snippet.
+            assert!(has(&words, "OnPackageDone::.. {..}"), "{text}: {words:?}");
+            assert!(!has(&words, "OnPackageDone {..}"), "{text}: {words:?}");
+
+            // A statement is in a block, and a function with a name is one.
+            for word in ["if", "return", "name", "fn name(..) {..}", "fn (..) -> .."] {
+                assert!(!has(&words, word), "{text}: {words:?}");
+            }
+            assert!(!words.iter().any(|x| x.starts_with("Unused2")), "{text}: {words:?}");
+        }
+    }
+
+    #[test]
+    fn a_type_is_where_a_variable_is_declared() {
+        let params = ["name a; fn (§", "name a; fn (int a, §"];
+        let loops =
+            ["for (§", "for ([§", "for ([int k, §"].map(|x| format!("name a; fn () {{ {x}"));
+        for text in params.into_iter().chain(loops.iter().map(|x| x.as_str())) {
+            assert_eq!(keywords(text), TYPES, "{text}");
+        }
+    }
+
+    #[test]
+    fn no_word_goes_where_only_a_name_does() {
+        for stmts in ["int §", "int x, §", "fn §", "for (int §", "player.§", "x = y.§"] {
+            assert_eq!(keywords_in(stmts), [""; 0], "{stmts}");
+        }
+        for text in ["name §", "name a; fn (int §", "name a; OnHit §"] {
+            assert_eq!(keywords(text), [""; 0], "{text}");
+        }
+    }
+
+    #[test]
+    fn no_word_goes_where_something_else_is_missing() {
+        // A `;`, a block, a `(`, a `->` and what closes a string.
+        for stmts in [
+            "int x §",
+            "fn f() {} §",
+            "break §",
+            "if (c) §",
+            "for (int i = 0; i < 3; i++) §",
+            "if §",
+            "match (v) { x §",
+            "x = \"${y}§\";",
+        ] {
+            assert_eq!(keywords_in(stmts), [""; 0], "{stmts}");
+        }
+    }
+
+    #[test]
+    fn an_error_before_a_word_is_none_of_the_word() {
+        // The statement before the word, and the script itself, which has
+        // no name.
+        for text in ["name a; fn () { x = (1 + ; §", "fn () { §"] {
+            let words = keywords(text);
+            assert!(has(&words, "while") && !has(&words, "else"), "{text}: {words:?}");
+        }
+        // A string that its line ends is an operand that isn't closed, and
+        // the parser says so where the word is, before it looks at the word.
+        assert_eq!(keywords_in("x = \"abc\n §"), ["in", "not in"]);
+        // What the parser skips is no place for a word, and what it goes on
+        // with after it is.
+        let words = keywords("name a; x = 1; y §");
+        assert!(has(&words, "fn") && has(&words, "OnLoad"), "{words:?}");
+        assert!(!has(&words, "if") && !has(&words, "in"), "{words:?}");
+    }
+
+    #[test]
+    fn keywords_start_with_what_is_typed() {
+        for stmts in ["wh§", "WH§", "wh§ile", "x = 1; Wh§"] {
+            assert_eq!(keywords_in(stmts), ["while", "while (..) {..}"], "{stmts}");
+        }
+        assert_eq!(keywords_in("x = y n§"), ["not in"]);
+        assert_eq!(keywords_in("x = t§"), ["true"]);
+        assert_eq!(keywords_in("if (c) {} el§"), ["else", "else if (..) {..}", "else {..}"]);
+        assert_eq!(keywords("name a; game§"), ["GameMode", "GameMode {..}"]);
+
+        // A word that is typed in full is still one that completes.
+        assert_eq!(keywords_in("x = true§"), ["true"]);
+        assert_eq!(keywords_in("for§"), [
+            "for",
+            "for (..; ..; ..) {..}",
+            "for ([.., ..] in ..) {..}",
+            "for ([..] in ..) {..}"
+        ]);
+    }
+
+    #[test]
+    fn a_snippet_goes_where_all_of_it_does() {
+        // A function has a name in a statement, and none anywhere else.
+        let fns = |words: Vec<String>| words.into_iter().filter(|x| x.starts_with("fn ")).collect();
+        let fns_in = |text: &str| -> Vec<String> { fns(keywords(text)) };
+        assert_eq!(fns_in("name a; fn () { §"), ["fn name(..) {..}"]);
+        assert_eq!(fns_in("name a; fn () { x = §"), ["fn (..) -> ..", "fn (..) {..}"]);
+        assert_eq!(fns_in("name a; §"), ["fn (..) {..}"]);
+
+        // An `if` after an `else` is one, and the `else` it could have isn't
+        // what the `else` goes on with.
+        assert_eq!(keywords_in("if (c) {} else §"), ["if", "if (..) {..}"]);
+    }
+
+    #[test]
+    fn every_keyword_goes_somewhere() {
+        let places = [
+            "§",
+            "name a; §",
+            "name a; #§",
+            "name a; fn () { §",
+            "name a; fn () { if (c) {} §",
+            "name a; fn () { x = §",
+            "name a; fn () { x = y §",
+        ];
+        let offered = places.iter().flat_map(|x| keywords(x)).collect::<HashSet<_>>();
+        for keyword in KEYWORDS.iter() {
+            assert!(offered.contains(&keyword.label), "{}", keyword.label);
+        }
+        // A word and its snippet are two items, and no two have a label.
+        let labels = KEYWORDS.iter().map(|x| &x.label).collect::<HashSet<_>>();
+        assert_eq!(labels.len(), KEYWORDS.len());
+    }
+
+    #[test]
+    fn the_server_has_nothing_against_a_snippet() {
+        // Where the snippets go, and what ends the script after each.
+        let places = [
+            ("name a; ", ""),
+            ("name a; fn () { ", " }"),
+            ("name a; fn () { if (c) {} ", " }"),
+            ("name a; fn () { ref f = ", "; }"),
+            ("name a; fn () { x = \"a ${", "}\"; }"),
+        ];
+        let mut db = Database::new();
+        db.load_functions();
+        let mut clean = HashSet::new();
+
+        for (before, after) in places {
+            let offered = keywords(&format!("{before}§"));
+            for keyword in KEYWORDS.iter().filter(|x| has(&offered, &x.label)) {
+                let Some(snippet) = &keyword.snippet else { continue };
+                // What the snippet is before anything is typed into it has
+                // to compile, and to do what it reads as.
+                let text = format!("{before}{}{after}", expanded(snippet));
+                let file_id = add_doc(&mut db, "a", &text);
+                for _ in db.analyze_workspace() {}
+
+                let doc = db.doc(file_id);
+                let messages = doc.diagnostics().map(|x| format!("{:?}", x.message)).collect_vec();
+                assert_eq!(messages, [""; 0], "{text}");
+                clean.insert(&keyword.label);
+            }
+        }
+        let mut snippets = KEYWORDS.iter().filter(|x| x.snippet.is_some());
+        assert!(snippets.all(|x| clean.contains(&x.label)));
+    }
+
+    #[test]
+    fn a_snippet_is_its_placeholders_until_something_is_typed() {
+        let snippet = "for (int ${1:i} = ${2:0}; $1 < ${3:count}; $1++) {\n\t$0\n}";
+        assert_eq!(expanded(snippet), "for (int i = 0; i < count; i++) {\n\t\n}");
+        assert_eq!(expanded("fn ($1) -> ${2:value}"), "fn () -> value");
+    }
+
+    #[test]
+    fn a_keyword_is_sorted_after_the_variables() {
+        let list = items("int whole; wh§");
+        assert_eq!(item(&list, "whole").sort_text.as_deref(), Some("0whole"));
+
+        let word = item(&list, "while");
+        assert_eq!(word.kind, Some(CompletionItemKind::Keyword));
+        assert_eq!(word.sort_text.as_deref(), Some("1while"));
+        assert_eq!((&word.insert_text, &word.insert_text_format), (&None, &None));
+
+        let snippet = item(&list, "while (..) {..}");
+        assert_eq!(snippet.kind, Some(CompletionItemKind::Snippet));
+        assert_eq!(snippet.sort_text.as_deref(), Some("1while (..) {..}"));
+        assert_eq!(snippet.insert_text.as_deref(), Some("while (${1:condition}) {\n\t$0\n}"));
+        assert_eq!(snippet.insert_text_format, Some(InsertTextFormat::Snippet));
+
+        let list = completion(&["name a; OnPackageD§"], |_| ()).unwrap();
+        let snippet = item(&list, "OnPackageDone::.. {..}");
+        assert_eq!(snippet.insert_text.as_deref(), Some("OnPackageDone::${1:form} {\n\t$0\n}"));
+    }
+
+    #[test]
+    fn a_command_that_is_a_keyword_is_no_name() {
+        // NVSE has these as commands, for the loops of the old syntax.
+        for word in ["while", "break", "continue"] {
+            let list = items(&format!("{word}§"));
+            assert_eq!(item(&list, word).kind, Some(CompletionItemKind::Keyword), "{word}");
+        }
+        // A word that is a keyword in one place is a name in every other
+        // one, and a command there if it is that.
+        let list = items("MenuMod§");
+        assert_eq!(item(&list, "MenuMode").kind, Some(CompletionItemKind::Function));
+        // Where it is the keyword, it is no name.
+        for word in ["MenuMode", "Function"] {
+            let text = format!("name a; {}§", &word[..word.len() - 1]);
+            let list = completion(&[&text], |_| ()).unwrap();
+            assert_eq!(item(&list, word).kind, Some(CompletionItemKind::Keyword), "{word}");
+        }
+    }
+
+    #[test]
+    fn a_client_without_snippets_gets_the_words() {
+        let mut db = Database::new();
+        let (file_id, pos) = open_files(&mut db, &["name a; fn () { § }"]);
+        let Some(CompletionResponse::CompletionList(list)) = db.doc(file_id).completion(pos, false)
+        else {
+            panic!("no completion")
+        };
+        assert_eq!(item(&list, "while").kind, Some(CompletionItemKind::Keyword));
+        assert!(list.items.iter().all(|x| x.kind != Some(CompletionItemKind::Snippet)));
+        assert!(list.items.iter().all(|x| x.insert_text.is_none()));
     }
 
     /// The labels of what a client is to select one of.

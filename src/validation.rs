@@ -132,7 +132,7 @@ impl Validator<'_> {
     fn block_param(&mut self, block: ast::BlockTypeItem) {
         let Some(block_type) = block.blocktype() else { return };
         let name = block_type.text(self.text);
-        let Some(expected) = BlockParam::of(&name.to_lowercase()) else { return };
+        let Some(expected) = BlockParam::of(name) else { return };
 
         let param = block.param();
         let msg = match (expected, &param) {
