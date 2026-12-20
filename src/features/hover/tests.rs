@@ -50,8 +50,8 @@ fn a_hover_is_a_block_of_code() {
 fn the_name_of_a_match_arm_is_the_matched_value() {
     let arm = |arm: &str| hover(&format!("name a; fn () {{ string s; match (s) {{ {arm} }} }}"));
     assert_eq!(arm("§n: n == \"b\" -> {}"), "string n // inferred");
-    assert_eq!(arm("n: §n == \"b\" -> {}"), "string n");
-    assert_eq!(arm("n: n == \"b\" -> { §n; }"), "string n");
+    assert_eq!(arm("n: §n == \"b\" -> {}"), "string? n");
+    assert_eq!(arm("n: n == \"b\" -> { §n; }"), "string? n");
     // An arm without a name doesn't declare one.
     assert_eq!(arm("§n -> {}"), "any n");
 }
@@ -60,7 +60,7 @@ fn the_name_of_a_match_arm_is_the_matched_value() {
 fn what_is_in_a_map_is_hovered_like_anything_else() {
     let map =
         |pair: &str| hover(&format!("name a; fn () {{ string s; int n; array m = {{{pair}}}; }}"));
-    assert_eq!(map("§s :: n"), "string s");
+    assert_eq!(map("§s :: n"), "string? s");
     assert_eq!(map("s :: §n"), "number n");
     assert_eq!(map("\"k\" :: fn (int a) -> §a"), "number a");
 }
@@ -82,10 +82,143 @@ fn numbers_are_read_like_nvse_reads_them() {
 }
 
 #[test]
-fn null_says_nothing_about_a_variable() {
-    assert_eq!(hover("name a; fn () { ref §r = null; }"), "ref r");
+fn null_is_no_form_to_a_ref_and_the_number_0_to_anything_else() {
+    // A variable that is stored it holds nothing, and is no number for it.
+    assert_eq!(hover("name a; fn () { ref §r = null; }"), "ref? r");
+    assert_eq!(hover("name a; fn () { ref §r = 0; }"), "ref? r");
+    assert_eq!(hover("name a; fn () { ref r = null; §r; }"), "none r");
     assert_eq!(hover("name a; fn () { int §x = null; }"), "number x");
-    assert_eq!(hover("name a; fn () { §g = null; if (g == NULL) {} }"), "any g");
+    assert_eq!(hover("name a; fn () { §g = null; }"), "number g // inferred");
+    // An operator that assigns stores what it makes, which is a number.
+    assert_eq!(hover("name a; fn () { §g -= null; }"), "number g // inferred");
+}
+
+/// The hover of a script that knows the commands and the player.
+fn hover_game(text: &str) -> String {
+    let mut db = Database::new();
+    db.load_functions();
+    let source = db.add_source("test", false);
+    db.add_form(source, "Player".into(), Ty::form(FormType::ACHR));
+    hover_db(&mut db, &[text])
+}
+
+#[test]
+fn a_variable_that_might_hold_nothing_says_so() {
+    let var = |stmts: &str| hover_game(&format!("name a; fn () {{ {stmts} }}"));
+    // One that is declared without a value holds nothing until it is stored
+    // one.
+    assert_eq!(var("ref §r;"), "ref? r");
+    assert_eq!(var("string §s;"), "string? s");
+    assert_eq!(var("array §t;"), "array? t");
+    assert_eq!(var("ref §r; r = player;"), "ACHR? r // inferred");
+    assert_eq!(var("string §s; s = \"a\";"), "string? s");
+    assert_eq!(var("array §t; t = [1];"), "array<number>? t // inferred");
+    // A number is never nothing: it is 0.
+    assert_eq!(var("int §i;"), "number i");
+
+    // One that is only stored something never does.
+    assert_eq!(var("ref §r = player;"), "ACHR r // inferred");
+    assert_eq!(var("string §s = \"a\";"), "string s");
+    assert_eq!(var("array §t = [1];"), "array<number> t // inferred");
+    // A string is all that is ever stored in a `string` variable, whatever
+    // the value is, so that one with a value holds one from the start.
+    assert_eq!(var("string s; string §t = s;"), "string t");
+    assert_eq!(var("string s; string t = s; §t;"), "string t");
+    // Unless it is stored nothing as well, or what might be.
+    assert_eq!(var("ref §r = player; r = 0;"), "ACHR? r // inferred");
+    assert_eq!(var("ref a; a = player; ref §b = a;"), "ACHR? b // inferred");
+    assert_eq!(var("ref §r = GetSelf();"), "ref? r");
+    assert_eq!(var("§g = GetSelf();"), "ref? g // inferred");
+    assert_eq!(var("array §t = [GetSelf()];"), "array<ref?> t // inferred");
+}
+
+#[test]
+fn a_number_in_a_ref_variable_is_the_id_of_a_form() {
+    let var = |stmts: &str| hover_game(&format!("name a; fn () {{ {stmts} }}"));
+    // It is no number of the variable, whatever it comes from.
+    assert_eq!(var("ref §r = 5;"), "ref? r");
+    assert_eq!(var("int i = 5; ref §r = i;"), "ref? r");
+    assert_eq!(var("int i = 0; ref §r = i;"), "ref? r");
+    assert_eq!(var("ref f = fn () -> 1; ref §r = f();"), "ref? r");
+    assert_eq!(var("int i; ref §r = i;"), "ref? r");
+    // And the form is no value of what the number comes from: a use of the
+    // variable is none of that.
+    assert_eq!(var("int §i = 5; ref r = i;"), "number i");
+    assert_eq!(var("int §i; ref r = i; r.IsActor();"), "number i");
+    // That goes for a number that only what flows into a value says of it.
+    assert_eq!(var("g = 1; ref §r = g;"), "ref? r");
+    assert_eq!(var("g = 1; ref §r = g; r.IsActor();"), "Reference? r // inferred");
+    assert_eq!(var("§g = 1; ref r = g; r.IsActor();"), "number g // inferred");
+    assert_eq!(var("array t = [1]; ref §r = t[0];"), "ref? r");
+    assert_eq!(var("array §t = [1]; ref r = t[0]; r.IsActor();"), "array<number> t // inferred");
+    assert_eq!(var("ref f = fn (x) { ref §r = x; }; f(1);"), "ref? r");
+    // What holds no number is stored as it is, and used as the variable is.
+    assert_eq!(var("g = player; ref §r = g;"), "ACHR r // inferred");
+    assert_eq!(var("ref r = §g; r.IsActor();"), "Reference g // inferred");
+    assert_eq!(var("ref r = §Foo(); r.IsActor();"), "fn Foo() -> Reference // inferred");
+    assert_eq!(var("ref §a; ref b = a; b.IsActor();"), "Reference? a // inferred");
+    assert_eq!(var("ref g = fn () -> 1; ref §f = g;"), "fn f() -> number // inferred");
+    // The variable holds any form after it, or none, as the flow says.
+    assert_eq!(var("ref §r = player; r = 5;"), "ref? r");
+    assert_eq!(var("ref r = player; r = 5; §r;"), "ref? r");
+    assert_eq!(var("int i; ref r = player; r = i + 1; §r;"), "ref? r");
+    assert_eq!(var("ref §r = GetActorValue(\"Health\");"), "ref? r");
+}
+
+#[test]
+fn a_variable_holds_what_the_flow_leaves_of_it() {
+    let var = |stmts: &str| hover_game(&format!("name a; fn () {{ {stmts} }}"));
+    assert_eq!(var("ref r = GetSelf(); §r;"), "ref? r");
+    assert_eq!(var("ref r = GetSelf(); if (r) { §r; }"), "ref r");
+    assert_eq!(var("ref r = GetSelf(); if (!r) { §r; }"), "none r");
+    assert_eq!(var("ref r = GetSelf(); if (r == null) { return; } §r;"), "ref r");
+    assert_eq!(var("ref r = player; r = 0; §r;"), "none r");
+    assert_eq!(var("string s; if (c) { s = \"a\"; } §s;"), "string? s");
+}
+
+#[test]
+fn a_use_says_the_kind_of_a_variable_and_not_that_it_holds_something() {
+    let var = |stmts: &str| hover_game(&format!("name a; fn () {{ {stmts} }}"));
+    // What is declared as what can be nothing stays so.
+    assert_eq!(var("ref §r; r.IsActor();"), "Reference? r // inferred");
+    assert_eq!(var("ref f = fn (ref §x) { x.IsActor(); };"), "Reference? x // inferred");
+    assert_eq!(var("ref f = fn (ref §x) {};"), "ref? x");
+    // And nothing says that of a name that nothing declares.
+    assert_eq!(var("§g.IsActor();"), "Reference g // inferred");
+}
+
+#[test]
+fn a_function_that_returns_no_value_is_no_variable_that_holds_nothing() {
+    let var = |stmts: &str| hover_game(&format!("name a; fn () {{ {stmts} }}"));
+    assert_eq!(var("ref §f = fn () {};"), "fn f() // inferred");
+    assert_eq!(
+        var("ref §f = fn () { if (c) { return 1; } };"),
+        "fn f() -> number | void // inferred"
+    );
+    // A variable that might hold nothing is all that is known of what it
+    // holds, which is not that the function returns no value.
+    assert_eq!(var("string s; ref §f = fn () -> s;"), "fn f() -> any // inferred");
+    assert_eq!(var("string s; q.§target = s;"), "any target");
+    assert_eq!(
+        var("ref r; ref §f = fn () { r = player; return r; };"),
+        "fn f() -> ACHR? // inferred"
+    );
+}
+
+#[test]
+fn a_signature_says_nothing_of_nothing_for_its_parameters() {
+    // Every parameter takes nothing that a variable of its type can hold
+    // nothing for.
+    assert_eq!(
+        hover("name a; fn () { ref §f = fn (ref x, string s, array t, int i) -> 1; }"),
+        "fn f(ref, string, array, number) -> number // inferred"
+    );
+    // A command might return no form and no array. It returns a string
+    // where it is declared to return one, and what is a number as well is 0.
+    let command = |call: &str| hover_fns(&format!("name a; fn () {{ {call}; }}"));
+    assert_eq!(command("§GetSelf()"), "fn GetSelf() -> ref?");
+    assert_eq!(command("§GetName()"), "fn GetName(ref) -> string");
+    assert!(command("§GetActorValue(\"Health\")").ends_with("-> number | ref"));
 }
 
 #[test]
@@ -154,7 +287,7 @@ fn an_array_holds_what_its_elements_are_assigned() {
 fn arrays_that_are_assigned_to_each_other_share_their_elements() {
     assert_eq!(
         hover("name a; fn () { array b; array §c = b; b[0] = \"\"; }"),
-        "array<string> c // inferred"
+        "array<string>? c // inferred"
     );
 }
 
@@ -170,10 +303,10 @@ fn a_variable_shows_the_signature_of_its_lambda() {
 fn functions_need_proof() {
     // `a` only goes where a lambda also goes.
     let f = "ref f = fn () -> 1;";
-    assert_eq!(hover(&format!("name s; fn () {{ {f} ref §a; ref b; b = a; b = f; }}")), "ref a");
+    assert_eq!(hover(&format!("name s; fn () {{ {f} ref §a; ref b; b = a; b = f; }}")), "ref? a");
     assert_eq!(
         hover(&format!("name s; fn () {{ {f} ref a; ref §b; b = a; b = f; }}")),
-        "fn b() -> number // inferred"
+        "(fn() -> number)? b // inferred"
     );
     assert_eq!(hover("name s; fn () { §a; b = a; b(1); }"), "fn a(number) // inferred");
 }
@@ -283,7 +416,7 @@ fn ar_construct_shows_the_kind_it_makes() {
 
 #[test]
 fn unknown_kinds_read_as_arrays() {
-    assert_eq!(hover_fns("name a; fn () { string s; array §b = ar_Construct(s); }"), "array b");
+    assert_eq!(hover_fns("name a; fn () { string s; array §b = ar_Construct(s); }"), "array? b");
 }
 
 #[test]
@@ -335,7 +468,7 @@ fn arrays_need_proof() {
 fn overloads_show_as_their_union() {
     assert_eq!(
         hover_fns("name a; fn () { §ar_Construct(\"map\"); }"),
-        "fn ar_Construct(string) -> array"
+        "fn ar_Construct(string) -> array?"
     );
 }
 
@@ -348,9 +481,9 @@ fn arguments_to_overloads_are_bounded() {
 fn strings_passed_by_id_are_not_conflicting_uses() {
     assert_eq!(
         hover_fns("name a; fn () { ref r; string §s; r.GetEquippedObject(s); }"),
-        "string s"
+        "string? s"
     );
-    assert_eq!(hover_fns("name a; fn () { array a; string §s; ar_Resize(a, s); }"), "string s");
+    assert_eq!(hover_fns("name a; fn () { array a; string §s; ar_Resize(a, s); }"), "string? s");
 }
 
 #[test]

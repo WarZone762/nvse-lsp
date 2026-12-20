@@ -7,8 +7,8 @@ fn loops_iterate_until_stable() {
     let probes = probes(&in_fn(
         "ref l = fn () -> 1; ref x = l; while (c) { probe(x); x = GetFoo(); } probe(x);",
     ));
-    assert_eq!(probes[0].0, Ty::ref_());
-    assert_eq!(probes[1].0, Ty::ref_());
+    assert_eq!(probes[0].0, Ty::ref_().or_nothing());
+    assert_eq!(probes[1].0, Ty::ref_().or_nothing());
 }
 
 #[test]
@@ -17,9 +17,9 @@ fn loops_in_loops_iterate_until_stable() {
         "ref l = fn () -> 1; ref x = l; while (c) { probe(x); while (c) { probe(x); x = GetFoo(); \
          } } probe(x);",
     ));
-    assert_eq!(probes[0].0, Ty::ref_());
-    assert_eq!(probes[1].0, Ty::ref_());
-    assert_eq!(probes[2].0, Ty::ref_());
+    assert_eq!(probes[0].0, Ty::ref_().or_nothing());
+    assert_eq!(probes[1].0, Ty::ref_().or_nothing());
+    assert_eq!(probes[2].0, Ty::ref_().or_nothing());
 }
 
 #[test]
@@ -45,7 +45,7 @@ fn loops_out_of_budget_start_from_the_declared_types() {
     };
 
     assert_eq!(probes(&nested(4, "probe(x);"))[0].0, lambda());
-    assert_eq!(probes(&nested(30, "probe(x);"))[0].0, Ty::ref_());
+    assert_eq!(probes(&nested(30, "probe(x);"))[0].0, Ty::ref_().or_nothing());
 
     // The declared types are right as well, and say less.
     for n in [1, 30] {
@@ -63,7 +63,7 @@ fn loops_out_of_budget_leave_the_loops_before_them_alone() {
     )));
     assert_eq!(probes[0].0, lambda());
     // The budget is the file's, so the loops after them have none.
-    assert_eq!(probes[1].0, Ty::ref_());
+    assert_eq!(probes[1].0, Ty::ref_().or_nothing());
     assert_eq!(probes[2].0, lambda());
 }
 
@@ -104,7 +104,7 @@ fn breaks_reach_the_end_of_the_loop() {
     let probes = probes(&in_fn(
         "ref l = fn () -> 1; ref x = l; for (;;) { if (c) { x = GetFoo(); break; } } probe(x);",
     ));
-    assert_eq!(probes[0].0, Ty::ref_());
+    assert_eq!(probes[0].0, Ty::ref_().or_nothing());
 }
 
 #[test]

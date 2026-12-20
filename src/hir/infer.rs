@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     mem,
     rc::Rc,
@@ -54,6 +55,8 @@ struct InferCtx<'a> {
     body: Option<BlockOrExpr>,
     /// The functions that assign each variable, by their bodies.
     writers: HashMap<NameId, Vec<BlockOrExpr>>,
+    /// The variables of the script, which another script can store in.
+    script_vars: HashSet<NameId>,
 }
 
 const MAX_LOOP_ITERATIONS: usize = 8;
@@ -92,6 +95,26 @@ struct Loop {
 enum Narrow {
     Intersect(NameId, Ty),
     Subtract(NameId, Ty),
+    /// The variable is false, or equal to 0: it holds no form, no array and
+    /// no string.
+    Nothing(NameId),
+}
+
+impl Narrow {
+    fn name(&self) -> NameId {
+        match self {
+            Self::Intersect(name, _) | Self::Subtract(name, _) | Self::Nothing(name) => *name,
+        }
+    }
+
+    /// What is left of a type where the condition is true.
+    fn of(&self, ty: &Ty) -> Ty {
+        match self {
+            Self::Intersect(_, other) => ty.intersect(other),
+            Self::Subtract(_, other) => ty.diff(other),
+            Self::Nothing(_) => ty.diff(&held()),
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -152,6 +175,7 @@ impl<'a> InferCtx<'a> {
             spent: 0,
             body: None,
             writers: HashMap::new(),
+            script_vars: script_vars(doc),
         }
     }
 
@@ -161,16 +185,28 @@ impl<'a> InferCtx<'a> {
         }
     }
 
+    fn stored_in_ref(&mut self, from: TyVar, to: TyVar) {
+        if self.quiet == 0 && from != to {
+            self.constraints.push(Constraint::StoredInRef(from, to));
+        }
+    }
+
     fn subtype(&mut self, from: TyVar, to: TyVar) {
         if self.quiet == 0 && from != to {
             self.constraints.push(Constraint::Sub(from, to));
         }
     }
 
+    /// Bounds a value by what a use of it takes. That is never nothing: no
+    /// use proves that a variable holds something, which is for what flows
+    /// into it to say. Nor is it the `void` that a declaration has where a
+    /// value need not be there.
     fn upper_bound(&mut self, expr_ty: &ExprTy, ty: Ty) {
+        let ty = ty.diff(&Ty::void().union(&Ty::none()));
         if self.quiet == 0
             && let Some(tv) = &expr_ty.tv
             && !ty.is_any()
+            && !ty.is_never()
         {
             self.constraints.push(Constraint::Upper(tv.clone(), ty.widened()));
         }
@@ -182,6 +218,43 @@ impl<'a> InferCtx<'a> {
             Some(from) => self.subtype(from.clone(), to),
             None => self.lower_bound(expr_ty.ty.clone(), to),
         }
+    }
+
+    /// Bounds a variable by a value that is stored in it, which is what the
+    /// value is there. A number is the ID of a form to a `ref` variable, and
+    /// no number, see [`Ty::stored_in_ref`].
+    ///
+    /// The form is no value of what the number comes from, and what is known
+    /// of the variable says nothing of that. Where the flow says of a value
+    /// that it is a number, nothing ties the two. Where it doesn't, what
+    /// flows into the value might still be one, which is for the solver to
+    /// find.
+    fn sink_stored(&mut self, name: NameId, expr_ty: &ExprTy) {
+        let tv = TyVar::new(TvRoot::Local(self.file_id, name));
+        if !takes_form_ids(&self.declared_ty(name)) {
+            return self.sink(expr_ty, tv);
+        }
+
+        match &expr_ty.tv {
+            Some(from) if expr_ty.ty.is_any() || !expr_ty.ty.overlaps(&numeric()) => {
+                self.stored_in_ref(from.clone(), tv);
+            }
+            _ => self.lower_bound(expr_ty.ty.stored_in_ref(), tv),
+        }
+    }
+
+    fn is_null(&self, node: ExprId) -> bool {
+        match node.lookup(self.script_db) {
+            Expr::Paren(x) => self.is_null(x.expr),
+            Expr::Literal(Literal::Null(_)) => true,
+            _ => false,
+        }
+    }
+
+    /// What a message about a `null` ends with: the type that the message
+    /// has for it is `0`, which is not what the script says.
+    fn null_note(&self, nodes: &[ExprId]) -> &'static str {
+        if nodes.iter().any(|x| self.is_null(*x)) { ": 'null' is the number 0" } else { "" }
     }
 
     /// A function is a value of its own type variable, which carries it to
@@ -357,10 +430,16 @@ impl<'a> InferCtx<'a> {
 
     /// Drops what the flow says about the variables that another function
     /// assigns, as a call might have run it.
+    ///
+    /// A call might run another script as well, which can store in a
+    /// variable of this one: what such a variable holds after a call is not
+    /// known, whatever the call is of.
     fn forget_shared(&mut self) {
-        let (writers, body) = (&self.writers, self.body);
-        let is_shared =
-            |name: &NameId| writers.get(name).is_some_and(|x| x.iter().any(|x| Some(*x) != body));
+        let (writers, body, script_vars) = (&self.writers, self.body, &self.script_vars);
+        let is_shared = |name: &NameId| {
+            script_vars.contains(name)
+                || writers.get(name).is_some_and(|x| x.iter().any(|x| Some(*x) != body))
+        };
         if self.env.vars.keys().any(&is_shared) {
             Rc::make_mut(&mut self.env.vars).retain(|name, _| !is_shared(name));
         }
@@ -620,6 +699,15 @@ impl<'a> InferCtx<'a> {
     fn stmt_var_decl(&mut self, node: &VarDeclStmt) {
         for decl in &node.decls {
             self.var_decl(*decl);
+
+            // A variable that is declared without a value holds nothing
+            // until one is stored in it, if it is one that can.
+            let var_decl = decl.lookup(self.script_db);
+            let holds_nothing = self.declared_ty(var_decl.name).overlaps(&Ty::none());
+            if var_decl.init.is_none() && holds_nothing {
+                let tv = TyVar::new(TvRoot::Local(self.file_id, var_decl.name));
+                self.lower_bound(Ty::none(), tv);
+            }
         }
     }
 
@@ -649,7 +737,7 @@ impl<'a> InferCtx<'a> {
         let iterable = self.expr(node.iterable);
         let target = self.iterable_of(&node.pat);
         self.upper_bound(&iterable, target.clone());
-        self.check_operand(node.iterable, &iterable, &target);
+        self.check_operand(node.iterable, &iterable, &target.or_nothing());
         let elem = element_of(&iterable);
 
         match &node.pat {
@@ -665,11 +753,38 @@ impl<'a> InferCtx<'a> {
             pat => self.iterator_pat(pat, &elem),
         }
 
+        let stored = self.stored_by_loop(&node.pat);
         self.stable_loop(|ctx| {
+            // A loop that runs no time at all stores nothing.
             let exit = ctx.env.clone();
+            for name in &stored {
+                let ty = ctx.declared_ty(*name).diff(&Ty::none());
+                ctx.store(*name, &ExprTy::from(ty));
+            }
             let state = ctx.loop_body(node.block);
             ctx.loop_exit(exit, state)
         });
+    }
+
+    /// The variables of a `for ... in` that hold something for sure where
+    /// the loop runs. One without brackets is the iterator that the loop
+    /// makes. One in brackets is stored a value of the array, which might be
+    /// no form and no array, and is a string in a `string` variable.
+    fn stored_by_loop(&self, pat: &Pat) -> Vec<NameId> {
+        let var_decl = |x: &VarDeclId| x.lookup(self.script_db);
+        match pat {
+            Pat::VarDecl(x) => vec![var_decl(x).name],
+            Pat::Arr(pats) => pats
+                .iter()
+                .filter_map(|x| match x {
+                    Pat::VarDecl(x) => Some(var_decl(x)),
+                    _ => None,
+                })
+                .filter(|x| x.decl_type == VarDeclType::String)
+                .map(|x| x.name)
+                .collect(),
+            Pat::Wildcard => vec![],
+        }
     }
 
     /// What a `for ... in` goes over. A variable without brackets is the one
@@ -855,12 +970,14 @@ impl<'a> InferCtx<'a> {
     /// What the compiler takes a variable of the script for. A function that
     /// a statement declares is in a `ref` variable.
     fn static_var(&self, name: NameId) -> Option<StaticTy> {
-        Some(match self.declared.get(&name)? {
+        // What a variable is to the compiler is what it holds when it holds
+        // something.
+        Some(match self.declared.get(&name)?.diff(&Ty::none()) {
             Ty::Any => return None,
-            ty if *ty == Ty::string() => StaticTy::StringVar,
-            ty if *ty == Ty::any_array() => StaticTy::ArrayVar,
-            ty if *ty == Ty::number() => StaticTy::NumericVar,
-            ty if *ty == Ty::ref_() || ty.as_func().is_some() => StaticTy::RefVar,
+            ty if ty == Ty::string() => StaticTy::StringVar,
+            ty if ty == Ty::any_array() => StaticTy::ArrayVar,
+            ty if ty == Ty::number() => StaticTy::NumericVar,
+            ty if ty == Ty::ref_() || ty.as_func().is_some() => StaticTy::RefVar,
             _ => return None,
         })
     }
@@ -1325,13 +1442,16 @@ impl<'a> InferCtx<'a> {
                 let guards = self
                     .type_code_guards(x.lhs, x.rhs)
                     .or_else(|| self.type_code_guards(x.rhs, x.lhs))
+                    .or_else(|| self.zero_guards(x.lhs, x.rhs))
+                    .or_else(|| self.zero_guards(x.rhs, x.lhs))
                     .unwrap_or_default();
                 if x.op == BinOpKind::Eq2 { guards } else { guards.invert() }
             }
             Expr::NameRef(x) => match x.decl {
-                Some(name) => {
-                    Guards { on_true: vec![Narrow::Subtract(name, Ty::void())], on_false: vec![] }
-                }
+                Some(name) => Guards {
+                    on_true: vec![Narrow::Subtract(name, absent())],
+                    on_false: vec![Narrow::Nothing(name)],
+                },
                 None => Guards::default(),
             },
             _ => Guards::default(),
@@ -1380,6 +1500,25 @@ impl<'a> InferCtx<'a> {
             on_false: vec![Narrow::Subtract(name, Ty::forms(set))],
         };
         if is { guards } else { guards.invert() }
+    }
+
+    /// Guards from comparing a variable with 0, which is what `null` is. No
+    /// form is equal to it, and what holds nothing is.
+    fn zero_guards(&self, variable: ExprId, zero: ExprId) -> Option<Guards> {
+        let name = self.expr_local(variable)?;
+        self.is_zero(zero).then(|| Guards {
+            on_true: vec![Narrow::Nothing(name)],
+            on_false: vec![Narrow::Subtract(name, absent())],
+        })
+    }
+
+    fn is_zero(&self, node: ExprId) -> bool {
+        match node.lookup(self.script_db) {
+            Expr::Paren(x) => self.is_zero(x.expr),
+            Expr::Literal(Literal::Null(_)) => true,
+            Expr::Literal(Literal::Number(x)) => x.value == 0.0,
+            _ => false,
+        }
     }
 
     /// Guards from comparing a call to `GetType` with a type code.
@@ -1433,13 +1572,32 @@ impl<'a> InferCtx<'a> {
 
     fn narrowed(&self, mut env: Env, narrows: &[Narrow]) -> Env {
         for narrow in narrows {
-            let (name, ty) = match narrow {
-                Narrow::Intersect(name, ty) => (*name, self.entry(&env, *name).ty.intersect(ty)),
-                Narrow::Subtract(name, ty) => (*name, self.entry(&env, *name).ty.diff(ty)),
+            let name = narrow.name();
+            let before = &self.entry(&env, name).ty;
+            let mut ty = narrow.of(before);
+            // A condition that is true of no variable that holds nothing is
+            // at odds with a flow that says the variable holds nothing. The
+            // script has the condition for a reason, which is not known
+            // here, and what it guards goes by the condition.
+            if before.is_none() && ty.is_never() {
+                ty = narrow.of(&self.declared_ty(name));
+            }
+            // An impossible branch proves nothing worth reporting on. One
+            // that only leaves nothing is impossible as well, unless nothing
+            // is what its condition is true for: that a variable holds none
+            // of some forms says that it holds another one, and what leaves
+            // none rests on what the variable was said to hold.
+            let is_possible = match narrow {
+                Narrow::Nothing(_) => !ty.is_never(),
+                Narrow::Intersect(..) | Narrow::Subtract(..) => !ty.is_nothing(),
             };
-            // An impossible branch proves nothing worth reporting on.
-            if !ty.is_never() && ty != self.entry(&env, name).ty {
-                let source = self.entry(&env, name).source;
+            if is_possible && ty != self.entry(&env, name).ty {
+                // The condition alone proves a variable that holds nothing,
+                // wherever its value came from.
+                let source = match narrow {
+                    Narrow::Nothing(_) if ty.is_nothing() => DeclSource::User,
+                    _ => self.entry(&env, name).source,
+                };
                 self.set_entry(&mut env, name, EnvEntry { ty, guarded: true, source });
             }
         }
@@ -1487,9 +1645,21 @@ impl<'a> InferCtx<'a> {
     /// Records what a variable holds after a value is stored in it. A value
     /// that had to convert leaves the variable with its storage type.
     fn store(&mut self, name: NameId, expr_ty: &ExprTy) {
-        let declared = self.declared_ty(name);
+        let mut declared = self.declared_ty(name);
+        // A number is the ID of a form to a `ref` variable.
+        let mut stored = if takes_form_ids(&declared) {
+            expr_ty.ty.stored_in_ref().intersect(&declared)
+        } else {
+            expr_ty.ty.intersect(&declared)
+        };
+        // What is stored in a `string` variable is a string, even where it
+        // comes from a variable that holds none: that one reads as an empty
+        // string.
+        if !declared.is_any() && declared.overlaps(&Ty::string()) {
+            declared = declared.diff(&Ty::none());
+            stored = stored.diff(&Ty::none());
+        }
 
-        let stored = expr_ty.ty.intersect(&declared);
         let ty = if stored.is_never() { declared } else { stored }.without_elements();
 
         let mut env = mem::take(&mut self.env);
@@ -1558,10 +1728,76 @@ impl<'a> InferCtx<'a> {
         target: &Ty,
         kind: Target,
         source: DeclSource,
-    ) {
-        if !expr_ty.ty.reaches(target, kind) {
-            let msg = format!("Cannot convert from {} to {target}", expr_ty.ty);
+    ) -> bool {
+        let ty = self.checked_ty(node, &expr_ty.ty);
+        let fits = ty.reaches(target, kind);
+        if !fits {
+            // A compound assignment is checked for what it makes, at its
+            // right side, which is no `null` then whatever the node is.
+            let is_zero = *ty == Ty::number_lit(0.0);
+            let note = if is_zero { self.null_note(&[node]) } else { "" };
+            let (from, to) = (ty.kind(), target.kind());
+            let msg = format!("Cannot convert from {from} to {to}{note}");
             self.report(node, msg, source.least_trusted(expr_ty.source));
+        }
+        fits
+    }
+
+    /// The type that a value is checked as for its kind. A variable that
+    /// holds nothing where it is read is still of the kind that it is
+    /// declared as, which is all that NVSE compiles it by: nothing alone has
+    /// no kind to check.
+    fn checked_ty<'b>(&self, node: ExprId, ty: &'b Ty) -> Cow<'b, Ty> {
+        match self.expr_local(node) {
+            Some(name) if ty.is_none() => Cow::Owned(self.declared_ty(name)),
+            _ => Cow::Borrowed(ty),
+        }
+    }
+
+    fn checked(&self, node: ExprId, expr_ty: &ExprTy) -> ExprTy {
+        ExprTy { ty: self.checked_ty(node, &expr_ty.ty).into_owned(), ..expr_ty.clone() }
+    }
+
+    /// An operand of an operator, which goes by its kind.
+    fn operand(&mut self, node: ExprId) -> ExprTy {
+        let expr_ty = self.expr(node);
+        self.checked(node, &expr_ty)
+    }
+
+    /// Checks a value that NVSE needs to be something: a form that a command
+    /// is called on, or an array or a string that an element is taken of.
+    /// What is of another kind is said to be that, and nothing more.
+    fn check_held(
+        &mut self,
+        node: ExprId,
+        expr_ty: &ExprTy,
+        target: &Ty,
+        source: DeclSource,
+        of: &str,
+    ) {
+        let has_kind = !self.checked_ty(node, &expr_ty.ty).is_none();
+        if has_kind && !self.check(node, expr_ty, target, Target::Value, source) {
+            return;
+        }
+        self.check_something(node, expr_ty, of);
+    }
+
+    /// Reports a value that is nothing where NVSE has no use for nothing.
+    /// NVSE has an error for a command that is called on no form, and for an
+    /// element of no array or of a `string` variable that holds no string:
+    /// the error is all that the script does there.
+    ///
+    /// Only what is nothing for sure is reported, which the script alone
+    /// proves: a `null` that it stores, or a condition that is true for
+    /// nothing else.
+    fn check_something(&mut self, node: ExprId, expr_ty: &ExprTy, of: &str) {
+        if expr_ty.ty.is_none() {
+            let what = match self.expr_local(node) {
+                Some(name) => format!("'{}' holds nothing", name.lookup(self.script_db).name),
+                None => "This is nothing".to_string(),
+            };
+            let msg = format!("{what} here: NVSE has an error in place of {of}");
+            self.report(node, msg, expr_ty.source);
         }
     }
 
@@ -1569,10 +1805,20 @@ impl<'a> InferCtx<'a> {
         self.check(node, expr_ty, target, Target::Value, DeclSource::User);
     }
 
-    fn check_operator(&mut self, node: ExprId, valid: bool, lhs: &ExprTy, rhs: &ExprTy) {
+    /// Reports the operands that an operator has no rule for, at `node`:
+    /// the operator, or the value of a list that an `in` compares.
+    fn check_operator(
+        &mut self,
+        node: ExprId,
+        operands: [ExprId; 2],
+        valid: bool,
+        lhs: &ExprTy,
+        rhs: &ExprTy,
+    ) {
         if !valid {
-            let (a, b) = (lhs.ty.to_string(), rhs.ty.to_string());
-            let msg = format!("Invalid operand types {a} and {b}");
+            let (a, b) = (lhs.ty.kind(), rhs.ty.kind());
+            let note = self.null_note(&operands);
+            let msg = format!("Invalid operand types {a} and {b}{note}");
             self.report(node, msg, lhs.source.least_trusted(rhs.source));
         }
     }
@@ -1606,7 +1852,7 @@ impl<'a> InferCtx<'a> {
                 let expr_ty = self.expr(init);
                 let declared = self.declared_ty(var_decl.name);
                 self.check(init, &expr_ty, &declared, Target::Variable, DeclSource::User);
-                self.sink(&expr_ty, tv);
+                self.sink_stored(var_decl.name, &expr_ty);
                 self.store(var_decl.name, &expr_ty);
             }
             None => {
@@ -1657,9 +1903,9 @@ impl<'a> InferCtx<'a> {
                     Ty::number_lit(x.value)
                 }
                 Literal::Bool(x) => Ty::bool_lit(x.value),
-                // A number where a number goes and no reference where a
-                // reference goes, so it says nothing about either.
-                Literal::Null(_) => Ty::Any,
+                // The number 0 to the compiler, wherever it is written: a
+                // `ref` variable takes it as it takes any number.
+                Literal::Null(_) => Ty::number_lit(0.0),
             }),
         };
         self.inferred.insert(node, expr_ty.clone());
@@ -1703,10 +1949,11 @@ impl<'a> InferCtx<'a> {
             | BinOpKind::CircumflexEq
             | BinOpKind::VbarEq
             | BinOpKind::AmpersandEq => {
-                let rhs = self.expr(node.rhs);
+                let rhs = self.operand(node.rhs);
                 let lhs = self.expr(node.lhs);
+                let operand = self.checked(node.lhs, &lhs);
                 let expr_ty =
-                    ExprTy::from(self.arithmetic(compound_op(node.op), id, node, &lhs, &rhs));
+                    ExprTy::from(self.arithmetic(compound_op(node.op), id, node, &operand, &rhs));
                 self.assign(node, &lhs, &expr_ty);
 
                 expr_ty
@@ -1721,25 +1968,25 @@ impl<'a> InferCtx<'a> {
             | BinOpKind::Ampersand
             | BinOpKind::Lt2
             | BinOpKind::Gt2 => {
-                let lhs = self.expr(node.lhs);
-                let rhs = self.expr(node.rhs);
+                let lhs = self.operand(node.lhs);
+                let rhs = self.operand(node.rhs);
                 ExprTy::from(self.arithmetic(node.op, id, node, &lhs, &rhs))
             }
             BinOpKind::Eq2 | BinOpKind::ExclamationEq => {
-                let lhs = self.expr(node.lhs);
-                let rhs = self.expr(node.rhs);
-                self.equality(id, &lhs, &rhs);
+                let lhs = self.operand(node.lhs);
+                let rhs = self.operand(node.rhs);
+                self.equality(id, [node.lhs, node.rhs], &lhs, &rhs);
                 ExprTy::from(Ty::bool_())
             }
             BinOpKind::In | BinOpKind::NotIn => {
-                let lhs = self.expr(node.lhs);
+                let lhs = self.operand(node.lhs);
                 match node.rhs.lookup(self.script_db) {
                     // The values of a list in brackets are compared with the
                     // left side one by one, and no array is made of them.
                     Expr::LitArr(list) => {
                         for value in &list.exprs {
-                            let rhs = self.expr(*value);
-                            self.equality(*value, &lhs, &rhs);
+                            let rhs = self.operand(*value);
+                            self.equality(*value, [node.lhs, *value], &lhs, &rhs);
                         }
                     }
                     _ => self.searched_array(node.rhs),
@@ -1747,11 +1994,12 @@ impl<'a> InferCtx<'a> {
                 ExprTy::from(Ty::bool_())
             }
             BinOpKind::Lt | BinOpKind::LtEq | BinOpKind::Gt | BinOpKind::GtEq => {
-                let lhs = self.expr(node.lhs);
-                let rhs = self.expr(node.rhs);
+                let lhs = self.operand(node.lhs);
+                let rhs = self.operand(node.rhs);
                 self.upper_bound(&lhs, comparison_operand(&rhs.ty));
                 self.upper_bound(&rhs, comparison_operand(&lhs.ty));
-                self.check_operator(id, comparison_is_valid(&lhs.ty, &rhs.ty), &lhs, &rhs);
+                let valid = comparison_is_valid(&lhs.ty, &rhs.ty);
+                self.check_operator(id, [node.lhs, node.rhs], valid, &lhs, &rhs);
                 ExprTy::from(Ty::bool_())
             }
             BinOpKind::Vbar2 | BinOpKind::Ampersand2 => {
@@ -1785,17 +2033,17 @@ impl<'a> InferCtx<'a> {
 
     /// What `==` and `!=` take for operands, and an `in [...]` for each of
     /// its values next to its left side.
-    fn equality(&mut self, id: ExprId, lhs: &ExprTy, rhs: &ExprTy) {
+    fn equality(&mut self, id: ExprId, operands: [ExprId; 2], lhs: &ExprTy, rhs: &ExprTy) {
         self.upper_bound(lhs, equality_operand(&rhs.ty));
         self.upper_bound(rhs, equality_operand(&lhs.ty));
-        self.check_operator(id, equality_is_valid(&lhs.ty, &rhs.ty), lhs, rhs);
+        self.check_operator(id, operands, equality_is_valid(&lhs.ty, &rhs.ty), lhs, rhs);
     }
 
     /// The right side of an `in` without a list, which is an array. It is all
     /// that follows the `in`, whatever binds looser than it: the `b && c` of
     /// `a in b && c`, which is no array.
     fn searched_array(&mut self, node: ExprId) {
-        let expr_ty = self.expr(node);
+        let expr_ty = self.operand(node);
         let target = Ty::any_array();
         self.upper_bound(&expr_ty, target.clone());
         // An element is anything to the compiler, and so no array for it to
@@ -1815,11 +2063,12 @@ impl<'a> InferCtx<'a> {
             );
             return self.report(node, msg, source);
         }
-        if expr_ty.ty.reaches(&target, Target::Value) {
+        // What an `in` finds in no array is not known here.
+        if expr_ty.ty.reaches(&target.or_nothing(), Target::Value) {
             return;
         }
 
-        let mut msg = format!("Cannot convert from {} to {target}", expr_ty.ty);
+        let mut msg = format!("Cannot convert from {} to {target}", expr_ty.ty.kind());
         if matches!(node.lookup(self.script_db), Expr::Bin(_) | Expr::Ternary(_)) {
             msg += ": the right side of an 'in' is all that follows it, unless the 'in' and its \
                     operands are in parentheses";
@@ -1843,15 +2092,16 @@ impl<'a> InferCtx<'a> {
                 let ty = plus_operand(&lhs.ty).intersect(&plus_operand(&rhs.ty));
                 self.upper_bound(lhs, ty.clone());
                 self.upper_bound(rhs, ty.clone());
-                let valid = !ty.is_never() || lhs.ty.is_never() || rhs.ty.is_never();
-                self.check_operator(id, valid, lhs, rhs);
+                let valid = !ty.is_never() || lhs.ty.is_nothing() || rhs.ty.is_nothing();
+                self.check_operator(id, [node.lhs, node.rhs], valid, lhs, rhs);
                 if ty.is_never() { number_or_string } else { ty }
             }
             BinOpKind::Asterisk => {
                 // A string times a number is the string that many times,
                 // with the number on either side. Two strings are nothing,
                 // and an operand that is nothing is no string either.
-                let is_string = |x: &ExprTy| !x.ty.is_never() && x.ty.is_subset(&Ty::string());
+                let is_string =
+                    |x: &ExprTy| !x.ty.is_nothing() && x.ty.is_subset(&Ty::string().or_nothing());
                 let rhs_target = if is_string(lhs) { &number } else { &number_or_string };
                 let lhs_target =
                     if is_string(rhs) && !is_string(lhs) { &number } else { &number_or_string };
@@ -1891,7 +2141,7 @@ impl<'a> InferCtx<'a> {
             if !is_function {
                 self.check(value, rhs, &declared, Target::Variable, DeclSource::User);
             }
-            self.sink(rhs, TyVar::new(TvRoot::Local(self.file_id, name)));
+            self.sink_stored(name, rhs);
             self.store(name, rhs);
 
             return;
@@ -1987,7 +2237,7 @@ impl<'a> InferCtx<'a> {
             UnaryOpKind::NumSign => {
                 let target = Ty::number().union(&Ty::string());
                 self.upper_bound(&operand, target.clone());
-                self.check_operand(node.operand, &operand, &target);
+                self.check_operand(node.operand, &operand, &target.or_nothing());
                 ExprTy::from(Ty::number())
             }
             UnaryOpKind::Exclamation => ExprTy::from(Ty::bool_()),
@@ -2000,7 +2250,13 @@ impl<'a> InferCtx<'a> {
             UnaryOpKind::Asterisk => {
                 let target = Ty::any_array();
                 self.upper_bound(&operand, target.clone());
-                self.check_operand(node.operand, &operand, &target);
+                self.check_held(
+                    node.operand,
+                    &operand,
+                    &target,
+                    DeclSource::User,
+                    "an element of it",
+                );
                 element_of(&operand)
             }
             UnaryOpKind::Ampersand => {
@@ -2025,11 +2281,12 @@ impl<'a> InferCtx<'a> {
             return ExprTy::from(Ty::never());
         }
 
-        let target = Ty::number().union(&Ty::ref_());
+        let target = Ty::number().union(&Ty::ref_()).or_nothing();
         self.upper_bound(operand, target.clone());
         self.check_operand(node, operand, &target);
 
-        let is_ref = !operand.ty.is_never() && operand.ty.is_subset(&Ty::ref_());
+        let ty = self.checked_ty(node, &operand.ty);
+        let is_ref = !ty.is_nothing() && ty.is_subset(&Ty::ref_().or_nothing());
         let expr_ty = ExprTy::from(if is_ref { Ty::ref_() } else { Ty::number() });
         if let Some(name) = self.expr_local(node) {
             self.store(name, &expr_ty);
@@ -2132,7 +2389,7 @@ impl<'a> InferCtx<'a> {
         let lhs = self.expr(node.lhs);
         let key = self.expr(node.subscript);
 
-        self.check_operand(node.lhs, &lhs, &array_or_string());
+        self.check_held(node.lhs, &lhs, &array_or_string(), DeclSource::User, "an element of it");
         if matches!(node.subscript.lookup(self.script_db), Expr::Bin(x) if x.op == BinOpKind::Colon)
         {
             self.upper_bound(&lhs, array_or_string());
@@ -2170,7 +2427,8 @@ impl<'a> InferCtx<'a> {
                     _ => None,
                 };
                 let (target, source) = target.unwrap_or((Ty::ref_(), DeclSource::User));
-                self.check(x.lhs, &receiver, &target, Target::Value, source);
+                let of = "a command that is called on it";
+                self.check_held(x.lhs, &receiver, &target, source, of);
 
                 // Only a command is called on a reference, so a script of
                 // the name isn't what the call runs.
@@ -2225,16 +2483,20 @@ impl<'a> InferCtx<'a> {
             self.upper_bound(receiver, ty.clone());
         }
 
-        let fitting = fitting_overloads(decl, args);
+        // An argument is matched with a parameter by its kind, and is what
+        // it is where it flows into one.
+        let checked =
+            node.args.iter().zip(args).map(|(x, arg)| self.checked(*x, arg)).collect_vec();
+        let fitting = fitting_overloads(decl, &checked);
         // Inference can't say which of several overloads a call meant.
         let expr_ty = match fitting.as_slice() {
             [overload] => {
-                let params = self.match_args(overload, node, args);
+                let params = self.match_args(overload, node, &checked);
                 self.check_args(decl, &params, node, args);
                 self.instantiate(overload, &params, args, id)
             }
             overloads => {
-                self.check_overloads(decl, overloads, node, args);
+                self.check_overloads(decl, overloads, node, &checked);
                 overloads
                     .iter()
                     .map(|x| x.ret.erased())
@@ -2242,8 +2504,8 @@ impl<'a> InferCtx<'a> {
                     .map(ExprTy::from)
                     .unwrap_or(ExprTy::any())
             }
-        }
-        .with_source(decl.source);
+        };
+        let expr_ty = ExprTy { ty: decl::returned(expr_ty.ty), ..expr_ty }.with_source(decl.source);
 
         let Some(callee) = decl.callee else { return expr_ty };
         let Some(function) = args.get(callee.index) else { return expr_ty };
@@ -2278,7 +2540,7 @@ impl<'a> InferCtx<'a> {
             let Some(ty) = params.map(|x| x.ty.erased()).reduce(|acc, x| acc.union(&x)) else {
                 continue;
             };
-            let target = ty.diff(&Ty::void());
+            let target = param_target(&ty);
             // A string variable passed by ID fits a number without being one.
             if !arg.ty.reaches(&target, Target::Value) && self.is_string_id(node.args[i], &target) {
                 continue;
@@ -2307,7 +2569,7 @@ impl<'a> InferCtx<'a> {
                 if !param.variadic {
                     index += 1;
                 }
-                let target = param.ty.erased().diff(&Ty::void());
+                let target = param_target(&param.ty.erased());
                 if arg.ty.reaches(&target, Target::Value) {
                     matched.push((i, param));
                     break;
@@ -2334,7 +2596,7 @@ impl<'a> InferCtx<'a> {
         args: &[ExprTy],
     ) {
         for (i, param) in params {
-            let target = param.ty.erased().diff(&Ty::void());
+            let target = param_target(&param.ty.erased());
             self.check(node.args[*i], &args[*i], &target, Target::Value, decl.source);
         }
     }
@@ -2343,7 +2605,9 @@ impl<'a> InferCtx<'a> {
     /// took strings by integer ID.
     fn is_string_id(&self, node: ExprId, target: &Ty) -> bool {
         target.overlaps(&Ty::number())
-            && self.expr_local(node).is_some_and(|x| self.declared_ty(x) == Ty::string())
+            && self
+                .expr_local(node)
+                .is_some_and(|x| self.static_var(x) == Some(StaticTy::StringVar))
     }
 
     /// Reports arguments to a user function or lambda.
@@ -2379,7 +2643,7 @@ impl<'a> InferCtx<'a> {
     /// Matches a value going into a declared type.
     fn bind_arg(&mut self, pat: &TyPat, arg: &ExprTy, generics: &mut Generics) {
         match pat {
-            TyPat::Ty(ty) => self.upper_bound(arg, ty.diff(&Ty::void())),
+            TyPat::Ty(ty) => self.upper_bound(arg, ty.clone()),
             TyPat::Var(var) => {
                 let ty = generics.types.entry(*var).or_insert(Ty::never());
                 *ty = ty.union(&arg.ty.widened());
@@ -2473,8 +2737,7 @@ impl<'a> InferCtx<'a> {
             }
         });
 
-        let params =
-            node.params.iter().map(|p| self.declared_ty(p.lookup(self.script_db).name)).collect();
+        let params = node.params.iter().map(|p| param_ty(p.lookup(self.script_db))).collect();
 
         ExprTy::new(Ty::func(FunctionSignature { ret, params }), Some(tv))
     }
@@ -2592,6 +2855,17 @@ impl<'a> InferCtx<'a> {
     }
 }
 
+/// The variables that the script declares outside of its blocks and
+/// functions.
+fn script_vars(doc: &Doc<'_>) -> HashSet<NameId> {
+    let script_db = &doc.script_db;
+    let var_decls = doc.hir.items.iter().filter_map(|x| match x.lookup(script_db) {
+        Item::VarDecl(x) => Some(&x.decls),
+        _ => None,
+    });
+    var_decls.flatten().map(|x| x.lookup(script_db).name).collect()
+}
+
 fn declarations(doc: &Doc<'_>) -> HashMap<NameId, Ty> {
     let script_db = &doc.script_db;
     let mut declared = HashMap::new();
@@ -2604,7 +2878,7 @@ fn declarations(doc: &Doc<'_>) -> HashMap<NameId, Ty> {
         match node {
             HirNode::VarDecl(x) => {
                 let var_decl = x.lookup(script_db);
-                declared.insert(var_decl.name, Ty::from(var_decl.decl_type));
+                declared.insert(var_decl.name, var_decl_ty(var_decl));
             }
             HirNode::Stmt(x) => {
                 if let Stmt::FnDecl(x) = x.lookup(script_db)
@@ -2620,6 +2894,15 @@ fn declarations(doc: &Doc<'_>) -> HashMap<NameId, Ty> {
     declared
 }
 
+/// What a variable is declared to hold. A `string` variable holds a string
+/// from where it is declared with a value: a string is all that is ever
+/// stored in one, whatever the value is.
+fn var_decl_ty(var_decl: &VarDecl) -> Ty {
+    let ty = Ty::from(var_decl.decl_type);
+    let is_string = var_decl.decl_type == VarDeclType::String;
+    if is_string && var_decl.init.is_some() { ty.diff(&Ty::none()) } else { ty }
+}
+
 /// A function with nothing known of its signature. Unlike a script form, it
 /// says that the value is one.
 fn any_function() -> Ty {
@@ -2627,8 +2910,15 @@ fn any_function() -> Ty {
 }
 
 fn fn_decl_ty(node: &FnDeclItem, script_db: &ScriptDatabase) -> Ty {
-    let params = node.params.iter().map(|p| Ty::from(p.lookup(script_db).decl_type)).collect_vec();
+    let params = node.params.iter().map(|p| param_ty(p.lookup(script_db))).collect_vec();
     Ty::func(FunctionSignature { ret: Ty::Any, params })
+}
+
+/// What a signature says of a parameter, which is its kind. That it can be
+/// nothing is so for every parameter that a variable of its type can be
+/// nothing for (see `param_target`), and is not said of each.
+fn param_ty(param: &VarDecl) -> Ty {
+    Ty::from(param.decl_type).diff(&Ty::none())
 }
 
 impl Doc<'_> {
@@ -2676,7 +2966,8 @@ fn fitting_overloads<'a>(decl: &'a FnDecl, args: &[ExprTy]) -> Vec<&'a Overload>
     };
 
     let by_arity = decl.overloads.iter().filter(arity).collect::<Vec<_>>();
-    let mut rest = args.iter().map(|x| x.ty.clone()).collect::<Vec<_>>();
+    // That an argument might be nothing says nothing of the overload.
+    let mut rest = args.iter().map(|x| x.ty.diff(&Ty::none())).collect::<Vec<_>>();
     let mut by_overlap = vec![];
     for overload in by_arity.iter().copied() {
         let params = (0..rest.len()).filter_map(|i| param_at(overload, i));
@@ -2706,6 +2997,33 @@ fn fitting_overloads<'a>(decl: &'a FnDecl, args: &[ExprTy]) -> Vec<&'a Overload>
 
 fn array_or_string() -> Ty {
     Ty::any_array().union(&Ty::string())
+}
+
+/// What a variable is true for holding, a number aside: NVSE takes a variable
+/// for true when what it stores isn't 0, which is where a form, an array or
+/// a string has its ID.
+fn held() -> Ty {
+    Ty::ref_().union(&array_or_string())
+}
+
+/// What is 0 where the script runs for there being nothing else: the `none`
+/// of a variable that holds nothing, and the `void` of a function that
+/// returns no value.
+fn absent() -> Ty {
+    Ty::void().union(&Ty::none())
+}
+
+/// Whether a variable of a declared type takes a number for the ID of a
+/// form, which a `ref` variable does.
+fn takes_form_ids(declared: &Ty) -> bool {
+    !declared.is_any() && declared.overlaps(&Ty::ref_()) && !declared.overlaps(&numeric())
+}
+
+/// What a parameter takes of an argument. That is nothing as well where a
+/// variable of its type can hold nothing: what a command does with no form,
+/// no array or no string is not known here.
+fn param_target(ty: &Ty) -> Ty {
+    ty.diff(&Ty::void()).or_nothing()
 }
 
 fn element_of(expr_ty: &ExprTy) -> ExprTy {
@@ -2789,8 +3107,9 @@ fn numeric() -> Ty {
 /// Whether NVSE has an equality rule for the operands.
 fn equality_is_valid(lhs: &Ty, rhs: &Ty) -> bool {
     let both = |ty: &Ty| lhs.overlaps(ty) && rhs.overlaps(ty);
-    lhs.is_never()
-        || rhs.is_never()
+    // Nothing has no kind to have a rule for.
+    lhs.is_nothing()
+        || rhs.is_nothing()
         || both(&numeric())
         || both(&Ty::string())
         || both(&Ty::ref_())
@@ -2801,7 +3120,7 @@ fn equality_is_valid(lhs: &Ty, rhs: &Ty) -> bool {
 /// Whether NVSE has a comparison rule for the operands.
 fn comparison_is_valid(lhs: &Ty, rhs: &Ty) -> bool {
     let both = |ty: &Ty| lhs.overlaps(ty) && rhs.overlaps(ty);
-    lhs.is_never() || rhs.is_never() || both(&numeric()) || both(&Ty::string())
+    lhs.is_nothing() || rhs.is_nothing() || both(&numeric()) || both(&Ty::string())
 }
 
 /// The operands `+` accepts alongside a value of this type.

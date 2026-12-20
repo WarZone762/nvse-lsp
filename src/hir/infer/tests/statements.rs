@@ -7,8 +7,8 @@ fn every_name_of_a_declaration_has_its_type() {
     let probes = probes(&in_fn(
         "string a, b; probe(a); probe(b); int c = 5; probe(c); int d, e = 5; probe(d); probe(e);",
     ));
-    assert_eq!(probes[0].0, Ty::string());
-    assert_eq!(probes[1].0, Ty::string());
+    assert_eq!(probes[0].0, Ty::string().or_nothing());
+    assert_eq!(probes[1].0, Ty::string().or_nothing());
     assert_eq!(probes[3].0, Ty::number());
     assert_eq!(probes[4].0, probes[2].0);
     assert_eq!(errors("string a, b; b = 1;").len(), 1);

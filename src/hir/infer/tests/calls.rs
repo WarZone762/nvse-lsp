@@ -31,7 +31,7 @@ fn default_returns_can_be_numbers_or_refs() {
 #[test]
 fn overrides_replace_bundled_return_types() {
     let probes = fn_probes(&in_fn("probe(GetEquippedWeaponRef());"));
-    assert_eq!(probes[0].0, Ty::forms(form_sets::REFERENCE));
+    assert_eq!(probes[0].0, Ty::forms(form_sets::REFERENCE).or_nothing());
 }
 
 #[test]
@@ -56,7 +56,7 @@ fn overloads_pick_by_arity_and_overlap() {
     );
     assert_eq!(probes[0].0, Ty::number());
     assert_eq!(probes[1].0, Ty::string());
-    assert_eq!(probes[2].0, Ty::ref_());
+    assert_eq!(probes[2].0, Ty::ref_().or_nothing());
     assert_eq!(probes[3].0, Ty::number().union(&Ty::string()));
 }
 
@@ -181,12 +181,12 @@ fn get_equipped_object_goes_by_its_slot() {
          probe(rf.GetEquippedObject(19)); int i; probe(rf.GetEquippedObject(i)); \
          probe(rf.GetEquippedObject(20)); probe(rf.GetEqObj(5));",
     ));
-    assert_eq!(probes[0].0, weapon_slot);
-    assert_eq!(probes[1].0, armor);
-    assert_eq!(probes[2].0, armor);
-    assert_eq!(probes[3].0, weapon_slot);
-    assert_eq!(probes[4].0, weapon_slot);
-    assert_eq!(probes[5].0, weapon_slot);
+    assert_eq!(probes[0].0, weapon_slot.or_nothing());
+    assert_eq!(probes[1].0, armor.or_nothing());
+    assert_eq!(probes[2].0, armor.or_nothing());
+    assert_eq!(probes[3].0, weapon_slot.or_nothing());
+    assert_eq!(probes[4].0, weapon_slot.or_nothing());
+    assert_eq!(probes[5].0, weapon_slot.or_nothing());
 }
 
 #[test]

@@ -182,7 +182,7 @@ fn a_command_is_called_on_a_reference_whatever_else_has_its_name() {
     let text = in_fn("ref x; if (x.IsActor()) { probe(x); } if (IsActor(x)) { probe(x); }");
     let probes = probes_db(&mut db, &text);
     assert_eq!(probes[0].0, Ty::forms(form_sets::ACTOR));
-    assert_eq!(probes[1].0, Ty::ref_());
+    assert_eq!(probes[1].0, Ty::ref_().or_nothing());
 
     let file_id = add_doc(&mut db, "calls", &in_fn("ref x; x.IsActor(1, 2); IsActor(x);"));
     for _ in db.analyze_workspace() {}

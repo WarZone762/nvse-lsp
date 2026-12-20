@@ -13,6 +13,45 @@ fn number_into_a_ref_variable_is_valid() {
 }
 
 #[test]
+fn null_is_the_number_0() {
+    // A `ref` variable takes it as it takes any number, and a form is
+    // compared with it as with any number: on its left.
+    let stmts = "ref rf = null; rf = (null); int i = null + 1; if (rf == null || rf != null) {} \
+                 ref box = GetSelf(); box.AddItem(rf, null); while (null) {} array t = [null, 1];";
+    assert_eq!(errors(stmts), []);
+
+    let note = ": 'null' is the number 0";
+    let said = |stmts: &str| errors(stmts).into_iter().map(|x| x.0).collect_vec();
+    assert_eq!(said("string s = null;"), [format!("Cannot convert from 0 to string{note}")]);
+    assert_eq!(said("array t; t = (null);"), [format!("Cannot convert from 0 to array{note}")]);
+    assert_eq!(said("ref rf; rf.MoveTo(null);"), [format!(
+        "Cannot convert from 0 to Reference{note}"
+    )]);
+    assert_eq!(said("ref g = fn (ref x) {}; g(null);"), [format!(
+        "Cannot convert from 0 to ref{note}"
+    )]);
+    assert_eq!(said("ref rf; if (null == rf) {}"), [format!(
+        "Invalid operand types 0 and ref{note}"
+    )]);
+    assert_eq!(said("string s; if (s == null) {}"), [format!(
+        "Invalid operand types string and 0{note}"
+    )]);
+    // Each value of the list of an `in` is compared like that.
+    let not_compared = [format!("Invalid operand types string and 0{note}")];
+    assert_eq!(said("string s; if (s in [null]) {}"), not_compared);
+    assert_eq!(said("string s; if (null in [1, s]) {}"), [format!(
+        "Invalid operand types 0 and string{note}"
+    )]);
+    // What an operator makes of a `null` is none.
+    assert_eq!(said("array t; t -= null;"), [
+        "Cannot convert from array to number",
+        "Cannot convert from number to array"
+    ]);
+    // A 0 that the script says is one needs no telling.
+    assert_eq!(said("string s = 0;"), ["Cannot convert from 0 to string"]);
+}
+
+#[test]
 fn refs_do_not_coerce_to_number() {
     assert_eq!(errors("ref rf; int i = rf;")[0].0, "Cannot convert from ref to number");
 }

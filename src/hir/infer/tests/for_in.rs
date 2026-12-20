@@ -100,6 +100,7 @@ fn a_loop_variable_holds_what_the_loop_goes_over() {
     let stmts =
         "array t = [\"a\"]; for ([string v] in t) { probe(v); } for (array i in t) { probe(i); }";
     let probes = probes(&in_fn(stmts));
+    // The loop stores something in each of them.
     assert_eq!(probes[0].0, Ty::string());
     assert_eq!(probes[1].0, Ty::any_array());
     assert_eq!(errors("array t; for ([string v] in t) { int n = v; }").len(), 1);

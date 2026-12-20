@@ -27,24 +27,24 @@ fn ar_construct_returns_what_its_literal_names() {
         "probe(ar_Construct(\"array\")); probe(ar_Construct(\"map\")); \
          probe(ar_Construct(\"stringmap\"));",
     ));
-    assert_eq!(probes[0].0, Ty::array(Ty::Any));
-    assert_eq!(probes[1].0, Ty::map(Ty::Any));
-    assert_eq!(probes[2].0, Ty::string_map(Ty::Any));
+    assert_eq!(probes[0].0, Ty::array(Ty::Any).or_nothing());
+    assert_eq!(probes[1].0, Ty::map(Ty::Any).or_nothing());
+    assert_eq!(probes[2].0, Ty::string_map(Ty::Any).or_nothing());
 }
 
 #[test]
 fn ar_construct_ignores_case() {
     let probes =
         fn_probes(&in_fn("probe(Ar_Construct(\"StringMap\")); probe(AR_CONSTRUCT(\"MAP\"));"));
-    assert_eq!(probes[0].0, Ty::string_map(Ty::Any));
-    assert_eq!(probes[1].0, Ty::map(Ty::Any));
+    assert_eq!(probes[0].0, Ty::string_map(Ty::Any).or_nothing());
+    assert_eq!(probes[1].0, Ty::map(Ty::Any).or_nothing());
 }
 
 #[test]
 fn ar_construct_defaults_to_a_packed_array() {
     let probes = fn_probes(&in_fn("probe(ar_Construct(\"\")); probe(ar_Construct(\"string\"));"));
-    assert_eq!(probes[0].0, Ty::array(Ty::Any));
-    assert_eq!(probes[1].0, Ty::array(Ty::Any));
+    assert_eq!(probes[0].0, Ty::array(Ty::Any).or_nothing());
+    assert_eq!(probes[1].0, Ty::array(Ty::Any).or_nothing());
 }
 
 #[test]
@@ -52,9 +52,9 @@ fn ar_construct_of_an_unknown_string_can_be_any_array() {
     let probes = fn_probes(&in_fn(
         "string s; probe(ar_Construct(s)); probe(ar_Construct(y)); probe(ar_Construct(\"a${s}\"));",
     ));
-    assert_eq!(probes[0].0, Ty::any_array());
-    assert_eq!(probes[1].0, Ty::any_array());
-    assert_eq!(probes[2].0, Ty::any_array());
+    assert_eq!(probes[0].0, Ty::any_array().or_nothing());
+    assert_eq!(probes[1].0, Ty::any_array().or_nothing());
+    assert_eq!(probes[2].0, Ty::any_array().or_nothing());
 }
 
 #[test]
@@ -63,14 +63,14 @@ fn ar_construct_reads_literals_through_values() {
         "string s = \"map\"; probe(ar_Construct(s)); probe(ar_Construct(c ? \"map\" : \
          \"stringmap\"));",
     ));
-    assert_eq!(probes[0].0, Ty::map(Ty::Any));
-    assert_eq!(probes[1].0, Ty::map(Ty::Any).union(&Ty::string_map(Ty::Any)));
+    assert_eq!(probes[0].0, Ty::map(Ty::Any).or_nothing());
+    assert_eq!(probes[1].0, Ty::map(Ty::Any).union(&Ty::string_map(Ty::Any)).or_nothing());
 }
 
 #[test]
 fn stored_arrays_keep_their_kind() {
     let probes = fn_probes(&in_fn("array a = ar_Construct(\"map\"); probe(a);"));
-    assert_eq!(probes[0].0, Ty::map(Ty::Any));
+    assert_eq!(probes[0].0, Ty::map(Ty::Any).or_nothing());
 }
 
 #[test]
@@ -127,15 +127,15 @@ fn functions_keep_or_lose_the_kind_like_nvse() {
         "{map} probe(ar_Copy(m)); probe(ar_DeepCopy(m)); probe(ar_Filter(m, fn (array x) -> 1)); \
          probe(ar_Sort(m)); probe(ar_Keys(m)); probe(m[0:1]);"
     )));
-    assert_eq!(probes[0].0, Ty::map(Ty::Any));
-    assert_eq!(probes[1].0, Ty::map(Ty::Any));
-    assert_eq!(probes[2].0, Ty::map(Ty::Any));
-    assert_eq!(probes[3].0, Ty::array(Ty::Any));
-    assert_eq!(probes[4].0, Ty::array(Ty::number()));
+    assert_eq!(probes[0].0, Ty::map(Ty::Any).or_nothing());
+    assert_eq!(probes[1].0, Ty::map(Ty::Any).or_nothing());
+    assert_eq!(probes[2].0, Ty::map(Ty::Any).or_nothing());
+    assert_eq!(probes[3].0, Ty::array(Ty::Any).or_nothing());
+    assert_eq!(probes[4].0, Ty::array(Ty::number()).or_nothing());
     assert_eq!(probes[5].0, Ty::map(Ty::Any));
 
     let probes = fn_probes(&in_fn("probe(ar_Keys(ar_Construct(\"stringmap\")));"));
-    assert_eq!(probes[0].0, Ty::array(Ty::string()));
+    assert_eq!(probes[0].0, Ty::array(Ty::string()).or_nothing());
 }
 
 #[test]
@@ -144,11 +144,11 @@ fn ar_map_goes_by_its_first_key() {
         "probe(ar_Map(1::\"a\")); probe(ar_Map(\"a\"::1)); probe(ar_Map(true::1)); \
          probe(ar_Map(1::\"a\", \"b\"::\"c\")); probe(ar_Map(x::1));",
     ));
-    assert_eq!(probes[0].0, Ty::map(Ty::string()));
-    assert_eq!(probes[1].0, Ty::string_map(Ty::number()));
-    assert_eq!(probes[2].0, Ty::map(Ty::number()));
-    assert_eq!(probes[3].0, Ty::map(Ty::string()));
-    assert_eq!(probes[4].0, Ty::map(Ty::Any).union(&Ty::string_map(Ty::Any)));
+    assert_eq!(probes[0].0, Ty::map(Ty::string()).or_nothing());
+    assert_eq!(probes[1].0, Ty::string_map(Ty::number()).or_nothing());
+    assert_eq!(probes[2].0, Ty::map(Ty::number()).or_nothing());
+    assert_eq!(probes[3].0, Ty::map(Ty::string()).or_nothing());
+    assert_eq!(probes[4].0, Ty::map(Ty::Any).union(&Ty::string_map(Ty::Any)).or_nothing());
 }
 
 #[test]

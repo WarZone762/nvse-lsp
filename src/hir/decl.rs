@@ -280,10 +280,22 @@ impl FnDecl {
     }
 }
 
+/// What a command returns of a type that it is declared to return. It might
+/// be nothing where it is a form or an array: a command that has none to
+/// return returns 0, which is no form and no array. The declarations don't
+/// say which commands always have one, so that every one might have none.
+///
+/// A string that is returned is one, and a number in place of nothing is 0.
+pub fn returned(ty: Ty) -> Ty {
+    let numeric = Ty::number().union(&Ty::bool_());
+    let is_held = !ty.is_any() && (!ty.form_set().is_empty() || ty.as_array().is_some());
+    if is_held && !ty.overlaps(&numeric) { ty.union(&Ty::none()) } else { ty }
+}
+
 impl Overload {
     fn sig(&self) -> FunctionSignature {
         FunctionSignature {
-            ret: self.ret.erased(),
+            ret: returned(self.ret.erased()),
             params: self.params.iter().map(|x| x.ty.erased()).collect(),
         }
     }

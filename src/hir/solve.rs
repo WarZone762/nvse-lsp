@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 use super::{
     constraint::{Constraint, TvProj, TyVar},
@@ -19,10 +19,15 @@ pub struct Solution {
     nodes: Vec<SolvedTy>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct SolvedTy {
-    bound: Option<Ty>,
-    conflict: bool,
+    /// All that flows in.
+    lower: Option<Ty>,
+    /// What the uses have in common, as far as they have anything.
+    upper: Ty,
+    /// Whether what flows in might be none: the type variable is of a
+    /// variable that might hold nothing, or such a variable flows in.
+    nullable: bool,
     children: Vec<(TvProj, usize)>,
 }
 
@@ -42,11 +47,20 @@ struct Graph {
     children: Vec<Vec<(TvProj, usize)>>,
     succs: Vec<Vec<usize>>,
     preds: Vec<Vec<usize>>,
-    edges: HashSet<(usize, usize)>,
+    edges: HashMap<(usize, usize), Edge>,
     new_edges: Vec<(usize, usize)>,
     new_children: Vec<(usize, TvProj)>,
     lowers: Vec<(usize, Ty)>,
     uppers: HashMap<(usize, Ty), u32>,
+}
+
+/// How what flows into a type variable gets from one to the next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    /// As it is.
+    Sub,
+    /// As what a `ref` variable holds of it, see [`Constraint::StoredInRef`].
+    StoredInRef,
 }
 
 impl Graph {
@@ -58,11 +72,15 @@ impl Graph {
             }
             Constraint::Sub(from, to) => {
                 let (from, to) = (self.intern(from), self.intern(to));
-                self.add_edge(from, to);
+                self.add_edge(from, to, Edge::Sub);
             }
             Constraint::Upper(tv, ty) => {
                 let id = self.intern(tv);
                 self.add_upper(id, ty);
+            }
+            Constraint::StoredInRef(from, to) => {
+                let (from, to) = (self.intern(from), self.intern(to));
+                self.add_edge(from, to, Edge::StoredInRef);
             }
         }
     }
@@ -94,11 +112,25 @@ impl Graph {
         Some(self.intern(&tv))
     }
 
-    fn add_edge(&mut self, from: usize, to: usize) {
-        if from != to && self.edges.insert((from, to)) {
-            self.succs[from].push(to);
-            self.preds[to].push(from);
-            self.new_edges.push((from, to));
+    fn add_edge(&mut self, from: usize, to: usize, edge: Edge) {
+        if from == to {
+            return;
+        }
+
+        match self.edges.entry((from, to)) {
+            Entry::Vacant(x) => {
+                x.insert(edge);
+                self.succs[from].push(to);
+                self.preds[to].push(from);
+                self.new_edges.push((from, to));
+            }
+            // What is of the type of the variable besides being stored in it
+            // is no ID of a form.
+            Entry::Occupied(mut x) => {
+                if edge == Edge::Sub {
+                    x.insert(edge);
+                }
+            }
         }
     }
 
@@ -152,12 +184,14 @@ impl Graph {
         };
 
         match proj {
+            // The parts of a value are stored as they are, whatever the
+            // value is stored in.
             TvProj::Elem | TvProj::Field(_) => {
-                self.add_edge(a, b);
-                self.add_edge(b, a);
+                self.add_edge(a, b, Edge::Sub);
+                self.add_edge(b, a, Edge::Sub);
             }
-            TvProj::Ret => self.add_edge(a, b),
-            TvProj::Param(_) => self.add_edge(b, a),
+            TvProj::Ret => self.add_edge(a, b, Edge::Sub),
+            TvProj::Param(_) => self.add_edge(b, a, Edge::Sub),
         }
     }
 
@@ -196,27 +230,49 @@ impl Graph {
                 continue;
             }
             lower[id].insert(ty.clone());
-            work.extend(self.succs[id].iter().map(|x| (*x, ty.clone())));
-        }
-
-        let mut upper = vec![HashMap::<Ty, u32>::new(); self.tvs.len()];
-
-        for ((id, ty), count) in std::mem::take(&mut self.uppers) {
-            let mut seen = HashSet::from([id]);
-            let mut work = vec![id];
-            while let Some(id) = work.pop() {
-                *upper[id].entry(ty.clone()).or_default() += count;
-                work.extend(self.preds[id].iter().copied().filter(|x| seen.insert(*x)));
+            for to in &self.succs[id] {
+                let ty = match self.edges[&(id, *to)] {
+                    Edge::Sub => ty.clone(),
+                    Edge::StoredInRef => ty.stored_in_ref(),
+                };
+                work.push((*to, ty));
             }
         }
 
+        // A use of a `ref` variable is one of the form that it holds. Where
+        // the form is there for a number that was stored, it is no use of
+        // what the number comes from.
+        let numeric = Ty::number().union(&Ty::bool_());
+        let holds_number =
+            lower.iter().map(|x| x.iter().any(|x| x.overlaps(&numeric))).collect::<Vec<_>>();
+        let is_id = |from: usize, to: usize| {
+            self.edges[&(from, to)] == Edge::StoredInRef && holds_number[from]
+        };
+
+        let mut upper = vec![HashMap::<Ty, u32>::new(); self.tvs.len()];
+
+        for ((id, ty), count) in &self.uppers {
+            let mut seen = HashSet::from([*id]);
+            let mut work = vec![*id];
+            while let Some(id) = work.pop() {
+                *upper[id].entry(ty.clone()).or_default() += count;
+                let preds = self.preds[id].iter().copied().filter(|x| !is_id(*x, id));
+                work.extend(preds.filter(|x| seen.insert(*x)));
+            }
+        }
+
+        let none = Ty::none();
         let nodes = self
             .children
             .into_iter()
             .zip(lower.iter().zip(&upper))
             .map(|(children, (lower, upper))| {
-                let (bound, conflict) = bound(lower, upper);
-                SolvedTy { bound, conflict, children }
+                let (lower, upper) = bounds(lower, upper);
+                // None is of no kind, and says nothing of the one that the
+                // rest of what flows in is of.
+                let nullable = lower.as_ref().is_some_and(|x| x.overlaps(&none));
+                let lower = lower.map(|x| x.diff(&none)).filter(|x| !x.is_never());
+                SolvedTy { lower, upper, nullable, children }
             })
             .collect();
 
@@ -224,7 +280,10 @@ impl Graph {
     }
 }
 
-fn bound(lower: &HashSet<Ty>, upper: &HashMap<Ty, u32>) -> (Option<Ty>, bool) {
+/// The lower bounds of a type variable as one type, and its upper bounds as
+/// one: the bounds that most uses have, without the ones that are at odds
+/// with them.
+fn bounds(lower: &HashSet<Ty>, upper: &HashMap<Ty, u32>) -> (Option<Ty>, Ty) {
     let mut lowers = lower.iter().collect::<Vec<_>>();
     lowers.sort();
     let lower = lowers.into_iter().cloned().reduce(|acc, x| acc.union(&x));
@@ -236,14 +295,16 @@ fn bound(lower: &HashSet<Ty>, upper: &HashMap<Ty, u32>) -> (Option<Ty>, bool) {
         if next.is_never() { acc } else { next }
     });
 
-    match lower {
-        Some(lower) => {
-            let both = lower.intersect(&upper);
-            if both.is_never() { (Some(lower), true) } else { (Some(both), false) }
-        }
-        None if upper.is_any() => (None, false),
-        None => (Some(upper), false),
-    }
+    (lower, upper)
+}
+
+/// What the bounds of a type variable leave of it.
+struct Bound {
+    ty: Ty,
+    /// Whether the type is of what flows in, which is all that says if a
+    /// variable ever holds nothing.
+    stored: bool,
+    conflict: bool,
 }
 
 impl Solution {
@@ -256,12 +317,24 @@ impl Solution {
 
     fn resolve_node(&self, flow_ty: &Ty, id: usize) -> ResolvedTy {
         let node = &self.nodes[id];
-        let (mut ty, conflict) = match &node.bound {
-            Some(bound) => {
-                let both = flow_ty.intersect(bound);
-                if both.is_never() { (flow_ty.clone(), true) } else { (both, node.conflict) }
-            }
+        let (mut ty, conflict) = match node.bound() {
             None => (flow_ty.clone(), false),
+            Some(bound) if flow_ty.is_any() => (bound.ty, bound.conflict),
+            Some(bound) => {
+                let both = flow_ty.intersect(&bound.ty);
+                // A variable that holds nothing where it is read is at odds
+                // with no use of it, and nothing that flows in is at odds
+                // with no kind. One kind is with another, and has no more
+                // than nothing in common with it.
+                if both.is_never() || both.is_nothing() {
+                    (flow_ty.clone(), !flow_ty.is_nothing() && !bound.ty.is_nothing())
+                } else if bound.stored {
+                    (both, bound.conflict)
+                } else {
+                    // Uses leave a variable to hold nothing where it can.
+                    (both.union(&flow_ty.intersect(&Ty::none())), bound.conflict)
+                }
+            }
         };
 
         // Every type variable connected to an array has a type variable for
@@ -283,7 +356,10 @@ impl Solution {
             ty = ty.diff(&Ty::form(FormType::SCPT)).union(&Ty::func(sig));
         }
 
-        ResolvedTy { inferred: ty != *flow_ty, conflict, ty }
+        // That a variable never holds nothing shows in its type, and is no
+        // more of what it holds than its declaration says.
+        let none = Ty::none();
+        ResolvedTy { inferred: ty.diff(&none) != flow_ty.diff(&none), conflict, ty }
     }
 
     fn resolve_sig(&self, ty: &Ty, node: &SolvedTy) -> FunctionSignature {
@@ -334,6 +410,27 @@ impl Solution {
 }
 
 impl SolvedTy {
+    /// What the bounds leave.
+    ///
+    /// Whether a variable holds nothing is for what flows into it to say. A
+    /// use says what kind it is of, and proves no more: an upper bound
+    /// neither adds nothing nor takes it out.
+    fn bound(&self) -> Option<Bound> {
+        let Some(lower) = &self.lower else {
+            let ty = self.upper.clone();
+            return (!ty.is_any()).then_some(Bound { ty, stored: false, conflict: false });
+        };
+        let lower = if self.nullable { lower.or_nothing() } else { lower.clone() };
+
+        let both = lower.intersect(&self.upper.or_nothing());
+        // Two kinds that can both be nothing have that in common, which is
+        // no kind for them to agree on.
+        let conflict = both.is_never() || both.is_nothing() && !lower.is_nothing();
+        let ty = if conflict { lower } else { both };
+
+        Some(Bound { ty, stored: true, conflict })
+    }
+
     fn child(&self, proj: &TvProj) -> Option<usize> {
         self.children.iter().find(|x| x.0 == *proj).map(|x| x.1)
     }
@@ -383,6 +480,122 @@ mod tests {
 
         let constraints = [subtype(&a, &b), upper_bound(&b, Ty::string())];
         assert_eq!(resolve(&constraints, &a).ty, Ty::string());
+    }
+
+    #[test]
+    fn a_variable_that_might_hold_nothing_takes_that_where_it_flows() {
+        let (a, b) = (tv("a"), tv("b"));
+        let nullable = |tv: &TyVar| lower_bound(Ty::none(), tv);
+        let resolve_as = |constraints: &[Constraint], flow_ty: &Ty, tv: &TyVar| {
+            solve(constraints.iter()).resolve(flow_ty, Some(tv)).ty
+        };
+        let string = Ty::string();
+        let maybe = string.or_nothing();
+
+        let constraints = [nullable(&a), lower_bound(string.clone(), &a), subtype(&a, &b)];
+        assert_eq!(resolve(&constraints, &a).ty, maybe);
+        assert_eq!(resolve(&constraints, &b).ty, maybe);
+        // What only flows out of it leaves what flows in something.
+        let constraints = [nullable(&b), lower_bound(string.clone(), &a), subtype(&a, &b)];
+        assert_eq!(resolve_as(&constraints, &maybe, &a), string);
+
+        // Alone it has no kind, and is all that a declaration says.
+        assert_eq!(resolve(&[nullable(&a)], &a).ty, Ty::Any);
+        assert_eq!(resolve_as(&[nullable(&a)], &maybe, &a), maybe);
+        // A number is never nothing.
+        let constraints = [nullable(&a), lower_bound(Ty::number(), &a)];
+        assert_eq!(resolve(&constraints, &a).ty, Ty::number());
+    }
+
+    #[test]
+    fn a_use_neither_adds_nothing_nor_takes_it_out() {
+        let a = tv("a");
+        let (string, maybe) = (Ty::string(), Ty::string().or_nothing());
+        let resolve_as = |constraints: &[Constraint], flow_ty: &Ty| {
+            solve(constraints.iter()).resolve(flow_ty, Some(&a))
+        };
+
+        let used = [upper_bound(&a, string.clone())];
+        assert_eq!(resolve_as(&used, &Ty::Any).ty, string);
+        assert_eq!(resolve_as(&used, &maybe).ty, maybe);
+        assert_eq!(resolve_as(&used, &string).ty, string);
+        // What flows in says it, with a use or without one.
+        let stored = [lower_bound(string.clone(), &a), upper_bound(&a, string.clone())];
+        assert_eq!(resolve_as(&stored, &maybe).ty, string);
+        let stored = [lower_bound(maybe.clone(), &a), upper_bound(&a, string.clone())];
+        assert_eq!(resolve_as(&stored, &maybe).ty, maybe);
+
+        // A variable that holds nothing where it is read is at odds with no
+        // use, and so is no value that flows into one.
+        assert_eq!(resolve_as(&used, &Ty::none()), ResolvedTy {
+            ty: Ty::none(),
+            inferred: false,
+            conflict: false
+        });
+        let nothing = [lower_bound(Ty::none(), &a)];
+        assert_eq!(resolve_as(&nothing, &maybe), ResolvedTy {
+            ty: maybe.clone(),
+            inferred: false,
+            conflict: false
+        });
+        // What a function returns that returns no value is no none: it is
+        // all that flows in, and is at odds with a kind.
+        let no_value = [lower_bound(Ty::void(), &a)];
+        assert_eq!(resolve_as(&no_value, &Ty::Any).ty, Ty::void());
+        assert!(resolve_as(&no_value, &maybe).conflict);
+        // Two kinds are at odds that only have nothing in common.
+        let other = [lower_bound(Ty::ref_().or_nothing(), &a)];
+        assert!(resolve_as(&other, &maybe).conflict);
+        let other = [lower_bound(Ty::ref_().or_nothing(), &a), upper_bound(&a, string.clone())];
+        assert!(resolve_as(&other, &Ty::Any).conflict);
+    }
+
+    #[test]
+    fn a_number_that_is_stored_in_a_ref_variable_is_the_id_of_a_form() {
+        let (a, b, r) = (tv("a"), tv("b"), tv("r"));
+        let stored = |from: &TyVar, to: &TyVar| Constraint::StoredInRef(from.clone(), to.clone());
+        let any_form = Ty::ref_().or_nothing();
+        let actor = Ty::forms(form_sets::ACTOR);
+
+        // The variable holds the form that has the ID, or none, and what the
+        // number comes from holds a number: a use of the form is none of it.
+        let constraints = [
+            lower_bound(Ty::number(), &a),
+            subtype(&a, &b),
+            stored(&b, &r),
+            upper_bound(&r, actor.clone()),
+        ];
+        assert_eq!(resolve(&constraints, &r), ResolvedTy {
+            ty: actor.or_nothing(),
+            inferred: true,
+            conflict: false
+        });
+        for tv in [&a, &b] {
+            assert_eq!(resolve(&constraints, tv), ResolvedTy {
+                ty: Ty::number(),
+                inferred: true,
+                conflict: false
+            });
+        }
+        let constraints = [lower_bound(Ty::number(), &a), stored(&a, &r)];
+        assert_eq!(resolve(&constraints, &r).ty, any_form);
+
+        // What holds no number is stored as it is, and a use of the variable
+        // is one of it.
+        let constraints = [stored(&a, &r), upper_bound(&r, actor.clone())];
+        assert_eq!(resolve(&constraints, &a).ty, actor);
+        let constraints = [lower_bound(actor.clone(), &a), stored(&a, &r)];
+        assert_eq!(resolve(&constraints, &r).ty, actor);
+
+        // So are the parts of what is stored: a number that a function
+        // returns is one, whatever the function is stored in.
+        let ret = |tv: &TyVar| tv.project(TvProj::Ret).expect("a type variable has a return");
+        let constraints = [lower_bound(Ty::number(), &ret(&a)), stored(&a, &r)];
+        assert_eq!(resolve(&constraints, &ret(&r)).ty, Ty::number());
+
+        // A value that is of the type of the variable besides is no ID.
+        let constraints = [lower_bound(Ty::number(), &a), stored(&a, &r), subtype(&a, &r)];
+        assert_eq!(resolve(&constraints, &r).ty, Ty::number());
     }
 
     #[test]

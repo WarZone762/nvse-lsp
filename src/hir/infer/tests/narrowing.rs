@@ -8,8 +8,8 @@ fn guards_intersect_and_subtract() {
     let probes =
         fn_probes(&in_fn("ref x; if (x.IsActor()) { probe(x); } else { probe(x); } probe(x);"));
     assert_eq!(probes[0].0, Ty::forms(form_sets::ACTOR));
-    assert_eq!(probes[1].0, Ty::ref_().diff(&Ty::forms(form_sets::ACTOR)));
-    assert_eq!(probes[2].0, Ty::ref_());
+    assert_eq!(probes[1].0, Ty::ref_().diff(&Ty::forms(form_sets::ACTOR)).or_nothing());
+    assert_eq!(probes[2].0, Ty::ref_().or_nothing());
 }
 
 #[test]
@@ -54,7 +54,7 @@ fn get_type_narrows_to_the_base_and_its_references() {
     ));
     let weapon = Ty::form(FormType::WEAP).union(&Ty::form(FormType::REFR));
     assert_eq!(probes[0].0, weapon);
-    assert_eq!(probes[1].0, Ty::ref_().diff(&Ty::form(FormType::WEAP)));
+    assert_eq!(probes[1].0, Ty::ref_().diff(&Ty::form(FormType::WEAP)).or_nothing());
     assert_eq!(probes[2].0, Ty::form(FormType::ACHR));
 }
 
@@ -90,8 +90,8 @@ fn a_guard_is_one_in_parentheses_and_on_either_side_of_a_test() {
     let right = fn_probes(&in_fn("ref x; int c; if (c || !IsReference(x)) { return; } probe(x);"));
     assert_eq!(right[0].0, reference);
     // And one of them might be true where it is, which says nothing.
-    assert_eq!(narrowed("x.IsActor() || c")[0].0, Ty::ref_());
-    assert_eq!(narrowed("x.IsActor() && c")[1].0, Ty::ref_());
+    assert_eq!(narrowed("x.IsActor() || c")[0].0, Ty::ref_().or_nothing());
+    assert_eq!(narrowed("x.IsActor() && c")[1].0, Ty::ref_().or_nothing());
 }
 
 #[test]
@@ -100,7 +100,11 @@ fn what_is_no_test_of_a_form_is_no_guard() {
         let probes = fn_probes(&in_fn(&format!(
             "ref x; int c; if ({cond}) {{ probe(x); }} else {{ probe(x); }} probe(x);"
         )));
-        assert_eq!(probes.iter().map(|x| &x.0).collect_vec(), [&Ty::ref_(); 3], "{cond}");
+        assert_eq!(
+            probes.iter().map(|x| &x.0).collect_vec(),
+            [&Ty::ref_().or_nothing(); 3],
+            "{cond}"
+        );
     };
     // Only `!` turns a test around.
     unguarded("-x.IsActor()");
@@ -133,8 +137,8 @@ fn a_variable_that_one_branch_narrows_is_still_narrowed_after_both() {
     let stmts = "ref x; ref y; if (x.IsActor()) { if (c) { x = y; } probe(x); } probe(x);";
     let probes = fn_probes(&in_fn(stmts));
     // It is any form again, by what the flow says and no declaration.
-    assert_eq!(probes[0], (Ty::ref_(), false));
-    assert_eq!(probes[1], (Ty::ref_(), true));
+    assert_eq!(probes[0], (Ty::ref_().or_nothing(), false));
+    assert_eq!(probes[1], (Ty::ref_().or_nothing(), true));
 
     // The same goes for what it might be after them.
     let stmts = "ref l = fn () -> 1; ref x; if (c) { if (!x.IsActor()) { return; } } else { x = \

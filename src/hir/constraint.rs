@@ -72,6 +72,11 @@ pub enum Constraint {
     Lower(Ty, TyVar),
     Sub(TyVar, TyVar),
     Upper(TyVar, Ty),
+    /// What the first holds is stored in the second, which is a `ref`
+    /// variable. That is [`Constraint::Sub`] for all but a number, which is
+    /// the ID of a form there (see [`Ty::stored_in_ref`]): the variable
+    /// holds the form, and what the number comes from holds no form for it.
+    StoredInRef(TyVar, TyVar),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

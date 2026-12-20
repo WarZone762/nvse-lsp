@@ -62,8 +62,20 @@ impl Ty {
         Self::Set(TySet { prims, ..Default::default() })
     }
 
+    /// What a function returns that returns no value.
     pub fn void() -> Self {
         Self::prim(Prim::Void as u8)
+    }
+
+    /// What a variable holds that holds no form, no array and no string: it
+    /// is declared without a value, or the ID of no form is stored in it. A
+    /// command returns it that has no form or no array to return.
+    ///
+    /// It is 0 where the script runs, as what a function returns that
+    /// returns no value is. That one is `void`, and says something else: a
+    /// value of the function is not there to be none.
+    pub fn none() -> Self {
+        Self::prim(Prim::None as u8)
     }
 
     pub fn bool_() -> Self {
@@ -152,6 +164,51 @@ impl Ty {
         matches!(self, Self::Set(x) if x.is_empty())
     }
 
+    /// Whether the type has no value of a kind: it is `never`, or the `none`
+    /// that a variable of any kind holds which holds nothing.
+    pub fn is_nothing(&self) -> bool {
+        matches!(self, Self::Set(x) if x.without_none().is_empty())
+    }
+
+    /// Whether the type is `none`, and no more: what has it holds nothing
+    /// for sure.
+    pub fn is_none(&self) -> bool {
+        self.is_nothing() && !self.is_never()
+    }
+
+    /// What the type is of when it isn't nothing, which is all that a
+    /// message about its kind has a use for.
+    pub fn kind(&self) -> Self {
+        if self.is_nothing() { self.clone() } else { self.diff(&Self::none()) }
+    }
+
+    /// The type, and the nothing that a variable of its kind holds before a
+    /// form, an array or a string is stored in it. A number is never nothing:
+    /// it is 0.
+    pub fn or_nothing(&self) -> Self {
+        match self {
+            Self::Set(x) if x.holds_nothing() => self.union(&Self::none()),
+            _ => self.clone(),
+        }
+    }
+
+    /// What a `ref` variable holds that a value of the type is stored in. A
+    /// number is the ID of a form there, and no number: 0 is the ID of no
+    /// form, and any other one might be the one of any form, or of none.
+    pub fn stored_in_ref(&self) -> Self {
+        let ids = match self {
+            Self::Any => return Self::Any,
+            Self::Set(_) => self.intersect(&Self::number().union(&Self::bool_())),
+        };
+        if ids.is_never() {
+            return self.clone();
+        }
+
+        let zero = Self::number_lit(0.0).union(&Self::bool_lit(false));
+        let forms = if ids.is_subset(&zero) { Self::none() } else { Self::ref_().or_nothing() };
+        self.diff(&ids).union(&forms)
+    }
+
     pub fn as_array(&self) -> Option<&ArrayTy> {
         match self {
             Self::Set(x) => x.array.as_deref(),
@@ -189,10 +246,11 @@ impl Ty {
     }
 
     pub fn is_form(&self) -> bool {
+        // A form that might be none is one still.
         matches!(
             self,
             Self::Set(x) if !x.forms.is_empty()
-                && x.prims == 0
+                && x.prims & !(Prim::None as u8) == 0
                 && x.lits.is_empty()
                 && x.array.is_none()
                 && x.pair.is_none()
@@ -232,16 +290,28 @@ impl Ty {
         self.diff(other).is_never()
     }
 
+    /// Whether a value of the type can be what the target takes. A value that
+    /// might be nothing is told by what else it might be: that it is nothing
+    /// where it is used is not known. One that is nothing for sure only goes
+    /// where nothing does.
     pub fn reaches(&self, target: &Self, kind: Target) -> bool {
         if self.is_any() || self.is_never() || target.is_any() || target.is_never() {
             return true;
         }
         // Any value is valid as a condition, and bool params are conditions.
-        if *target == Self::bool_() || self.overlaps(target) {
+        if *target == Self::bool_() {
+            return true;
+        }
+        let none = Self::none();
+        if self.is_nothing() {
+            return target.overlaps(&none);
+        }
+        let (value, target) = (self.diff(&none), target.diff(&none));
+        if target.is_never() || value.overlaps(&target) {
             return true;
         }
         let numeric = Self::number().union(&Self::bool_());
-        self.overlaps(&numeric)
+        value.overlaps(&numeric)
             && (target.overlaps(&numeric)
                 || (kind == Target::Variable && target.overlaps(&Self::ref_())))
     }
@@ -288,9 +358,11 @@ impl From<VarDeclType> for Ty {
     fn from(value: VarDeclType) -> Self {
         match value {
             VarDeclType::Int | VarDeclType::Double | VarDeclType::Float => Ty::number(),
-            VarDeclType::Ref => Ty::ref_(),
-            VarDeclType::String => Ty::string(),
-            VarDeclType::Array => Ty::any_array(),
+            // A variable of these holds nothing until something is stored
+            // in it.
+            VarDeclType::Ref => Ty::ref_().or_nothing(),
+            VarDeclType::String => Ty::string().or_nothing(),
+            VarDeclType::Array => Ty::any_array().or_nothing(),
             VarDeclType::Unknown => Ty::Any,
         }
     }
@@ -318,13 +390,20 @@ impl fmt::Display for Ty {
             }
         }
 
+        // What a function returns besides no value comes first.
+        if set.prims & (Prim::Void as u8) != 0 {
+            parts.push("void".to_string());
+        }
         let string = parts.join(" | ");
 
-        match (set.prims & (Prim::Void as u8) != 0, parts.len()) {
+        // What might be none is its kind with a `?`, where it has one kind
+        // to put it after.
+        let is_one_kind = parts.len() == 1 && set.prims & (Prim::Void as u8) == 0;
+        match (set.prims & (Prim::None as u8) != 0, parts.len()) {
             (false, _) => f.write_str(&string),
-            (true, 0) => f.write_str("void"),
-            (true, 1) => write!(f, "{string}?"),
-            (true, _) => write!(f, "{string} | void"),
+            (true, 0) => f.write_str("none"),
+            (true, _) if is_one_kind => write!(f, "{string}?"),
+            (true, _) => write!(f, "{string} | none"),
         }
     }
 }
@@ -437,6 +516,7 @@ pub enum Prim {
     Bool = 1 << 1,
     Number = 1 << 2,
     String = 1 << 3,
+    None = 1 << 4,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -459,6 +539,20 @@ impl TySet {
             && self.forms.is_empty()
             && self.array.is_none()
             && self.pair.is_none()
+    }
+
+    fn without_none(&self) -> Self {
+        Self { prims: self.prims & !(Prim::None as u8), ..self.clone() }
+    }
+
+    /// Whether a variable of the type can hold nothing: one for forms, arrays
+    /// or strings.
+    fn holds_nothing(&self) -> bool {
+        let string = Prim::String as u8;
+        !self.forms.is_empty()
+            || self.array.is_some()
+            || self.prims & string != 0
+            || self.lits.iter().any(|x| x.prim() == string)
     }
 
     fn has_lit(&self, lit: &Lit) -> bool {
@@ -974,7 +1068,13 @@ mod tests {
         assert_eq!(Ty::string_map(Ty::number()).to_string(), "map<string, number>");
         assert_eq!(Ty::map(Ty::string()).to_string(), "map<number, string>");
         assert_eq!(Ty::any_array().to_string(), "array");
-        assert_eq!(Ty::number().union(&Ty::void()).to_string(), "number?");
+        assert_eq!(Ty::number().union(&Ty::none()).to_string(), "number?");
+        assert_eq!(Ty::none().to_string(), "none");
+        assert_eq!(Ty::ref_().union(&Ty::string()).or_nothing().to_string(), "string | ref | none");
+        // What a function returns where it returns no value is no kind.
+        assert_eq!(Ty::void().to_string(), "void");
+        assert_eq!(Ty::number().union(&Ty::void()).to_string(), "number | void");
+        assert_eq!(Ty::void().union(&Ty::none()).to_string(), "void | none");
         assert_eq!(Ty::ref_().diff(&actor()).to_string(), "ref");
     }
 
@@ -986,7 +1086,7 @@ mod tests {
         let ty = lambda.union(&Ty::string());
         assert_eq!(ty.to_string(), "string | (fn() -> number)");
         assert_eq!(ty.to_string_with_name("f"), "string | (fn() -> number) f");
-        assert_eq!(lambda.union(&Ty::void()).to_string(), "(fn() -> number)?");
+        assert_eq!(lambda.union(&Ty::none()).to_string(), "(fn() -> number)?");
         assert_eq!(lambda.union(&Ty::form(FormType::WEAP)).to_string(), "(fn() -> number) | WEAP");
     }
 
@@ -1007,7 +1107,7 @@ mod tests {
         assert_eq!(Ty::number_lit(0.00000001).to_string(), "1e-8");
         assert_eq!(Ty::number_lit(0.0).to_string(), "0");
         assert_eq!(Ty::bool_lit(true).to_string(), "true");
-        assert_eq!(Ty::string_lit("a").union(&Ty::void()).to_string(), "\"a\"?");
+        assert_eq!(Ty::string_lit("a").union(&Ty::none()).to_string(), "\"a\"?");
     }
 
     #[test]

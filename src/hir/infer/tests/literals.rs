@@ -50,7 +50,7 @@ fn bounds_never_hold_literals() {
     )) {
         let ty = match &constraint {
             Constraint::Lower(ty, _) | Constraint::Upper(_, ty) => ty,
-            Constraint::Sub(..) => continue,
+            Constraint::Sub(..) | Constraint::StoredInRef(..) => continue,
         };
         assert_eq!(*ty, ty.widened());
     }
@@ -71,7 +71,10 @@ fn derived_values_widen() {
 
 #[test]
 fn generics_widen_literals() {
-    assert_eq!(fn_probes(&in_fn("probe(ar_List(\"a\", \"b\"));"))[0].0, Ty::array(Ty::string()));
+    assert_eq!(
+        fn_probes(&in_fn("probe(ar_List(\"a\", \"b\"));"))[0].0,
+        Ty::array(Ty::string()).or_nothing()
+    );
 }
 
 #[test]
