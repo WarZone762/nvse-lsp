@@ -335,18 +335,21 @@ impl Doc<'_> {
     }
 
     fn item(&self, label: String, global: Global<'_>, rank: Rank) -> CompletionItem {
-        let (ty, alias_of, from) = match global {
+        // A command shows as its declaration.
+        let (ty, signature, alias_of, from) = match global {
             Global::Script(file_id, x) => return self.declared(label, file_id, x, rank),
             Global::Command(x) => {
                 let name = &x.decl.name;
                 let alias_of = (label != *name).then(|| format!("Alias of: {name}\n"));
-                (x.decl.ty(), alias_of, self.db[x.source].name.as_str())
+                let signature = Some(x.decl.signature(&label));
+                (x.decl.ty(), signature, alias_of, self.db[x.source].name.as_str())
             }
-            Global::Form(x) => (x.ty.clone(), None, self.db[x.source].name.as_str()),
-            Global::Unknown(x) => (self.unknown_ty(x), None, UNDECLARED),
+            Global::Form(x) => (x.ty.clone(), None, None, self.db[x.source].name.as_str()),
+            Global::Unknown(x) => (self.unknown_ty(x), None, None, UNDECLARED),
         };
+        let shown = signature.unwrap_or_else(|| ty.to_string_with_name(&label));
         let alias_of = alias_of.unwrap_or_default();
-        let detail = format!("{}\n\n{alias_of}From: {from}", ty.to_string_with_name(&label));
+        let detail = format!("{shown}\n\n{alias_of}From: {from}");
 
         CompletionItem {
             kind: Some(if ty.as_func().is_some() {

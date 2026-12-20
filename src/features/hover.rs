@@ -7,6 +7,7 @@ use crate::{
     hir::{
         Expr, HirNode,
         constraint::{ExprTy, TvRoot, TyVar},
+        decl::FnDecl,
         solve::ResolvedTy,
         ty::Symbol,
     },
@@ -15,7 +16,38 @@ use crate::{
 impl Doc<'_> {
     pub fn hover(&self, pos: Position) -> Option<Hover> {
         let token = self.hir.node.syntax().token_at_offset(self.offset_at(pos))?;
-        let (name, expr_ty) = self.hover_target(self.syntax_to_hir(token.parent()?)?)?;
+        let node = self.syntax_to_hir(token.parent()?)?;
+
+        let string = match self.hovered_command(node) {
+            Some((name, decl)) => decl.signature(name),
+            None => self.hovered_value(node)?,
+        };
+
+        Some(Hover {
+            contents: Contents::MarkupContent(MarkupContent {
+                kind: MarkupKind::Markdown,
+                value: code_block(&string),
+            }),
+            range: Some(Range::new(
+                self.pos_at(token.offset),
+                self.pos_at(token.offset + token.len),
+            )),
+        })
+    }
+
+    /// The command that a name is of, with the name as it is spelled there.
+    /// A command is declared, and shows as its declaration.
+    fn hovered_command(&self, node: HirNode) -> Option<(&str, &FnDecl)> {
+        let HirNode::Expr(expr) = node else { return None };
+        let Expr::NameRef(name) = expr.lookup(&self.script_db) else { return None };
+        let Some(Symbol::Command(command)) = self.resolve(node) else { return None };
+
+        Some((&name.name, &self.db.commands.get(&fold_name(&command))?.decl))
+    }
+
+    /// What is inferred of a name, and of its fields.
+    fn hovered_value(&self, node: HirNode) -> Option<String> {
+        let (name, expr_ty) = self.hover_target(node)?;
 
         let resolved = self.db.solution.resolve(&expr_ty.ty, expr_ty.tv.as_ref());
         let mut string = resolved.ty.to_string_with_name(&name);
@@ -29,16 +61,7 @@ impl Doc<'_> {
             ));
         }
 
-        Some(Hover {
-            contents: Contents::MarkupContent(MarkupContent {
-                kind: MarkupKind::Markdown,
-                value: code_block(&string),
-            }),
-            range: Some(Range::new(
-                self.pos_at(token.offset),
-                self.pos_at(token.offset + token.len),
-            )),
-        })
+        Some(string)
     }
 
     fn hover_target(&self, node: HirNode) -> Option<(String, ExprTy)> {

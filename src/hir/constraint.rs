@@ -19,7 +19,35 @@ pub enum TvRoot {
     Local(FileId, NameId),
     Global(Arc<str>),
     Lambda(FileId, ExprId),
-    Temp(FileId, ExprId, u8),
+    /// What an expression has a type variable for besides the ones of its
+    /// names.
+    Temp(FileId, ExprId, Temp),
+}
+
+/// What a temporary type variable of an expression is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Temp {
+    /// What the expression makes: an array, a pair, or one value of two.
+    Value,
+    /// A type parameter of a signature that a call instantiates, by its
+    /// index in the signature.
+    Generic(CallSig, u8),
+    /// What a call returns by a signature.
+    Ret(CallSig),
+    /// The function that the expression names, as it is there: see
+    /// [`Constraint::Inst`].
+    Instance,
+}
+
+/// A signature that a call instantiates. A command that calls a function has
+/// two at one call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CallSig {
+    /// The one of the command that is called.
+    Command,
+    /// The one of the function that is called as a value: by a call of its
+    /// own, or by a command that calls it.
+    Function,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -77,6 +105,23 @@ pub enum Constraint {
     /// the ID of a form there (see [`Ty::stored_in_ref`]): the variable
     /// holds the form, and what the number comes from holds no form for it.
     StoredInRef(TyVar, TyVar),
+    /// The second is the first as one place has it that names it: a
+    /// function, with parameters and a return of that place alone. What is
+    /// passed to the function there gets into it, and comes out of it at no
+    /// other place. A call by the name is such a place, and so is one that
+    /// passes the function on: whatever calls it from there calls the
+    /// function of that place.
+    ///
+    /// That holds for a name that is one function for good. A variable can
+    /// hold a function that its own function was called with, and what such
+    /// a function is passed is no more of this call than of that one: a call
+    /// of a variable is [`Constraint::Sub`] of its parts.
+    Inst(TyVar, TyVar),
+    /// A variable that each call of its function has one of: it is declared
+    /// in a function, and nothing else names it. What is stored in it at one
+    /// call is not there at another. Any other variable holds what was
+    /// stored in it whichever call reads it.
+    Private(TvRoot),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

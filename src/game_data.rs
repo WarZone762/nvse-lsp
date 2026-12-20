@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 
 use crate::hir::{
-    decl::{DeclSource, FnDecl, FnDeclRef, Overload, Param, TyPat},
-    ty::Ty,
+    decl::{DeclSource, FnDecl, FnDeclRef},
+    ty::{FunctionSignature, Param, Ty},
 };
 
 /// What declares global names: the game, xNVSE, or a file of a plugin, which
@@ -94,12 +94,17 @@ impl From<FnData> for FnDecl {
                 } else {
                     ty
                 };
-                Param { ty: TyPat::Ty(ty), optional: x.optional, variadic: false }
+                Param { ty, optional: x.optional }
             })
             .collect();
         let mut decl = FnDecl {
             name: value.name,
-            overloads: vec![Overload { params, ret: TyPat::Ty(value.ret_type.return_ty()) }],
+            sig: FunctionSignature {
+                generics: vec![],
+                params,
+                rest: None,
+                ret: value.ret_type.return_ty(),
+            },
             source: DeclSource::Bundled,
             receiver: value.req_ref.then_some(Ty::forms(form_sets::REFERENCE)),
             callee: None,

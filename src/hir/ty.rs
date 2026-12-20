@@ -4,14 +4,19 @@ use std::{
     fmt,
     hash::{Hash, Hasher},
     ops::{BitAnd, BitOr, Sub},
+    sync::Arc,
 };
 
-use itertools::{EitherOrBoth, Itertools};
+use itertools::Itertools;
 
 use super::{FileId, NameId, VarDeclType};
 use crate::game_data::{FormSet, FormType};
 
 const MAX_UNION_PARTS: usize = 4;
+/// The number of whole numbers in a row that show as the range of them.
+const MIN_RANGE_LEN: usize = 3;
+/// The width that the declaration of a function is one line within.
+const MAX_DECLARATION_WIDTH: usize = 80;
 
 #[derive(Debug, Clone)]
 pub struct SymbolTable {
@@ -119,7 +124,8 @@ impl Ty {
     }
 
     pub fn arrays(kinds: ArrayKinds, elem: Ty) -> Self {
-        Self::Set(TySet { array: Some(Box::new(ArrayTy { kinds, elem })), ..Default::default() })
+        let array = ArrayTy { kinds, elem, key: None };
+        Self::Set(TySet { array: Some(Box::new(array)), ..Default::default() })
     }
 
     /// A packed array.
@@ -154,6 +160,21 @@ impl Ty {
             func: Some(Box::new(sig)),
             ..Default::default()
         })
+    }
+
+    pub fn param(param: TyParam) -> Self {
+        Self::Set(TySet { params: BTreeSet::from([param]), ..Default::default() })
+    }
+
+    /// An array of any kind, whose key type the parameter stands for.
+    pub fn keyed(key: TyParam, elem: Ty) -> Self {
+        let array = ArrayTy { kinds: ArrayKinds::ALL, elem, key: Some(key) };
+        Self::Set(TySet { array: Some(Box::new(array)), ..Default::default() })
+    }
+
+    /// The type that goes by what a type parameter is, see [`MatchTy`].
+    pub fn matching(on: TyParam, arms: Vec<(Ty, Ty)>) -> Self {
+        Self::Set(TySet { matches: BTreeSet::from([MatchTy { on, arms }]), ..Default::default() })
     }
 
     pub fn is_any(&self) -> bool {
@@ -196,9 +217,11 @@ impl Ty {
     /// number is the ID of a form there, and no number: 0 is the ID of no
     /// form, and any other one might be the one of any form, or of none.
     pub fn stored_in_ref(&self) -> Self {
+        // A type parameter is not known to be a number, and stays what it
+        // is.
         let ids = match self {
             Self::Any => return Self::Any,
-            Self::Set(_) => self.intersect(&Self::number().union(&Self::bool_())),
+            Self::Set(_) => self.without_params().intersect(&Self::number().union(&Self::bool_())),
         };
         if ids.is_never() {
             return self.clone();
@@ -254,7 +277,144 @@ impl Ty {
                 && x.lits.is_empty()
                 && x.array.is_none()
                 && x.pair.is_none()
+                && x.params.is_empty()
+                && x.matches.is_empty()
         )
+    }
+
+    /// The type parameters that the type is a union of, without the ones
+    /// inside its arrays, pairs and functions.
+    pub fn params(&self) -> impl Iterator<Item = &TyParam> {
+        let params = match self {
+            Self::Set(x) => Some(&x.params),
+            Self::Any => None,
+        };
+        params.into_iter().flatten()
+    }
+
+    /// Whether the type is a type parameter or goes by one, or is a union
+    /// with such a type: a value of it might be anything that the parameter
+    /// leaves it to be.
+    pub fn is_open(&self) -> bool {
+        matches!(self, Self::Set(x) if !x.params.is_empty() || !x.matches.is_empty())
+    }
+
+    /// The type parameter that the type is, if it is one and nothing else.
+    pub fn as_param(&self) -> Option<&TyParam> {
+        match self {
+            Self::Set(x) if x.params.len() == 1 && self.without_params().is_never() => {
+                x.params.first().filter(|_| x.matches.is_empty())
+            }
+            _ => None,
+        }
+    }
+
+    /// The type that goes by a type parameter that the type is, if it is one
+    /// and nothing else.
+    fn as_match(&self) -> Option<&MatchTy> {
+        match self {
+            Self::Set(x) if x.params.is_empty() && self.without_params().is_never() => {
+                x.matches.first().filter(|_| x.matches.len() == 1)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a type parameter is anywhere in the type.
+    pub fn has_params(&self) -> bool {
+        let Self::Set(x) = self else { return false };
+        !x.params.is_empty()
+            || !x.matches.is_empty()
+            || x.array.as_ref().is_some_and(|x| x.key.is_some() || x.elem.has_params())
+            || x.pair.as_ref().is_some_and(|x| x.key.has_params() || x.value.has_params())
+            || x.func.as_ref().is_some_and(|x| x.has_params())
+    }
+
+    /// The type without the type parameters that it is a union of, and
+    /// without what goes by one.
+    pub fn without_params(&self) -> Self {
+        match self {
+            Self::Set(x) if !x.params.is_empty() || !x.matches.is_empty() => {
+                Self::Set(TySet { params: BTreeSet::new(), matches: BTreeSet::new(), ..x.clone() })
+            }
+            _ => self.clone(),
+        }
+    }
+
+    /// The type with what it is for each type parameter that `arg_of` has
+    /// something for, where it is a union with a type that goes by one. The
+    /// parameters themselves stay.
+    pub fn matched(&self, arg_of: &dyn Fn(&TyParam) -> Option<TyArg>) -> Self {
+        let Self::Set(set) = self else { return Self::Any };
+        if set.matches.is_empty() {
+            return self.clone();
+        }
+
+        let mut rest = TySet { matches: BTreeSet::new(), ..set.clone() };
+        let mut known = Self::never();
+        for x in &set.matches {
+            match arg_of(&x.on) {
+                // An arm can go by a parameter itself.
+                Some(arg) => known = known.union(&x.of(&arg.matched).matched(arg_of)),
+                None => _ = rest.matches.insert(x.clone()),
+            }
+        }
+        Self::Set(rest).union(&known)
+    }
+
+    /// The type with the types of the arms mapped, where it is a union with
+    /// a type that goes by a type parameter.
+    pub fn map_arms(&self, f: &dyn Fn(&Ty) -> Ty) -> Self {
+        let set = match self {
+            Self::Set(x) if !x.matches.is_empty() => x,
+            _ => return self.clone(),
+        };
+        let map = |x: &MatchTy| MatchTy {
+            on: x.on.clone(),
+            arms: x.arms.iter().map(|(pat, ty)| (pat.clone(), f(ty))).collect(),
+        };
+        Self::Set(TySet { matches: set.matches.iter().map(map).collect(), ..set.clone() })
+    }
+
+    /// The type with each of its parameters as what `arg_of` has for it. A
+    /// parameter that it has nothing for stays.
+    pub fn subst(&self, arg_of: &dyn Fn(&TyParam) -> Option<TyArg>) -> Self {
+        if !self.has_params() {
+            return self.clone();
+        }
+        // What goes by a parameter is what it is for the parameter first.
+        let Self::Set(set) = self.matched(arg_of) else { return Self::Any };
+
+        let mut rest = TySet { params: BTreeSet::new(), matches: BTreeSet::new(), ..set.clone() };
+        if let Some(array) = &mut rest.array {
+            if let Some(arg) = array.key.as_ref().and_then(arg_of) {
+                array.kinds = arg.kinds.unwrap_or(array.kinds);
+                array.key = None;
+            }
+            array.elem = array.elem.subst(arg_of);
+        }
+        if let Some(pair) = &mut rest.pair {
+            pair.key = pair.key.subst(arg_of);
+            pair.value = pair.value.subst(arg_of);
+        }
+        if let Some(func) = &mut rest.func {
+            **func = func.subst(arg_of);
+        }
+
+        let ty = set.params.iter().fold(Self::Set(rest), |acc, param| match arg_of(param) {
+            Some(arg) => acc.union(&arg.ty),
+            None => acc.union(&Self::param(param.clone())),
+        });
+        // What goes by a parameter that nothing is known of stays, with the
+        // other parameters of its arms as what they are.
+        let unknown = Self::Set(TySet { matches: set.matches, ..Default::default() });
+        ty.union(&unknown.map_arms(&|x| x.subst(arg_of)))
+    }
+
+    /// The type with each of its parameters as its bound, which is all that
+    /// is known of a parameter where no call says what it is.
+    pub fn erased(&self) -> Self {
+        self.subst(&|param| Some(TyArg::of_bound(param)))
     }
 
     pub fn union(&self, other: &Self) -> Self {
@@ -341,14 +501,17 @@ impl Ty {
         }
         if let Some(func) = &mut set.func {
             func.ret = func.ret.widened();
-            func.params = func.params.iter().map(Self::widened).collect();
+            func.rest = func.rest.as_ref().map(Self::widened);
+            for param in &mut func.params {
+                param.ty = param.ty.widened();
+            }
         }
         Self::Set(set)
     }
 
     pub fn to_string_with_name(&self, name: &str) -> String {
         match self.as_only_func() {
-            Some(sig) => format!("fn {name}{}", sig.params_ret_string()),
+            Some(sig) => sig.declaration(name),
             None => format!("{self} {name}"),
         }
     }
@@ -368,6 +531,9 @@ impl From<VarDeclType> for Ty {
     }
 }
 
+/// The alternate form, `{:#}`, shows a union in full however long it is: it
+/// is for the types that a declaration says its values with, which a shorter
+/// type would not stand for.
 impl fmt::Display for Ty {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let set = match self {
@@ -381,6 +547,7 @@ impl fmt::Display for Ty {
         let mut parts = set.parts(false);
 
         if parts.len() > MAX_UNION_PARTS
+            && !f.alternate()
             && let Self::Set(widened) = self.widened()
         {
             parts = widened.parts(false);
@@ -441,6 +608,117 @@ impl fmt::Display for Lit {
             }
             Self::Str(x) => write!(f, "\"{x}\""),
         }
+    }
+}
+
+/// A type parameter of a generic function: a type that every call of the
+/// function has its own for. Where no call says what it is, nothing is known
+/// of it but its bound, so that no value is proven to be one of it, and none
+/// not to be.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TyParam {
+    /// The function that declares it. Two functions that both have a `T`
+    /// have a parameter each.
+    pub owner: ParamOwner,
+    pub name: Arc<str>,
+    /// What every type that it stands for is within.
+    pub bound: Ty,
+}
+
+/// What declares a type parameter.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ParamOwner {
+    /// A command, by its name.
+    Command(Arc<str>),
+}
+
+/// What a type parameter stands for at one call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TyArg {
+    pub ty: Ty,
+    /// The kinds of the arrays that have the parameter for their key type,
+    /// if the call has such an array.
+    pub kinds: Option<ArrayKinds>,
+    /// What a `match` on the parameter goes by: the types of the values that
+    /// are passed for it as they are, with the single values that `ty` has
+    /// the primitives of.
+    pub matched: Ty,
+}
+
+impl TyArg {
+    /// What a type parameter stands for where no call says what it is, which
+    /// is all that it can be.
+    pub fn of_bound(param: &TyParam) -> Self {
+        let bound = param.bound.erased();
+        Self { ty: bound.clone(), kinds: None, matched: bound }
+    }
+}
+
+/// A type that goes by what a type parameter is: `match K { "a" => number, _
+/// => string }` is a number where `K` is `"a"`, and a string where it is
+/// anything else.
+///
+/// The arms are in order, and each one is of what the ones before it left of
+/// the parameter. Where no call says what the parameter is, the type is not
+/// known: it might be the one of any arm.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MatchTy {
+    pub on: TyParam,
+    /// The pattern of each arm, and the type that it has. A pattern of `any`
+    /// is `_`, which takes what is left.
+    pub arms: Vec<(Ty, Ty)>,
+}
+
+impl MatchTy {
+    /// The type for what the parameter is: the union of the arms that it
+    /// might be of. The arms after one that takes all that is left of it are
+    /// none of them.
+    ///
+    /// A parameter that is of no arm says nothing, which leaves every arm:
+    /// what is passed for it is then no value that it can be, or nothing.
+    pub fn of(&self, param: &Ty) -> Ty {
+        // That a value might be nothing says nothing of its arm, and neither
+        // does one that the parameter can't be.
+        let mut rest = param.intersect(&self.on.bound.erased()).diff(&Ty::none());
+        let mut ty = Ty::never();
+        for (pat, arm) in &self.arms {
+            if !rest.overlaps(pat) {
+                continue;
+            }
+            ty = ty.union(arm);
+            if rest.is_subset(pat) {
+                return ty;
+            }
+            rest = rest.diff(pat);
+        }
+
+        if ty.is_never() { self.any_arm() } else { ty }
+    }
+
+    fn any_arm(&self) -> Ty {
+        self.arms.iter().fold(Ty::never(), |acc, x| acc.union(&x.1))
+    }
+}
+
+impl MatchTy {
+    fn arm_strings(&self) -> impl Iterator<Item = String> + '_ {
+        // A pattern is the values that its arm is of, and shows every one.
+        self.arms.iter().map(|(pat, ty)| match pat {
+            Ty::Any => format!("_ => {ty}"),
+            pat => format!("{pat:#} => {ty}"),
+        })
+    }
+
+    /// The type with a line for each arm.
+    fn lines(&self) -> String {
+        let arms = self.arm_strings().map(|x| format!("    {x},\n")).collect::<String>();
+        format!("match {} {{\n{arms}}}", self.on.name)
+    }
+}
+
+impl fmt::Display for MatchTy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "match {} {{ {} }}", self.on.name, self.arm_strings().join(", "))
     }
 }
 
@@ -530,6 +808,12 @@ pub struct TySet {
     /// Signature of the callable forms in this set. It refines the `SCPT` part
     /// of `forms`, so `None` with `SCPT` present means "any script".
     func: Option<Box<FunctionSignature>>,
+    /// Type parameters, each a type that isn't known here. One might be any
+    /// of the rest of the set, or none of it.
+    params: BTreeSet<TyParam>,
+    /// Types that go by a type parameter, which are no more known here than
+    /// the parameter is.
+    matches: BTreeSet<MatchTy>,
 }
 
 impl TySet {
@@ -539,6 +823,13 @@ impl TySet {
             && self.forms.is_empty()
             && self.array.is_none()
             && self.pair.is_none()
+            && !self.is_open()
+    }
+
+    /// Whether the set has a member that isn't known here: a type parameter,
+    /// or a type that goes by one.
+    fn is_open(&self) -> bool {
+        !self.params.is_empty() || !self.matches.is_empty()
     }
 
     fn without_none(&self) -> Self {
@@ -582,9 +873,12 @@ impl TySet {
 
     fn union(&self, other: &Self) -> Self {
         let array = match (&self.array, &other.array) {
-            (Some(a), Some(b)) => {
-                Some(Box::new(ArrayTy { kinds: a.kinds | b.kinds, elem: a.elem.union(&b.elem) }))
-            }
+            (Some(a), Some(b)) => Some(Box::new(ArrayTy {
+                kinds: a.kinds | b.kinds,
+                elem: a.elem.union(&b.elem),
+                // Arrays of two keys are of any kind.
+                key: a.key.clone().filter(|x| Some(x) == b.key.as_ref()),
+            })),
             (x, None) | (None, x) => x.clone(),
         };
         let pair = match (&self.pair, &other.pair) {
@@ -607,6 +901,8 @@ impl TySet {
             array,
             pair,
             func,
+            params: self.params.union(&other.params).cloned().collect(),
+            matches: self.matches.union(&other.matches).cloned().collect(),
         }
         .normalized()
     }
@@ -617,6 +913,7 @@ impl TySet {
             (Some(a), Some(b)) if !(a.kinds & b.kinds).is_empty() => Some(Box::new(ArrayTy {
                 kinds: a.kinds & b.kinds,
                 elem: a.elem.intersect(&b.elem),
+                key: a.key.clone().or_else(|| b.key.clone()),
             })),
             _ => None,
         };
@@ -636,7 +933,16 @@ impl TySet {
         let lits = self.lits.iter().filter(|x| other.has_lit(x));
         let lits = lits.chain(other.lits.iter().filter(|x| self.has_lit(x))).cloned().collect();
 
-        Self { prims: self.prims & other.prims, lits, forms, array, pair, func }.normalized()
+        // A parameter might be anything that the other side has, and is
+        // nothing that isn't of the parameter: it stays, in place of what the
+        // two have in common.
+        let kept = |a: &Self, b: &Self| if b.is_empty() { None } else { Some(a.params.clone()) };
+        let params = kept(self, other).into_iter().chain(kept(other, self)).flatten().collect();
+        let kept = |a: &Self, b: &Self| if b.is_empty() { None } else { Some(a.matches.clone()) };
+        let matches = kept(self, other).into_iter().chain(kept(other, self)).flatten().collect();
+
+        Self { prims: self.prims & other.prims, lits, forms, array, pair, func, params, matches }
+            .normalized()
     }
 
     fn diff(&self, other: &Self) -> Self {
@@ -652,7 +958,7 @@ impl TySet {
         let array = match (&self.array, &other.array) {
             (Some(a), Some(b)) if a.elem.is_subset(&b.elem) => Some(a.kinds - b.kinds)
                 .filter(|x| !x.is_empty())
-                .map(|kinds| Box::new(ArrayTy { kinds, elem: a.elem.clone() })),
+                .map(|kinds| Box::new(ArrayTy { kinds, elem: a.elem.clone(), key: a.key.clone() })),
             (x, _) => x.clone(),
         };
         let pair = match (&self.pair, &other.pair) {
@@ -667,6 +973,10 @@ impl TySet {
             array,
             pair,
             func: self.func.clone().filter(|_| forms.contains(FormType::SCPT)),
+            // A parameter takes nothing out that is known of, and is taken
+            // out by itself alone.
+            params: self.params.difference(&other.params).cloned().collect(),
+            matches: self.matches.difference(&other.matches).cloned().collect(),
         }
     }
 
@@ -677,6 +987,9 @@ impl TySet {
             || !(self.forms & other.forms).is_empty()
             || self.array.iter().zip(&other.array).any(|(a, b)| !(a.kinds & b.kinds).is_empty())
             || self.pair.iter().zip(&other.pair).any(|(a, b)| a.overlaps(b))
+            // A parameter might be anything that the other side has.
+            || self.is_open() && !other.is_empty()
+            || other.is_open() && !self.is_empty()
     }
 
     /// The forms that show as themselves, rather than as part of a signature.
@@ -691,7 +1004,7 @@ impl TySet {
     /// The members of the union, with its forms as their ancestor if
     /// `collapse_forms` is set.
     fn parts(&self, collapse_forms: bool) -> Vec<String> {
-        let mut parts = vec![];
+        let mut parts = self.params.iter().map(|x| x.name.to_string()).collect::<Vec<_>>();
 
         for (flag, name) in [
             (Prim::Bool as u8, "bool"),
@@ -702,7 +1015,7 @@ impl TySet {
                 parts.push(name.to_string());
             }
         }
-        parts.extend(self.lits.iter().map(Lit::to_string));
+        parts.extend(lit_parts(&self.lits));
 
         // In a union the signature is in parentheses, so that its return type
         // ends where it does.
@@ -726,20 +1039,58 @@ impl TySet {
         if let Some(pair) = &self.pair {
             parts.push(format!("pair<{}, {}>", pair.key, pair.value));
         }
+        parts.extend(self.matches.iter().map(MatchTy::to_string));
 
         parts
     }
+}
+
+/// The literals of a union as they show: the numbers in their order, with
+/// the whole numbers that are in a row as the range of them, `0..19`.
+fn lit_parts(lits: &BTreeSet<Lit>) -> Vec<String> {
+    let number = |x: &Lit| match x {
+        Lit::Number(x) => Some(f64::from_bits(*x)),
+        _ => None,
+    };
+    let numbers = lits.iter().filter_map(number).sorted_by(f64::total_cmp).collect_vec();
+    let show = |x: f64| Lit::Number(x.to_bits()).to_string();
+
+    let mut ranges = vec![];
+    let mut start = 0;
+    while start < numbers.len() {
+        let is_next = |i: usize| numbers[i].fract() == 0.0 && numbers[i + 1] == numbers[i] + 1.0;
+        let end = (start..numbers.len() - 1).find(|x| !is_next(*x)).unwrap_or(numbers.len() - 1);
+        if end - start + 1 >= MIN_RANGE_LEN {
+            ranges.push(format!("{}..{}", show(numbers[start]), show(numbers[end])));
+        } else {
+            ranges.extend(numbers[start..=end].iter().map(|x| show(*x)));
+        }
+        start = end + 1;
+    }
+
+    let rest = |x: &&Lit| !matches!(x, Lit::Number(_));
+    let (bools, strings): (Vec<_>, Vec<_>) =
+        lits.iter().filter(rest).partition(|x| matches!(x, Lit::Bool(_)));
+    let shown = |x: Vec<&Lit>| x.into_iter().map(Lit::to_string).collect_vec();
+    [shown(bools), ranges, shown(strings)].concat()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ArrayTy {
     pub kinds: ArrayKinds,
     pub elem: Ty,
+    /// The type parameter that stands for the key type, and with it for the
+    /// kind, of an array in a generic signature: a call that binds it to
+    /// the kind of one array makes the others of that kind. The kinds are
+    /// then the ones that it can be bound to.
+    pub key: Option<TyParam>,
 }
 
 impl fmt::Display for ArrayTy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.kinds == ArrayKinds::ALL && self.elem.is_any() {
+        if let Some(key) = &self.key {
+            write!(f, "map<{}, {}>", key.name, self.elem)
+        } else if self.kinds == ArrayKinds::ALL && self.elem.is_any() {
             f.write_str("array")
         } else if (self.kinds & ArrayKinds::ARRAY).is_empty() {
             write!(f, "map<{}, {}>", self.kinds.key(), self.elem)
@@ -810,25 +1161,81 @@ impl Sub for ArrayKinds {
     }
 }
 
+/// The signature of a function: of a value that is one, and of a function
+/// that is declared.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FunctionSignature {
+    /// The type parameters that the signature is written with. A call has
+    /// its own type for each.
+    pub generics: Vec<TyParam>,
+    pub params: Vec<Param>,
+    /// What takes every argument after the ones that `params` take, if the
+    /// function takes any number of them.
+    pub rest: Option<Ty>,
     pub ret: Ty,
-    pub params: Vec<Ty>,
+}
+
+/// A parameter of a function, which takes one argument.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Param {
+    pub ty: Ty,
+    /// Whether a call can leave it out.
+    pub optional: bool,
+}
+
+impl Param {
+    pub fn required(ty: Ty) -> Self {
+        Self { ty, optional: false }
+    }
 }
 
 impl FunctionSignature {
-    fn merge(&self, other: &Self, ret: Ty, f: impl Fn(&Ty, &Ty) -> Ty) -> Self {
-        let params = self
-            .params
-            .iter()
-            .zip_longest(other.params.iter())
-            .map(|x| match x {
-                EitherOrBoth::Both(a, b) => f(a, b),
-                EitherOrBoth::Left(x) | EitherOrBoth::Right(x) => x.clone(),
-            })
-            .collect();
+    /// The signature of a function that takes an argument for each of some
+    /// types, and has no type parameters.
+    pub fn new(params: Vec<Ty>, ret: Ty) -> Self {
+        let params = params.into_iter().map(Param::required).collect();
+        Self { generics: vec![], params, rest: None, ret }
+    }
 
-        Self { ret, params }
+    /// The type of the parameter that the argument at a position goes to,
+    /// where each argument before it goes to a parameter of its own.
+    pub fn at(&self, index: usize) -> Option<&Ty> {
+        self.params.get(index).map(|x| &x.ty).or(self.rest.as_ref())
+    }
+
+    fn has_params(&self) -> bool {
+        let tys = self.params.iter().map(|x| &x.ty).chain(&self.rest);
+        self.ret.has_params() || tys.into_iter().any(Ty::has_params)
+    }
+
+    /// The signature with each type parameter as what `arg_of` has for it,
+    /// which is then no parameter of the signature anymore.
+    fn subst(&self, arg_of: &dyn Fn(&TyParam) -> Option<TyArg>) -> Self {
+        let param = |x: &Param| Param { ty: x.ty.subst(arg_of), optional: x.optional };
+        Self {
+            generics: self.generics.iter().filter(|x| arg_of(x).is_none()).cloned().collect(),
+            params: self.params.iter().map(param).collect(),
+            rest: self.rest.as_ref().map(|x| x.subst(arg_of)),
+            ret: self.ret.subst(arg_of),
+        }
+    }
+
+    fn merge(&self, other: &Self, ret: Ty, f: impl Fn(&Ty, &Ty) -> Ty) -> Self {
+        // What only one of the two has is as it is there.
+        let both = |a: Option<&Ty>, b: Option<&Ty>| match (a, b) {
+            (Some(a), Some(b)) => Some(f(a, b)),
+            (x, None) | (None, x) => x.cloned(),
+        };
+        let param = |i: usize| {
+            let optional = |x: &Self| x.params.get(i).is_some_and(|x| x.optional);
+            let ty = both(self.at(i), other.at(i))?;
+            Some(Param { ty, optional: optional(self) || optional(other) })
+        };
+        let params = (0..self.params.len().max(other.params.len())).filter_map(param).collect();
+        let others = other.generics.iter().filter(|x| !self.generics.contains(x));
+        let generics = self.generics.iter().chain(others).cloned().collect();
+
+        Self { generics, params, rest: both(self.rest.as_ref(), other.rest.as_ref()), ret }
     }
 
     fn union(&self, other: &Self) -> Self {
@@ -839,19 +1246,56 @@ impl FunctionSignature {
         self.merge(other, self.ret.intersect(&other.ret), Ty::intersect)
     }
 
-    fn params_ret_string(&self) -> String {
-        let params = self.params.iter().map(Ty::to_string).join(", ");
-        if self.ret == Ty::void() {
-            format!("({params})")
-        } else {
-            format!("({params}) -> {}", self.ret)
+    /// The type parameters and the parameters of the signature, as they are
+    /// after the name of its function: `<T>(array<T>, number?, T...)`.
+    fn generics_params_string(&self) -> String {
+        // A bound is the values that the function takes, and shows every
+        // one.
+        let generic = |x: &TyParam| match &x.bound {
+            Ty::Any => x.name.to_string(),
+            bound => format!("{}: {bound:#}", x.name),
+        };
+        let generics = match self.generics.as_slice() {
+            [] => String::new(),
+            generics => format!("<{}>", generics.iter().map(generic).join(", ")),
+        };
+
+        // A `?` after a parameter says that a call can leave it out. That
+        // one takes nothing is not shown, as every one does that can hold
+        // it, and a type that still ends with a `?` of its own, like a
+        // function that returns one, is in parentheses.
+        let ty = |x: &Ty| match x.kind().to_string() {
+            x if x.ends_with('?') => format!("({x})"),
+            x => x,
+        };
+        let param = |x: &Param| format!("{}{}", ty(&x.ty), if x.optional { "?" } else { "" });
+        let rest = self.rest.iter().map(|x| format!("{}...", ty(x)));
+        format!("{generics}({})", self.params.iter().map(param).chain(rest).join(", "))
+    }
+
+    /// The signature after the name of its function: `<T>(array<T>) -> T`.
+    fn generics_params_ret_string(&self) -> String {
+        let params = self.generics_params_string();
+        if self.ret == Ty::void() { params } else { format!("{params} -> {}", self.ret) }
+    }
+
+    /// The signature as the declaration of a function of a name. Where that
+    /// is longer than a line, a `match` that the function returns has a line
+    /// for each arm.
+    fn declaration(&self, name: &str) -> String {
+        let line = format!("fn {name}{}", self.generics_params_ret_string());
+        match self.ret.as_match() {
+            Some(x) if line.chars().count() > MAX_DECLARATION_WIDTH => {
+                format!("fn {name}{} -> {}", self.generics_params_string(), x.lines())
+            }
+            _ => line,
         }
     }
 }
 
 impl fmt::Display for FunctionSignature {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "fn{}", self.params_ret_string())
+        write!(f, "fn{}", self.generics_params_ret_string())
     }
 }
 
@@ -873,7 +1317,7 @@ mod tests {
 
     #[test]
     fn lambdas_are_forms() {
-        let lambda = Ty::func(FunctionSignature { ret: Ty::number(), params: vec![] });
+        let lambda = Ty::func(FunctionSignature::new(vec![], Ty::number()));
         assert!(lambda.is_subset(&Ty::ref_()));
         assert!(lambda.overlaps(&Ty::ref_()));
         assert_eq!(lambda.union(&Ty::ref_()), Ty::ref_());
@@ -1080,7 +1524,7 @@ mod tests {
 
     #[test]
     fn functions_in_unions_keep_the_other_members() {
-        let lambda = Ty::func(FunctionSignature { ret: Ty::number(), params: vec![] });
+        let lambda = Ty::func(FunctionSignature::new(vec![], Ty::number()));
         assert_eq!(lambda.to_string_with_name("f"), "fn f() -> number");
 
         let ty = lambda.union(&Ty::string());
@@ -1120,10 +1564,12 @@ mod tests {
 
     #[test]
     fn a_union_is_shortened_when_it_is_longer_than_the_most_parts() {
-        let lits =
-            |n: usize| (1..=n).fold(Ty::never(), |acc, x| acc.union(&Ty::number_lit(x as f64)));
+        // Every other number, which no range stands for.
+        let lits = |n: usize| {
+            (1..=n).fold(Ty::never(), |acc, x| acc.union(&Ty::number_lit(x as f64 * 2.0)))
+        };
         assert_eq!(MAX_UNION_PARTS, 4);
-        assert_eq!(lits(4).to_string(), "1 | 2 | 3 | 4");
+        assert_eq!(lits(4).to_string(), "2 | 4 | 6 | 8");
         assert_eq!(lits(5).to_string(), "number");
 
         // Forms stay as they are while the primitives are enough.
@@ -1170,8 +1616,8 @@ mod tests {
 
     #[test]
     fn a_function_is_one_of_the_scripts() {
-        let lambda = Ty::func(FunctionSignature { ret: Ty::number(), params: vec![] });
-        let other = Ty::func(FunctionSignature { ret: Ty::string(), params: vec![] });
+        let lambda = Ty::func(FunctionSignature::new(vec![], Ty::number()));
+        let other = Ty::func(FunctionSignature::new(vec![], Ty::string()));
         // Without a script there is no function, and so nothing at all.
         assert_eq!(lambda.intersect(&Ty::form(FormType::WEAP)), Ty::never());
         assert_eq!(lambda.intersect(&Ty::number()), Ty::never());
@@ -1215,5 +1661,340 @@ mod tests {
             .iter()
             .fold(Ty::never(), |acc, x| acc.union(&Ty::form(*x)));
         assert_eq!(ty.to_string(), "InventoryItem");
+    }
+
+    fn param(name: &str) -> TyParam {
+        TyParam { owner: ParamOwner::Command("f".into()), name: name.into(), bound: Ty::Any }
+    }
+
+    fn arg(ty: Ty, kinds: Option<ArrayKinds>) -> TyArg {
+        TyArg { matched: ty.clone(), ty, kinds }
+    }
+
+    #[test]
+    fn a_type_parameter_might_be_anything() {
+        let t = Ty::param(param("T"));
+        // No value is proven not to be one of it, and none of it is proven
+        // not to be of a type.
+        for ty in [Ty::number(), Ty::string(), Ty::ref_(), Ty::array(Ty::Any), Ty::none()] {
+            assert!(t.overlaps(&ty) && ty.overlaps(&t), "{ty}");
+            assert!(t.reaches(&ty, Target::Value) && ty.reaches(&t, Target::Value), "{ty}");
+            assert!(t.reaches(&ty, Target::Variable) && ty.reaches(&t, Target::Variable), "{ty}");
+            assert!(!t.intersect(&ty).is_never() && !ty.intersect(&t).is_never(), "{ty}");
+        }
+        assert!(!t.overlaps(&Ty::never()) && t.intersect(&Ty::never()).is_never());
+        assert!(!t.is_never() && !t.is_nothing() && !t.is_any() && !t.is_form());
+        // The same goes for the elements of an array.
+        let array = Ty::array(t.clone());
+        assert!(array.reaches(&Ty::array(Ty::number()), Target::Value));
+        assert!(Ty::array(Ty::number()).reaches(&array, Target::Value));
+    }
+
+    #[test]
+    fn a_type_parameter_stays_where_nothing_is_known_to_take_it_out() {
+        let t = Ty::param(param("T"));
+        let or_number = t.union(&Ty::number());
+        assert_eq!(or_number.diff(&Ty::number()), t);
+        assert_eq!(or_number.diff(&t), Ty::number());
+        assert_eq!(t.diff(&Ty::number()), t);
+        assert_eq!(Ty::number().diff(&t), Ty::number());
+        // Another parameter is another type.
+        assert_eq!(t.diff(&Ty::param(param("U"))), t);
+        assert!(t.is_subset(&t) && t.is_subset(&Ty::Any));
+        assert!(!Ty::number().is_subset(&t) && !t.is_subset(&Ty::number()));
+
+        // What it has in common with a type is of the parameter.
+        assert_eq!(t.intersect(&Ty::number()), t);
+        assert_eq!(or_number.intersect(&Ty::string()), t);
+        assert_eq!(or_number.intersect(&Ty::number()), or_number);
+    }
+
+    #[test]
+    fn two_functions_have_a_parameter_each() {
+        let other = TyParam { owner: ParamOwner::Command("g".into()), ..param("T") };
+        assert_ne!(Ty::param(param("T")), Ty::param(other.clone()));
+        assert_eq!(Ty::param(param("T")).union(&Ty::param(other)).params().count(), 2);
+    }
+
+    #[test]
+    fn a_call_has_a_type_for_each_parameter() {
+        let (t, k) = (param("T"), param("K"));
+        let number = |x: &TyParam| (*x.name == *"T").then(|| arg(Ty::number(), None));
+        let ty = Ty::array(Ty::param(t.clone()).union(&Ty::string()));
+        assert_eq!(ty.subst(&number), Ty::array(Ty::number().union(&Ty::string())));
+        assert_eq!(Ty::param(t.clone()).as_param(), Some(&t));
+        assert_eq!(ty.as_param(), None);
+        // One that the call has nothing for stays.
+        assert_eq!(Ty::param(k.clone()).subst(&number), Ty::param(k.clone()));
+
+        // The key of an array is the kind that the call has for it.
+        let keyed = Ty::keyed(k.clone(), Ty::param(t.clone()));
+        let string_map = |x: &TyParam| {
+            let kinds = (*x.name == *"K").then_some(ArrayKinds::STRING_MAP);
+            Some(arg(Ty::number(), kinds))
+        };
+        assert_eq!(keyed.subst(&string_map), Ty::string_map(Ty::number()));
+        assert!(keyed.has_params() && !keyed.subst(&string_map).has_params());
+        assert_eq!(keyed.subst(&number), Ty::keyed(k, Ty::number()));
+
+        let pair = Ty::pair(Ty::param(t.clone()), Ty::param(t.clone()));
+        assert_eq!(pair.subst(&number), Ty::pair(Ty::number(), Ty::number()));
+    }
+
+    #[test]
+    fn a_parameter_that_no_call_has_a_type_for_is_its_bound() {
+        let bounded = TyParam { bound: Ty::number(), ..param("T") };
+        assert_eq!(Ty::param(bounded.clone()).erased(), Ty::number());
+        assert_eq!(Ty::param(param("T")).erased(), Ty::Any);
+        assert_eq!(Ty::array(Ty::param(bounded)).erased(), Ty::array(Ty::number()));
+        assert_eq!(Ty::keyed(param("K"), Ty::Any).erased(), Ty::any_array());
+        assert_eq!(Ty::param(param("T")).union(&Ty::string()).erased(), Ty::Any);
+    }
+
+    #[test]
+    fn a_generic_signature_names_its_parameters() {
+        let t = param("T");
+        let bounded = TyParam { bound: Ty::number().union(&Ty::string()), ..param("U") };
+        let sig = FunctionSignature {
+            generics: vec![t.clone(), bounded.clone()],
+            ..FunctionSignature::new(
+                vec![Ty::array(Ty::param(t.clone())), Ty::param(bounded)],
+                Ty::param(t.clone()),
+            )
+        };
+        let sig = Ty::func(sig);
+        assert_eq!(sig.to_string_with_name("f"), "fn f<T, U: number | string>(array<T>, U) -> T");
+        // It has none left where each is its bound.
+        assert_eq!(sig.erased().to_string(), "fn(array<any>, number | string) -> any");
+        assert_eq!(Ty::param(t.clone()).union(&Ty::string()).to_string(), "T | string");
+        assert_eq!(Ty::keyed(param("K"), Ty::param(t)).to_string(), "map<K, T>");
+    }
+
+    /// `match K { "a" => number, "b" => string, _ => bool }`, on a `K` that
+    /// is a string.
+    fn by_key() -> (TyParam, Ty) {
+        let k = TyParam { bound: Ty::string(), ..param("K") };
+        let arms = vec![
+            (Ty::string_lit("a"), Ty::number()),
+            (Ty::string_lit("b"), Ty::string()),
+            (Ty::Any, Ty::bool_()),
+        ];
+        (k.clone(), Ty::matching(k, arms))
+    }
+
+    /// The type at a call that passes a value of a type for each parameter.
+    fn of(ty: &Ty, passed: Ty) -> Ty {
+        ty.subst(&|_| Some(TyArg { ty: passed.widened(), kinds: None, matched: passed.clone() }))
+    }
+
+    #[test]
+    fn a_type_that_goes_by_a_parameter_is_the_arm_of_what_the_parameter_is() {
+        let (_, ty) = by_key();
+        assert_eq!(of(&ty, Ty::string_lit("a")), Ty::number());
+        assert_eq!(of(&ty, Ty::string_lit("b")), Ty::string());
+        assert_eq!(of(&ty, Ty::string_lit("c")), Ty::bool_());
+        // What might be of several arms is the union of them, in the order
+        // that they are tried in.
+        let a_or_c = Ty::string_lit("a").union(&Ty::string_lit("c"));
+        assert_eq!(of(&ty, a_or_c), Ty::number().union(&Ty::bool_()));
+        let all = Ty::number().union(&Ty::string()).union(&Ty::bool_());
+        assert_eq!(of(&ty, Ty::string()), all);
+        assert_eq!(of(&ty, Ty::Any), all);
+        // That the value might be nothing says nothing of its arm.
+        assert_eq!(of(&ty, Ty::string_lit("a").union(&Ty::none())), Ty::number());
+    }
+
+    #[test]
+    fn what_the_parameter_cannot_be_is_of_no_arm() {
+        let (_, ty) = by_key();
+        let all = Ty::number().union(&Ty::string()).union(&Ty::bool_());
+        assert_eq!(of(&ty, Ty::number_lit(1.0)), all);
+        assert_eq!(of(&ty, Ty::none()), all);
+        assert_eq!(of(&ty, Ty::never()), all);
+    }
+
+    #[test]
+    fn no_arm_is_reached_after_one_that_takes_what_is_left() {
+        let arms = vec![
+            (Ty::number(), Ty::number_lit(1.0)),
+            (Ty::number().union(&Ty::string()), Ty::number_lit(2.0)),
+            (Ty::Any, Ty::number_lit(3.0)),
+        ];
+        let ty = Ty::matching(param("T"), arms);
+        let (one, two, three) = (Ty::number_lit(1.0), Ty::number_lit(2.0), Ty::number_lit(3.0));
+        assert_eq!(of(&ty, Ty::number_lit(5.0)), one);
+        assert_eq!(of(&ty, Ty::string()), two);
+        assert_eq!(of(&ty, Ty::number().union(&Ty::string())), one.union(&two));
+        assert_eq!(of(&ty, Ty::ref_()), three);
+        assert_eq!(of(&ty, Ty::Any), one.union(&two).union(&three));
+    }
+
+    #[test]
+    fn a_type_that_goes_by_a_parameter_is_unknown_where_the_parameter_is() {
+        let (k, ty) = by_key();
+        assert!(ty.is_open() && ty.has_params() && !ty.is_never());
+        assert!(ty.as_param().is_none());
+        // It might be anything, and nothing is known to be it.
+        assert!(ty.overlaps(&Ty::ref_()) && Ty::ref_().overlaps(&ty));
+        assert!(!Ty::number().is_subset(&ty));
+        assert!(ty.diff(&Ty::number()) == ty && ty.diff(&ty).is_never());
+        assert_eq!(ty.intersect(&Ty::ref_()), ty);
+        assert!(ty.reaches(&Ty::ref_(), Target::Value));
+        assert_eq!(ty.union(&Ty::number()).without_params(), Ty::number());
+
+        // A call that says nothing of the parameter leaves it, and no call
+        // at all leaves all that its arms are.
+        assert_eq!(ty.subst(&|_| None), ty);
+        assert_eq!(ty.erased(), Ty::number().union(&Ty::string()).union(&Ty::bool_()));
+        assert_eq!(k.bound, Ty::string());
+    }
+
+    #[test]
+    fn an_arm_has_the_parameters_that_it_is_written_with() {
+        let (k, v) = (param("K"), param("V"));
+        let arms =
+            vec![(Ty::number(), Ty::array(Ty::param(v.clone()))), (Ty::Any, Ty::param(v.clone()))];
+        let ty = Ty::matching(k.clone(), arms);
+        let args = |key: Option<Ty>| {
+            move |x: &TyParam| match &*x.name {
+                "K" => key.clone().map(|x| arg(x, None)),
+                _ => Some(arg(Ty::string(), None)),
+            }
+        };
+        assert_eq!(ty.subst(&args(Some(Ty::number()))), Ty::array(Ty::string()));
+        assert_eq!(ty.subst(&args(Some(Ty::string()))), Ty::string());
+        // The other parameters are what they are in an arm that isn't
+        // chosen yet.
+        let arms = vec![(Ty::number(), Ty::array(Ty::string())), (Ty::Any, Ty::string())];
+        assert_eq!(ty.subst(&args(None)), Ty::matching(k, arms));
+    }
+
+    #[test]
+    fn a_bound_and_a_pattern_show_every_value_of_theirs() {
+        // The even numbers below a limit, which no range stands for.
+        let evens = |x: u8| {
+            let lit = |x: u8| Ty::number_lit(f64::from(x));
+            (0..x).step_by(2).map(lit).fold(Ty::never(), |acc, x| acc.union(&x))
+        };
+        let s = TyParam { bound: evens(12), ..param("S") };
+        let arms = vec![(evens(10), evens(10)), (Ty::Any, Ty::string())];
+        let sig = FunctionSignature {
+            generics: vec![s.clone()],
+            ..FunctionSignature::new(vec![Ty::param(s.clone())], Ty::matching(s, arms))
+        };
+        // What an arm is of is a type like any other, which a long union
+        // shortens.
+        assert_eq!(
+            Ty::func(sig).to_string(),
+            "fn<S: 0 | 2 | 4 | 6 | 8 | 10>(S) -> match S { 0 | 2 | 4 | 6 | 8 => number, _ => \
+             string }"
+        );
+        assert_eq!(evens(12).to_string(), "number");
+    }
+
+    #[test]
+    fn whole_numbers_in_a_row_show_as_the_range_of_them() {
+        let lits = |x: &[f64]| x.iter().fold(Ty::never(), |acc, x| acc.union(&Ty::number_lit(*x)));
+        assert_eq!(lits(&[0.0, 1.0, 2.0]).to_string(), "0..2");
+        assert_eq!(lits(&[1.0, 2.0]).to_string(), "1 | 2");
+        assert_eq!(lits(&[-1.0, 0.0, 1.0, 5.0, 7.0, 8.0, 9.0]).to_string(), "-1..1 | 5 | 7..9");
+        assert_eq!(lits(&[0.5, 1.5, 2.5]).to_string(), "0.5 | 1.5 | 2.5");
+        // A range is one part of a union, however many numbers it is of.
+        let slots = (0..20).map(f64::from).collect_vec();
+        let ty = lits(&slots).union(&Ty::string_lit("a")).union(&Ty::bool_lit(true));
+        assert_eq!(ty.to_string(), "true | 0..19 | \"a\"");
+        assert_eq!(ty.or_nothing().to_string(), "true | 0..19 | \"a\" | none");
+    }
+
+    #[test]
+    fn a_signature_marks_the_parameters_that_a_call_can_leave_out() {
+        let sig = FunctionSignature {
+            generics: vec![],
+            params: vec![Param::required(Ty::ref_()), Param { ty: Ty::number(), optional: true }],
+            rest: Some(Ty::string()),
+            ret: Ty::void(),
+        };
+        assert_eq!(sig.to_string(), "fn(ref, number?, string...)");
+        assert_eq!(sig.at(1), Some(&Ty::number()));
+        assert_eq!(sig.at(2), Some(&Ty::string()));
+        assert_eq!(sig.at(9), Some(&Ty::string()));
+        assert_eq!(FunctionSignature::new(vec![Ty::ref_()], Ty::void()).at(1), None);
+
+        // That a parameter takes nothing is not shown, so that its `?` is
+        // of nothing else. A function that returns nothing ends with one of
+        // its own.
+        let nullable = Ty::ref_().or_nothing();
+        let callback = Ty::func(FunctionSignature::new(vec![], nullable.clone()));
+        let sig = FunctionSignature {
+            params: vec![
+                Param::required(nullable.clone()),
+                Param { ty: nullable, optional: true },
+                Param { ty: callback, optional: true },
+            ],
+            ..sig
+        };
+        assert_eq!(sig.to_string(), "fn(ref, ref?, (fn() -> ref?)?, string...)");
+    }
+
+    #[test]
+    fn two_signatures_are_one_with_the_parameters_of_both() {
+        let optional = |ty| Param { ty, optional: true };
+        let a = FunctionSignature {
+            params: vec![Param::required(Ty::number()), optional(Ty::string())],
+            ..FunctionSignature::new(vec![], Ty::number())
+        };
+        let b = FunctionSignature {
+            rest: Some(Ty::bool_()),
+            ..FunctionSignature::new(vec![Ty::string()], Ty::string())
+        };
+        let union = Ty::func(a).union(&Ty::func(b));
+        // What takes the rest of one is at each parameter of the other.
+        assert_eq!(
+            union.to_string(),
+            "fn(number | string, bool | string?, bool...) -> number | string"
+        );
+    }
+
+    #[test]
+    fn a_long_declaration_has_a_line_for_each_arm_of_what_it_returns() {
+        let (k, ty) = by_key();
+        let sig = |ret: Ty| FunctionSignature {
+            generics: vec![k.clone()],
+            ..FunctionSignature::new(vec![Ty::param(k.clone())], ret)
+        };
+        let name = "AFunctionWithANameThatIsLong";
+        assert_eq!(
+            Ty::func(sig(ty.clone())).to_string_with_name(name),
+            "fn AFunctionWithANameThatIsLong<K: string>(K) -> match K {\n    \"a\" => number,\n    \
+             \"b\" => string,\n    _ => bool,\n}"
+        );
+        // Only what the function returns is on lines of its own, and only
+        // where it goes by a parameter and is nothing else.
+        let or_number = ty.union(&Ty::ref_());
+        assert_eq!(Ty::func(sig(or_number)).to_string_with_name(name).lines().count(), 1);
+        assert_eq!(Ty::func(sig(ty.clone())).to_string().lines().count(), 1);
+        assert_eq!(Ty::array(ty).to_string_with_name(name).lines().count(), 1);
+    }
+
+    #[test]
+    fn a_type_that_goes_by_a_parameter_shows_its_arms() {
+        let (k, ty) = by_key();
+        assert_eq!(ty.to_string(), r#"match K { "a" => number, "b" => string, _ => bool }"#);
+        let sig = FunctionSignature {
+            generics: vec![k.clone()],
+            ..FunctionSignature::new(vec![Ty::param(k)], ty)
+        };
+        assert_eq!(
+            Ty::func(sig).to_string_with_name("f"),
+            r#"fn f<K: string>(K) -> match K { "a" => number, "b" => string, _ => bool }"#
+        );
+    }
+
+    #[test]
+    fn a_parameter_is_no_number_that_a_ref_variable_takes_for_a_form() {
+        let t = Ty::param(param("T"));
+        assert_eq!(t.stored_in_ref(), t);
+        assert_eq!(t.union(&Ty::number()).stored_in_ref(), t.union(&Ty::ref_().or_nothing()));
+        assert_eq!(t.widened(), t);
     }
 }

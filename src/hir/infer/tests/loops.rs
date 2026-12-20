@@ -81,7 +81,7 @@ fn passes_out_of_budget_leave_the_function_around_them_alone() {
             "ref f = fn () {{ string s = \"a\"; {padding} {open} return {value}; {close} }}; \
              probe(f);"
         )));
-        let sig = FunctionSignature { ret: ret.clone(), params: vec![] };
+        let sig = FunctionSignature::new(vec![], ret.clone());
         assert_eq!(probes[0].0, Ty::func(sig));
     }
 }

@@ -54,6 +54,68 @@ fn a_command_after_a_dot_is_called() {
 }
 
 #[test]
+fn a_command_that_is_not_called_is_no_value() {
+    let base = |x: &str| no_value(x, "Base game");
+    // NVSE's compiler can't resolve the name, wherever a value is.
+    let said = warnings(&in_fn("ref rf = GetSelf; if (IsInCombat) {} x = [getav]; GetSelf;"));
+    assert_eq!(said, [base("GetSelf"), base("IsInCombat"), base("getav"), base("GetSelf")]);
+    let said = warnings(&in_fn("string s = \"${GetSelf}\"; GetSelf = 1; return GetSelf;"));
+    assert_eq!(said, [base("GetSelf"), base("GetSelf"), base("GetSelf")]);
+    // Whether the plugin of the command is loaded or not.
+    let said = warnings(&in_fn("ref rf = GetArrayValue; x = TypeOf;"));
+    assert_eq!(said, [no_value("GetArrayValue", "JIP LN NVSE"), no_value("TypeOf", "NVSE")]);
+    // A loop that is gone over more than once says it once.
+    assert_eq!(warnings(&in_fn("while (c) { while (c) { x = GetSelf; } }")), [base("GetSelf")]);
+    // What the name is then is not known, and nothing else is said of it.
+    let said = warnings(&in_fn("int i = GetSelf; x = GetSelf + 1; GetSelf.Kill();"));
+    assert_eq!(said, [base("GetSelf"), base("GetSelf"), base("GetSelf")]);
+
+    // A name that is called is the command, and one that nothing is known
+    // of might be the name of a form.
+    assert_eq!(warnings(&in_fn("ref rf = GetSelf(); x = NoCommand;")), [""; 0]);
+}
+
+#[test]
+fn an_argument_might_be_a_name_that_a_command_has_for_a_value() {
+    // An actor value, and a critical stage that JIP has a command with
+    // the name of.
+    let stmts = "ref rf; rf.GetAV(Health); rf.SetCriticalStage(None); ar_List(None, GetSelf);";
+    assert_eq!(warnings(&in_fn(stmts)), [""; 0]);
+    // A command that isn't known here might take one too.
+    assert_eq!(warnings(&in_fn("ref rf; NoCommand(None); rf.NoCommand(None);")), [""; 0]);
+    // A parameter that takes no such name has the command for what it is.
+    let said = warnings(&in_fn("Player.MoveTo(GetSelf);"));
+    assert_eq!(said, ["Cannot convert from fn() -> ref? to Reference"]);
+    // And the name is none of the kind inside of anything else.
+    let said = warnings(&in_fn("ref rf; rf.GetAV((None)); ar_List([None], \"a\"::None);"));
+    assert_eq!(said, [(); 3].map(|()| no_value("None", "JIP LN NVSE")));
+
+    // What a variable or a script is called with is a value.
+    let said = warnings(&in_fn("ref f = fn (ref g) { return 1; }; f(GetSelf);"));
+    assert_eq!(said, [no_value("GetSelf", "Base game")]);
+    let mut db = Database::new();
+    db.load_functions();
+    add_doc(&mut db, "lib", "name lib; fn (ref rf) {}");
+    let said = published(&mut db, &in_fn("lib(GetSelf);"));
+    assert_eq!(said, [(Severity::Warning, no_value("GetSelf", "Base game"))]);
+}
+
+#[test]
+fn a_form_with_the_name_of_a_command_is_a_value() {
+    let mut db = Database::new();
+    db.load_json();
+    // A script is a form.
+    add_doc(&mut db, "lib", "name GetSelf; fn () {}");
+
+    // An idle of the game, one of a plugin by another name of a command,
+    // and the script.
+    let said = published(&mut db, &in_fn("ref a = StartCannibal; ref b = Flee; ref c = GetSelf;"));
+    assert_eq!(said, []);
+    let said = published(&mut db, &in_fn("ref rf = IsInCombat;"));
+    assert_eq!(said, [(Severity::Warning, no_value("IsInCombat", "Base game"))]);
+}
+
+#[test]
 fn a_variable_has_no_name_of_a_command() {
     let msg = |x: &str, from: &str| {
         let conflict = "conflicts with a command with the same name";
@@ -167,6 +229,8 @@ fn a_hex_number_has_its_prefix_in_lower_case() {
     let msg = "'0X1F' is a name, and no number: a hex number starts with '0x', in lower case";
     assert_eq!(warnings(&in_fn("int i = 0X1F;")), [msg]);
     assert_eq!(warnings(&in_fn("while (c) { while (c) { i = 0X1F; } }")), [msg]);
+    // An argument of a command is no number either.
+    assert_eq!(warnings(&in_fn("ar_List(0X1F);")), [msg]);
     // A number, and a name that is no number in either case.
     assert_eq!(warnings(&in_fn("int i = 0x1F + 0X1G + 0X;")), [""; 0]);
 }

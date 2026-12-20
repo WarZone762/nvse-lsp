@@ -148,7 +148,10 @@ fn ar_map_goes_by_its_first_key() {
     assert_eq!(probes[1].0, Ty::string_map(Ty::number()).or_nothing());
     assert_eq!(probes[2].0, Ty::map(Ty::number()).or_nothing());
     assert_eq!(probes[3].0, Ty::map(Ty::string()).or_nothing());
-    assert_eq!(probes[4].0, Ty::map(Ty::Any).union(&Ty::string_map(Ty::Any)).or_nothing());
+    // A key of no known type is one of either kind of map, which has the
+    // value in both.
+    let either = Ty::map(Ty::number()).union(&Ty::string_map(Ty::number()));
+    assert_eq!(probes[4].0, either.or_nothing());
 }
 
 #[test]

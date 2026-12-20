@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 use super::{
-    constraint::{Constraint, TvProj, TyVar},
-    ty::{Caseless, FunctionSignature, Ty},
+    constraint::{Constraint, TvProj, TvRoot, TyVar},
+    ty::{Caseless, FunctionSignature, Param, Ty},
 };
 use crate::game_data::FormType;
 
@@ -52,15 +52,43 @@ struct Graph {
     new_children: Vec<(usize, TvProj)>,
     lowers: Vec<(usize, Ty)>,
     uppers: HashMap<(usize, Ty), u32>,
+    /// The variables that each call of a function has one of, see
+    /// [`Constraint::Private`].
+    private: HashSet<TvRoot>,
 }
 
 /// How what flows into a type variable gets from one to the next.
+///
+/// A function has one type variable for each of its parts, whichever call
+/// they are of. What keeps the calls apart is the way that a bound takes
+/// through them: it gets into a function at a call ([`Edge::Enter`]), and out
+/// of it at the same one ([`Edge::Exit`]). The calls are told by the type
+/// variables of their instances, see [`Constraint::Inst`]. An instance that
+/// is passed on is one call here, however often it is called from there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Edge {
     /// As it is.
     Sub,
     /// As what a `ref` variable holds of it, see [`Constraint::StoredInRef`].
     StoredInRef,
+    /// As it is, from a function to its instance at a place that names it.
+    /// The parts of the two are the ones of that place.
+    Inst,
+    /// From a call into the function that it is of.
+    Enter(usize),
+    /// Out of a function, to a call of it.
+    Exit(usize),
+}
+
+/// Where a bound is on its way, which says what calls it can go on through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Phase {
+    /// In a function that it got into at a call. It gets out at that call,
+    /// which is a way that [`Graph::summarize`] finds, and at no other.
+    Called,
+    /// Where it started, or out of there: it is of every call of the
+    /// functions that it is in.
+    Free,
 }
 
 impl Graph {
@@ -81,6 +109,13 @@ impl Graph {
             Constraint::StoredInRef(from, to) => {
                 let (from, to) = (self.intern(from), self.intern(to));
                 self.add_edge(from, to, Edge::StoredInRef);
+            }
+            Constraint::Inst(function, instance) => {
+                let (from, to) = (self.intern(function), self.intern(instance));
+                self.add_edge(from, to, Edge::Inst);
+            }
+            Constraint::Private(root) => {
+                self.private.insert(root.clone());
             }
         }
     }
@@ -124,11 +159,14 @@ impl Graph {
                 self.preds[to].push(from);
                 self.new_edges.push((from, to));
             }
-            // What is of the type of the variable besides being stored in it
-            // is no ID of a form.
+            // Two ways from one to the next are both open, which is all that
+            // goes one way as it is. What is of the type of a variable
+            // besides being stored in it is no ID of a form, and what gets
+            // into a function besides at a call is of every call.
             Entry::Occupied(mut x) => {
-                if edge == Edge::Sub {
-                    x.insert(edge);
+                if *x.get() != edge && *x.get() != Edge::Sub {
+                    x.insert(Edge::Sub);
+                    self.new_edges.push((from, to));
                 }
             }
         }
@@ -168,11 +206,11 @@ impl Graph {
         }
 
         for (i, param) in sig.params.iter().enumerate() {
-            if !param.is_any()
+            if !param.ty.is_any()
                 && let Ok(i) = u8::try_from(i)
                 && let Some(param_tv) = self.child(id, TvProj::Param(i))
             {
-                add(self, param_tv, param);
+                add(self, param_tv, &param.ty);
             }
         }
     }
@@ -183,15 +221,24 @@ impl Graph {
             return;
         };
 
+        // The parts of what a call passes are passed at that call, whichever
+        // way they go: forth like the value, or back from where it went.
+        let (forth, back) = match self.edges[&(from, to)] {
+            Edge::Sub | Edge::StoredInRef => (Edge::Sub, Edge::Sub),
+            Edge::Inst => (Edge::Exit(to), Edge::Enter(to)),
+            Edge::Enter(call) => (Edge::Enter(call), Edge::Exit(call)),
+            Edge::Exit(call) => (Edge::Exit(call), Edge::Enter(call)),
+        };
+
         match proj {
             // The parts of a value are stored as they are, whatever the
             // value is stored in.
             TvProj::Elem | TvProj::Field(_) => {
-                self.add_edge(a, b, Edge::Sub);
-                self.add_edge(b, a, Edge::Sub);
+                self.add_edge(a, b, forth);
+                self.add_edge(b, a, back);
             }
-            TvProj::Ret => self.add_edge(a, b, Edge::Sub),
-            TvProj::Param(_) => self.add_edge(b, a, Edge::Sub),
+            TvProj::Ret => self.add_edge(a, b, forth),
+            TvProj::Param(_) => self.add_edge(b, a, back),
         }
     }
 
@@ -219,23 +266,162 @@ impl Graph {
         }
     }
 
+    /// Whether a type variable is of what every call has the same one of: a
+    /// variable that outlives a call of its function, or a part of what such
+    /// a variable holds. A bound that gets there is of every call from then
+    /// on.
+    ///
+    /// The parts of a signature are never that: what is passed and returned
+    /// is of the call that passes it.
+    fn is_shared(&self, tv: &TyVar) -> bool {
+        let is_stored = tv.path.iter().all(|x| matches!(x, TvProj::Elem | TvProj::Field(_)));
+        is_stored
+            && match &tv.root {
+                TvRoot::Global(_) => true,
+                TvRoot::Local(..) => !self.private.contains(&tv.root),
+                TvRoot::Lambda(..) | TvRoot::Temp(..) => false,
+            }
+    }
+
+    /// Adds the ways through the functions: from what a call passes to what
+    /// it gets back of that, by a way that gets into the function at the
+    /// call and out of it at the same one. Such a way goes through the calls
+    /// that the function makes by the ways through them, so each one that is
+    /// found is followed from wherever it starts.
+    ///
+    /// A way through a shared type variable is none to add. What gets there
+    /// is of every call, and gets out by itself.
+    fn summarize(&mut self, shared: &[bool]) {
+        // The parts of what is stored go both ways, so that a function with
+        // an array has many type variables that get to the same ones. They
+        // are found once for all of them.
+        let mut groups = Groups::new(self.tvs.len());
+        let is_plain = |x: Option<&Edge>| matches!(x, Some(Edge::Sub | Edge::Inst));
+        for ((from, to), edge) in &self.edges {
+            let both_ways = is_plain(Some(edge)) && is_plain(self.edges.get(&(*to, *from)));
+            if from < to && both_ways && !shared[*from] && !shared[*to] {
+                groups.join(*from, *to);
+            }
+        }
+        let group = (0..self.tvs.len()).map(|x| groups.of(x)).collect::<Vec<_>>();
+
+        // Where a bound gets from each group without a call, and whether as
+        // what a `ref` variable holds of it.
+        let mut succs = vec![Vec::<(usize, bool)>::new(); self.tvs.len()];
+        // The calls that a bound gets out to from each group, and the ones
+        // that it gets in from.
+        let mut exits = vec![Vec::<(usize, usize)>::new(); self.tvs.len()];
+        let mut enters = HashMap::<(usize, usize), Vec<usize>>::new();
+        // A group that a bound gets to from where it got into a function,
+        // and how.
+        let mut work = vec![];
+
+        for ((from, to), edge) in &self.edges {
+            let (from, to) = (*from, *to);
+            match *edge {
+                Edge::Sub | Edge::Inst | Edge::StoredInRef => {
+                    if !shared[from] && !shared[to] && group[from] != group[to] {
+                        succs[group[from]].push((group[to], *edge == Edge::StoredInRef));
+                    }
+                }
+                Edge::Enter(call) if !shared[to] => {
+                    enters.entry((call, group[to])).or_default().push(from);
+                    work.push((group[to], group[to], false));
+                }
+                Edge::Exit(call) if !shared[from] => exits[group[from]].push((call, to)),
+                Edge::Enter(_) | Edge::Exit(_) => (),
+            }
+        }
+        for succs in &mut succs {
+            succs.sort_unstable();
+            succs.dedup();
+        }
+
+        let mut reached = HashMap::<(usize, usize), bool>::new();
+        let mut reached_from = HashMap::<usize, Vec<usize>>::new();
+        while let Some((entry, id, stored)) = work.pop() {
+            match reached.insert((entry, id), stored) {
+                // It got there as it is, which is all that there is to it.
+                Some(false) => {
+                    reached.insert((entry, id), false);
+                    continue;
+                }
+                Some(true) if stored => continue,
+                Some(true) => (),
+                None => reached_from.entry(id).or_default().push(entry),
+            }
+
+            for (call, to) in &exits[id] {
+                for from in enters.get(&(*call, entry)).into_iter().flatten() {
+                    let edge = if stored { Edge::StoredInRef } else { Edge::Sub };
+                    if !self.add_summary(*from, *to, edge) || shared[*to] {
+                        continue;
+                    }
+                    // The way goes on from wherever a bound got to its start.
+                    let (from, to) = (group[*from], group[*to]);
+                    if from == to {
+                        continue;
+                    }
+                    succs[from].push((to, stored));
+                    for entry in reached_from.get(&from).into_iter().flatten() {
+                        work.push((*entry, to, stored || reached[&(*entry, from)]));
+                    }
+                }
+            }
+            work.extend(succs[id].iter().map(|(to, next)| (entry, *to, stored || *next)));
+        }
+    }
+
+    /// Adds a way through a function, which has no parts to link: the parts
+    /// have ways of their own. Returns whether the way is new.
+    fn add_summary(&mut self, from: usize, to: usize, edge: Edge) -> bool {
+        if from == to {
+            return false;
+        }
+
+        match self.edges.entry((from, to)) {
+            Entry::Vacant(x) => {
+                x.insert(edge);
+                self.succs[from].push(to);
+                self.preds[to].push(from);
+                true
+            }
+            Entry::Occupied(mut x) => {
+                let is_new = *x.get() != edge && *x.get() != Edge::Sub;
+                if is_new {
+                    x.insert(Edge::Sub);
+                }
+                is_new
+            }
+        }
+    }
+
     fn solve(mut self) -> Solution {
         self.link_all();
+        let shared = self.tvs.iter().map(|x| self.is_shared(x)).collect::<Vec<_>>();
+        self.summarize(&shared);
 
-        let mut lower = vec![HashSet::<Ty>::new(); self.tvs.len()];
-        let mut work = std::mem::take(&mut self.lowers);
+        // What flows in, with how far each type got: one that is of every
+        // call goes on where one that is of a single call stops.
+        let mut lower = vec![HashMap::<Ty, Phase>::new(); self.tvs.len()];
+        let mut work =
+            self.lowers.drain(..).map(|(id, ty)| (id, ty, Phase::Free)).collect::<Vec<_>>();
 
-        while let Some((id, ty)) = work.pop() {
-            if lower[id].contains(&ty) {
+        while let Some((id, ty, phase)) = work.pop() {
+            let phase = if shared[id] { Phase::Free } else { phase };
+            if lower[id].get(&ty).is_some_and(|x| *x >= phase) {
                 continue;
             }
-            lower[id].insert(ty.clone());
+            lower[id].insert(ty.clone(), phase);
             for to in &self.succs[id] {
-                let ty = match self.edges[&(id, *to)] {
-                    Edge::Sub => ty.clone(),
-                    Edge::StoredInRef => ty.stored_in_ref(),
+                let (ty, phase) = match self.edges[&(id, *to)] {
+                    Edge::Sub | Edge::Inst => (ty.clone(), phase),
+                    Edge::StoredInRef => (ty.stored_in_ref(), phase),
+                    Edge::Enter(_) => (ty.clone(), Phase::Called),
+                    Edge::Exit(_) if phase == Phase::Free => (ty.clone(), phase),
+                    Edge::Exit(_) => continue,
                 };
-                work.push((*to, ty));
+                work.push((*to, ty, phase));
             }
         }
 
@@ -244,20 +430,37 @@ impl Graph {
         // what the number comes from.
         let numeric = Ty::number().union(&Ty::bool_());
         let holds_number =
-            lower.iter().map(|x| x.iter().any(|x| x.overlaps(&numeric))).collect::<Vec<_>>();
+            lower.iter().map(|x| x.keys().any(|x| x.overlaps(&numeric))).collect::<Vec<_>>();
         let is_id = |from: usize, to: usize| {
             self.edges[&(from, to)] == Edge::StoredInRef && holds_number[from]
         };
 
         let mut upper = vec![HashMap::<Ty, u32>::new(); self.tvs.len()];
 
-        for ((id, ty), count) in &self.uppers {
-            let mut seen = HashSet::from([*id]);
-            let mut work = vec![*id];
-            while let Some(id) = work.pop() {
-                *upper[id].entry(ty.clone()).or_default() += count;
-                let preds = self.preds[id].iter().copied().filter(|x| !is_id(*x, id));
-                work.extend(preds.filter(|x| seen.insert(*x)));
+        // A use bounds what flows into it, which is the other way: it gets
+        // into a function where the function returns, and out of it where a
+        // call passes something.
+        // How far each use got to a type variable, by the number of the use.
+        let mut seen = vec![(0, Phase::Called); self.tvs.len()];
+        for (n, ((id, ty), count)) in self.uppers.iter().enumerate() {
+            let mut work = vec![(*id, Phase::Free)];
+            while let Some((id, phase)) = work.pop() {
+                let phase = if shared[id] { Phase::Free } else { phase };
+                match seen[id] {
+                    (use_, earlier) if use_ == n + 1 && earlier >= phase => continue,
+                    (use_, _) if use_ == n + 1 => (),
+                    _ => *upper[id].entry(ty.clone()).or_default() += count,
+                }
+                seen[id] = (n + 1, phase);
+                for from in self.preds[id].iter().copied().filter(|x| !is_id(*x, id)) {
+                    let phase = match self.edges[&(from, id)] {
+                        Edge::Sub | Edge::Inst | Edge::StoredInRef => phase,
+                        Edge::Exit(_) => Phase::Called,
+                        Edge::Enter(_) if phase == Phase::Free => phase,
+                        Edge::Enter(_) => continue,
+                    };
+                    work.push((from, phase));
+                }
             }
         }
 
@@ -280,11 +483,37 @@ impl Graph {
     }
 }
 
+/// The type variables that get to each other as they are, in groups of the
+/// ones that do.
+struct Groups {
+    parents: Vec<usize>,
+}
+
+impl Groups {
+    fn new(len: usize) -> Self {
+        Self { parents: (0..len).collect() }
+    }
+
+    /// The group of a type variable, by one of its members.
+    fn of(&mut self, mut id: usize) -> usize {
+        while self.parents[id] != id {
+            self.parents[id] = self.parents[self.parents[id]];
+            id = self.parents[id];
+        }
+        id
+    }
+
+    fn join(&mut self, a: usize, b: usize) {
+        let (a, b) = (self.of(a), self.of(b));
+        self.parents[a.max(b)] = a.min(b);
+    }
+}
+
 /// The lower bounds of a type variable as one type, and its upper bounds as
 /// one: the bounds that most uses have, without the ones that are at odds
 /// with them.
-fn bounds(lower: &HashSet<Ty>, upper: &HashMap<Ty, u32>) -> (Option<Ty>, Ty) {
-    let mut lowers = lower.iter().collect::<Vec<_>>();
+fn bounds(lower: &HashMap<Ty, Phase>, upper: &HashMap<Ty, u32>) -> (Option<Ty>, Ty) {
+    let mut lowers = lower.keys().collect::<Vec<_>>();
     lowers.sort();
     let lower = lowers.into_iter().cloned().reduce(|acc, x| acc.union(&x));
 
@@ -376,16 +605,23 @@ impl Solution {
                 }
                 TvProj::Param(i) => {
                     let i = *i as usize;
-                    if params.len() <= i {
-                        params.resize(i + 1, Ty::Any);
+                    // What takes the rest says what the arguments after
+                    // the parameters are, which are no parameters then.
+                    if params.len() <= i && declared.is_some_and(|x| x.rest.is_some()) {
+                        continue;
                     }
-                    params[i] = self.resolve_node(&params[i], *child).ty;
+                    if params.len() <= i {
+                        params.resize(i + 1, Param::required(Ty::Any));
+                    }
+                    params[i].ty = self.resolve_node(&params[i].ty, *child).ty;
                 }
                 _ => (),
             }
         }
 
-        FunctionSignature { ret: ret.unwrap_or(Ty::void()), params }
+        let generics = declared.map(|x| x.generics.clone()).unwrap_or_default();
+        let rest = declared.and_then(|x| x.rest.clone());
+        FunctionSignature { generics, params, rest, ret: ret.unwrap_or(Ty::void()) }
     }
 
     /// The fields of a type variable, each as its first use spells it.
@@ -648,7 +884,7 @@ mod tests {
     #[test]
     fn a_function_lower_bound_is_one_of_its_signature() {
         let (f, r, p, q) = (tv("f"), tv("r"), tv("p"), tv("q"));
-        let sig = FunctionSignature { ret: Ty::number(), params: vec![Ty::Any, Ty::string()] };
+        let sig = FunctionSignature::new(vec![Ty::Any, Ty::string()], Ty::number());
         let constraints = [
             lower_bound(Ty::func(sig), &f),
             subtype(&f.ret().unwrap(), &r),
@@ -737,7 +973,7 @@ mod tests {
     #[test]
     fn function_values_connect_calls_to_bodies() {
         let (f, g) = (tv("f"), tv("g"));
-        let function = Ty::func(FunctionSignature { ret: Ty::Any, params: vec![] });
+        let function = Ty::func(FunctionSignature::new(vec![], Ty::Any));
         let constraints = [
             lower_bound(function, &f),
             subtype(&f, &g),
@@ -747,7 +983,7 @@ mod tests {
         let sig = resolve(&constraints, &f).ty;
         let sig = sig.as_func().unwrap();
         assert_eq!(sig.ret, Ty::number());
-        assert_eq!(sig.params, [Ty::string()]);
+        assert_eq!(sig.params, [Param::required(Ty::string())]);
     }
 
     #[test]
@@ -763,7 +999,7 @@ mod tests {
         let script = Ty::form(FormType::SCPT);
         assert_eq!(solution.resolve(&script, Some(&f)).ty, script);
 
-        let function = Ty::func(FunctionSignature { ret: Ty::Any, params: vec![] });
+        let function = Ty::func(FunctionSignature::new(vec![], Ty::Any));
         let called = [upper_bound(&g, function)];
         let solution = solve(constraints.iter().chain(&called));
         assert!(solution.resolve(&Ty::Any, Some(&f)).ty.as_func().is_some());
@@ -801,5 +1037,189 @@ mod tests {
         assert_eq!(fields.iter().map(|x| x.0.as_str()).collect::<Vec<_>>(), ["alpha", "Beta"]);
         assert_eq!(fields[1].1.ty, Ty::number().union(&Ty::string()));
         assert_eq!(resolve(&constraints, &q.field("beta").unwrap()).ty, fields[1].1.ty);
+    }
+
+    /// A function with two calls of it, which pass the types. The parts of
+    /// its signature are all there is to it: no variable holds them.
+    fn two_calls(body: &[Constraint], passed: [Ty; 2]) -> (Vec<Constraint>, [TyVar; 3]) {
+        let (f, c1, c2) = (tv("f"), tv("c1"), tv("c2"));
+        let [first, second] = passed;
+        let mut constraints = vec![
+            Constraint::Inst(f.clone(), c1.clone()),
+            Constraint::Inst(f.clone(), c2.clone()),
+            lower_bound(first, &c1.param(0).unwrap()),
+            lower_bound(second, &c2.param(0).unwrap()),
+        ];
+        constraints.extend_from_slice(body);
+        (constraints, [f, c1, c2])
+    }
+
+    fn returns_its_parameter() -> Constraint {
+        subtype(&tv("f").param(0).unwrap(), &tv("f").ret().unwrap())
+    }
+
+    #[test]
+    fn a_call_gets_back_what_it_passes_and_no_more() {
+        let both = Ty::number().union(&Ty::string());
+        let (constraints, [f, c1, c2]) =
+            two_calls(&[returns_its_parameter()], [Ty::number(), Ty::string()]);
+        assert_eq!(resolve(&constraints, &c1.ret().unwrap()).ty, Ty::number());
+        assert_eq!(resolve(&constraints, &c2.ret().unwrap()).ty, Ty::string());
+        // The function is passed what every call passes.
+        assert_eq!(resolve(&constraints, &f.param(0).unwrap()).ty, both);
+        assert_eq!(resolve(&constraints, &f.ret().unwrap()).ty, both);
+
+        // What the function returns by itself is returned at every call.
+        let body = [returns_its_parameter(), lower_bound(Ty::bool_(), &f.ret().unwrap())];
+        let (constraints, [_, c1, _]) = two_calls(&body, [Ty::number(), Ty::string()]);
+        let returned = resolve(&constraints, &c1.ret().unwrap()).ty;
+        assert_eq!(returned, Ty::number().union(&Ty::bool_()));
+
+        // A call that is no instance is one of every call.
+        let (mut constraints, [f, c1, _]) =
+            two_calls(&[returns_its_parameter()], [Ty::number(), Ty::string()]);
+        constraints.push(lower_bound(Ty::bool_(), &f.param(0).unwrap()));
+        let returned = resolve(&constraints, &c1.ret().unwrap()).ty;
+        assert_eq!(returned, Ty::number().union(&Ty::bool_()));
+    }
+
+    #[test]
+    fn a_use_of_what_a_call_returns_is_one_of_what_that_call_passes() {
+        let (mut constraints, [f, c1, c2]) =
+            two_calls(&[returns_its_parameter()], [Ty::Any, Ty::Any]);
+        constraints.push(upper_bound(&c1.ret().unwrap(), Ty::number()));
+        assert_eq!(resolve(&constraints, &c1.param(0).unwrap()).ty, Ty::number());
+        assert_eq!(resolve(&constraints, &c2.param(0).unwrap()).ty, Ty::Any);
+
+        // A use in the function is one of what every call passes.
+        constraints.push(upper_bound(&f.param(0).unwrap(), Ty::number()));
+        assert_eq!(resolve(&constraints, &c2.param(0).unwrap()).ty, Ty::number());
+    }
+
+    #[test]
+    fn what_outlives_a_call_is_of_every_call() {
+        // The function stores its parameter in `g`, and returns what `g`
+        // holds.
+        let (f, g) = (tv("f"), tv("g"));
+        let body = [subtype(&f.param(0).unwrap(), &g), subtype(&g, &f.ret().unwrap())];
+        let (constraints, [_, c1, c2]) = two_calls(&body, [Ty::number(), Ty::string()]);
+        let both = Ty::number().union(&Ty::string());
+        assert_eq!(resolve(&constraints, &c1.ret().unwrap()).ty, both);
+        assert_eq!(resolve(&constraints, &c2.ret().unwrap()).ty, both);
+
+        // A use of what a call returns is one of what `g` holds, whichever
+        // call stored it.
+        let (mut constraints, [_, c1, c2]) = two_calls(&body, [Ty::Any, Ty::Any]);
+        constraints.push(upper_bound(&c1.ret().unwrap(), Ty::number()));
+        assert_eq!(resolve(&constraints, &c2.param(0).unwrap()).ty, Ty::number());
+    }
+
+    #[test]
+    fn a_call_in_a_function_is_of_each_call_of_that_function() {
+        // `h` returns what `f` does of its parameter, and so does a function
+        // that calls `h`.
+        let names = ["f", "h", "i", "j", "k"];
+        let mut constraints = vec![returns_its_parameter()];
+        for (n, pair) in names.windows(2).enumerate() {
+            let (callee, caller, call) = (tv(pair[0]), tv(pair[1]), tv(&format!("in{n}")));
+            constraints.extend([
+                Constraint::Inst(callee, call.clone()),
+                subtype(&caller.param(0).unwrap(), &call.param(0).unwrap()),
+                subtype(&call.ret().unwrap(), &caller.ret().unwrap()),
+            ]);
+        }
+        let (k, c1, c2) = (tv("k"), tv("c1"), tv("c2"));
+        constraints.extend([
+            Constraint::Inst(k.clone(), c1.clone()),
+            Constraint::Inst(k, c2.clone()),
+            lower_bound(Ty::number(), &c1.param(0).unwrap()),
+            lower_bound(Ty::string(), &c2.param(0).unwrap()),
+        ]);
+        assert_eq!(resolve(&constraints, &c1.ret().unwrap()).ty, Ty::number());
+        assert_eq!(resolve(&constraints, &c2.ret().unwrap()).ty, Ty::string());
+
+        // A function that calls itself gets to no end of calls.
+        let (f, again) = (tv("f"), tv("again"));
+        let body = [
+            returns_its_parameter(),
+            Constraint::Inst(f.clone(), again.clone()),
+            subtype(&f.param(0).unwrap(), &again.param(0).unwrap()),
+            subtype(&again.ret().unwrap(), &f.ret().unwrap()),
+        ];
+        let (constraints, [_, c1, c2]) = two_calls(&body, [Ty::number(), Ty::string()]);
+        assert_eq!(resolve(&constraints, &c1.ret().unwrap()).ty, Ty::number());
+        assert_eq!(resolve(&constraints, &c2.ret().unwrap()).ty, Ty::string());
+    }
+
+    #[test]
+    fn the_parts_of_what_a_call_passes_are_of_that_call() {
+        // The function returns the array that it is passed, with a bool that
+        // it stores in it.
+        let f = tv("f");
+        let elem = |x: &TyVar| x.elem().unwrap();
+        let body = [returns_its_parameter(), lower_bound(Ty::bool_(), &elem(&f.param(0).unwrap()))];
+        let array = Ty::array(Ty::Any);
+        let (mut constraints, [_, c1, c2]) = two_calls(&body, [array.clone(), array]);
+        constraints.extend([
+            lower_bound(Ty::number(), &elem(&c1.param(0).unwrap())),
+            lower_bound(Ty::string(), &elem(&c2.param(0).unwrap())),
+        ]);
+
+        let with_bool = |ty: Ty| Ty::array(ty.union(&Ty::bool_()));
+        assert_eq!(resolve(&constraints, &c1.ret().unwrap()).ty, with_bool(Ty::number()));
+        assert_eq!(resolve(&constraints, &c2.ret().unwrap()).ty, with_bool(Ty::string()));
+        // The array that a call passes is the one with the bool.
+        assert_eq!(resolve(&constraints, &c1.param(0).unwrap()).ty, with_bool(Ty::number()));
+
+        // What a call stores in the array that it got back is in the one
+        // that it passed, and in no other.
+        constraints.push(lower_bound(Ty::ref_(), &elem(&c1.ret().unwrap())));
+        let passed = resolve(&constraints, &c1.param(0).unwrap()).ty;
+        assert_eq!(passed, with_bool(Ty::number().union(&Ty::ref_())));
+        assert_eq!(resolve(&constraints, &c2.param(0).unwrap()).ty, with_bool(Ty::string()));
+    }
+
+    #[test]
+    fn a_function_that_is_passed_is_called_at_the_call_that_passes_it() {
+        // `f` calls its first parameter with the second, and returns what
+        // that does. The calls pass functions that return their parameters.
+        let f = tv("f");
+        let (callback, passed) = (f.param(0).unwrap(), f.param(1).unwrap());
+        let mut constraints = vec![
+            subtype(&passed, &callback.param(0).unwrap()),
+            subtype(&callback.ret().unwrap(), &f.ret().unwrap()),
+        ];
+        let call = |n: usize, ty: Ty, constraints: &mut Vec<Constraint>| {
+            let (call, lambda) = (tv(&format!("c{n}")), tv(&format!("l{n}")));
+            constraints.extend([
+                Constraint::Inst(tv("f"), call.clone()),
+                subtype(&lambda.param(0).unwrap(), &lambda.ret().unwrap()),
+                subtype(&lambda, &call.param(0).unwrap()),
+                lower_bound(ty, &call.param(1).unwrap()),
+            ]);
+            (call, lambda)
+        };
+        let (c1, l1) = call(1, Ty::number(), &mut constraints);
+        let (c2, l2) = call(2, Ty::string(), &mut constraints);
+
+        assert_eq!(resolve(&constraints, &c1.ret().unwrap()).ty, Ty::number());
+        assert_eq!(resolve(&constraints, &c2.ret().unwrap()).ty, Ty::string());
+        assert_eq!(resolve(&constraints, &l1.param(0).unwrap()).ty, Ty::number());
+        assert_eq!(resolve(&constraints, &l2.param(0).unwrap()).ty, Ty::string());
+    }
+
+    #[test]
+    fn a_number_that_a_function_stores_in_a_ref_variable_is_the_id_of_a_form() {
+        let f = tv("f");
+        let body = [Constraint::StoredInRef(f.param(0).unwrap(), f.ret().unwrap())];
+        let (constraints, [_, c1, c2]) = two_calls(&body, [Ty::number(), Ty::string()]);
+        let returned = resolve(&constraints, &c1.ret().unwrap()).ty;
+        assert_eq!(returned, Ty::number().stored_in_ref());
+        assert_eq!(resolve(&constraints, &c2.ret().unwrap()).ty, Ty::string());
+
+        // As it is where the function returns it that way as well.
+        let body = [body[0].clone(), returns_its_parameter()];
+        let (constraints, [_, c1, _]) = two_calls(&body, [Ty::number(), Ty::string()]);
+        assert_eq!(resolve(&constraints, &c1.ret().unwrap()).ty, Ty::number());
     }
 }

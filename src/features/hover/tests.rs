@@ -217,7 +217,11 @@ fn a_signature_says_nothing_of_nothing_for_its_parameters() {
     // where it is declared to return one, and what is a number as well is 0.
     let command = |call: &str| hover_fns(&format!("name a; fn () {{ {call}; }}"));
     assert_eq!(command("§GetSelf()"), "fn GetSelf() -> ref?");
-    assert_eq!(command("§GetName()"), "fn GetName(ref) -> string");
+    // The `?` of a parameter says that a call can leave it out, and nothing
+    // of nothing: a parameter that is passed what might be nothing is its
+    // kind.
+    assert_eq!(command("§GetName()"), "fn GetName(ref?) -> string");
+    assert_eq!(command("ref r = GetSelf(); §Foo(r)"), "fn Foo(ref) // inferred");
     assert!(command("§GetActorValue(\"Health\")").ends_with("-> number | ref"));
 }
 
@@ -226,7 +230,7 @@ fn names_of_block_types_are_names() {
     assert_eq!(hover("name a; fn () { int §GameMode = 1; }"), "number GameMode");
     assert_eq!(
         hover_fns("name a; fn () { int x = §MenuMode(1012); }"),
-        "fn MenuMode(number) -> number | ref"
+        "fn MenuMode(number?) -> number | ref"
     );
 }
 
@@ -465,15 +469,162 @@ fn arrays_need_proof() {
 }
 
 #[test]
-fn overloads_show_as_their_union() {
+fn a_command_shows_the_values_that_what_it_returns_goes_by() {
+    // A declaration that is longer than a line has a line for each arm.
+    let construct = r#"
+fn ar_Construct<K: string>(K) -> match K {
+    "array" => array<any>?,
+    "map" => map<number, any>?,
+    "stringmap" => map<string, any>?,
+    _ => array<any>?,
+}"#;
+    assert_eq!(hover_fns("name a; fn () { §ar_Construct(\"map\"); }"), construct.trim_start());
+    let type_of = r#"
+fn TypeOf<T>(T) -> match T {
+    bool | number => "Number",
+    string => "String",
+    ref => "Form",
+    array<any> => "<Bad Array>" | "Array",
+    map<number, any> => "<Bad Array>" | "Map",
+    map<string, any> => "<Bad Array>" | "StringMap",
+    _ => "NULL",
+}"#;
+    assert_eq!(hover_fns("name a; fn () { §TypeOf(1); }"), type_of.trim_start());
+    // The name is the one that the script calls it by.
+    assert!(hover_fns("name a; fn () { §TYPEOF(1); }").starts_with("fn TYPEOF<T>(T)"));
+}
+
+#[test]
+fn a_command_shows_every_value_that_it_is_declared_for() {
+    // The values of a bound say what the command takes, and a type that
+    // stood for them would not.
+    let equipped = r#"
+fn GetEquippedObject<S: 0..19>(S) -> match S {
+    5 => ARMO | WEAP | none,
+    _ => ARMO?,
+}"#;
     assert_eq!(
-        hover_fns("name a; fn () { §ar_Construct(\"map\"); }"),
-        "fn ar_Construct(string) -> array?"
+        hover_fns("name a; fn () { ref rf; rf.§GetEquippedObject(5); }"),
+        equipped.trim_start()
     );
 }
 
 #[test]
-fn arguments_to_overloads_are_bounded() {
+fn a_generic_command_shows_its_type_parameters() {
+    assert_eq!(
+        hover_fns("name a; fn () { array b; §ar_Append(b, 1); }"),
+        "fn ar_Append<T>(array<T>, T) -> number"
+    );
+    assert_eq!(
+        hover_fns("name a; fn () { array b; §ar_MapTo(b, fn (array x) -> 1); }"),
+        "fn ar_MapTo<K, V, R>(map<K, V>, fn(map<string, V>) -> R) -> map<K, R>?"
+    );
+    let map = r#"
+fn ar_Map<K: bool | number | string, V>(pair<K, V>, pair<any, V>...) -> match K {
+    bool | number => map<number, V>?,
+    string => map<string, V>?,
+}"#;
+    assert_eq!(hover_fns("name a; fn () { §ar_Map(1::2); }"), map.trim_start());
+}
+
+#[test]
+fn what_takes_the_rest_takes_the_arguments_of_a_call_of_a_value_too() {
+    // The arguments are no parameters of their own before it. A variable
+    // holds the function of no one call, with its type parameters as all
+    // that they can be.
+    let hover = |text: &str| {
+        // A form is the function of each signature: a command is no value.
+        let mut db = Database::new();
+        let source = db.add_source("test", false);
+        let signatures =
+            ["Listed<T>(T...) -> array<T>", "Later(number, ref, number?, any...) -> number"];
+        for decl in crate::hir::decl::parse_signatures(&signatures) {
+            db.add_form(source, decl.name.clone(), decl.ty());
+        }
+        hover_db(&mut db, &[text])
+    };
+    assert_eq!(
+        hover("name a; fn () { ref §f = Listed; f(1, \"s\"); }"),
+        "fn f(any...) -> array<any>? // inferred"
+    );
+    assert_eq!(
+        hover("name a; fn () { ref §f = Later; f(1, g, 2, \"s\", 3); }"),
+        "fn f(number, ref, number?, any...) -> number // inferred"
+    );
+}
+
+#[test]
+fn a_command_marks_the_parameters_that_a_call_can_leave_out() {
+    assert_eq!(hover_fns("name a; fn () { §ar_List(1, 2); }"), "fn ar_List<T>(T...) -> array<T>?");
+    assert_eq!(
+        hover_fns("name a; fn () { §ar_Resize(x, 1); }"),
+        "fn ar_Resize<T>(array<T>, number, T?) -> number"
+    );
+    assert_eq!(
+        hover_fns("name a; fn () { §CallAfterSeconds(1, f); }"),
+        "fn CallAfterSeconds(number, ref, number?, any...) -> number"
+    );
+}
+
+/// The hover in a workspace that knows the commands, and the functions of
+/// some signatures.
+fn hover_generic(signatures: &[&str], text: &str) -> String {
+    let mut db = Database::new();
+    db.load_functions();
+    let source = db.add_source("test", false);
+    for decl in crate::hir::decl::parse_signatures(signatures) {
+        db.add_test_fn(source, decl);
+    }
+    hover_db(&mut db, &[text])
+}
+
+#[test]
+fn what_is_passed_for_a_type_parameter_is_in_what_is_returned() {
+    // The argument is known after the call, and no sooner.
+    let nest = ["Nest<T>(T) -> array<array<T>>"];
+    assert_eq!(
+        hover_generic(&nest, "name a; fn () { §c = Nest(x); x = 1; }"),
+        "array<array<number>> c // inferred"
+    );
+    assert_eq!(
+        hover_generic(&nest, "name a; fn () { c = Nest(x); x = 1; §d = c[0]; }"),
+        "array<number> d // inferred"
+    );
+    let later = ["Later<T>(T) -> fn() -> T"];
+    assert_eq!(
+        hover_generic(&later, "name a; fn () { §c = Later(x); x = 1; }"),
+        "fn c() -> number // inferred"
+    );
+    let or = ["Or<T>(T) -> T|string"];
+    assert_eq!(
+        hover_generic(&or, "name a; fn () { §c = Or(x); x = 1; }"),
+        "number | string c // inferred"
+    );
+}
+
+#[test]
+fn the_bound_of_a_type_parameter_bounds_what_is_passed_for_it() {
+    let num = ["Num<T: number|string>(T) -> T"];
+    assert_eq!(
+        hover_generic(&num, "name a; fn () { §x; Num(x); }"),
+        "number | string x // inferred"
+    );
+    assert_eq!(
+        hover_generic(&num, "name a; fn () { §Num(1); }"),
+        "fn Num<T: number | string>(T) -> T"
+    );
+}
+
+#[test]
+fn several_arms_that_fit_return_what_each_does_of_the_arguments() {
+    assert_eq!(
+        hover_fns("name a; fn () { §c = ar_Map(k::1); }"),
+        "map<number | string, number> c // inferred"
+    );
+}
+
+#[test]
+fn an_argument_that_a_type_goes_by_is_bounded_like_any_other() {
     assert_eq!(hover_fns("name a; fn () { §x; ar_Construct(x); }"), "string x // inferred");
 }
 
@@ -541,4 +692,258 @@ fn plugin_forms_show_their_type() {
 #[test]
 fn same_named_unknowns_share_bounds_case_insensitively() {
     assert_eq!(hover("name a; fn () { §Foo; foo = 1; }"), "number Foo // inferred");
+}
+
+/// The hovers at the markers of one script, one for each, in a workspace
+/// that has the other scripts.
+fn hovers(script: &str, others: &[&str]) -> Vec<String> {
+    hovers_db(Database::new, script, others)
+}
+
+fn hovers_db(db: impl Fn() -> Database, script: &str, others: &[&str]) -> Vec<String> {
+    let marks = script.matches('§').count();
+    let hover = |n: usize| {
+        // All but one of the markers go.
+        let parts = script.split('§').collect::<Vec<_>>();
+        let text = [parts[..=n].concat(), parts[n + 1..].concat()].join("§");
+        let files = [&[text.as_str()], others].concat();
+        hover_db(&mut db(), &files)
+    };
+    (0..marks).map(hover).collect()
+}
+
+const IDENT: &str = "name Ident; fn (array x) { return x; }";
+
+#[test]
+fn a_call_returns_what_it_passes_and_not_what_another_call_does() {
+    let script = "name a; fn () { §ns = Ident([1]); §ss = Ident([\"s\"]); }";
+    assert_eq!(hovers(script, &[IDENT]), [
+        "array<number> ns // inferred",
+        "array<string> ss // inferred",
+    ]);
+    // A command that calls a function is a call of it like any other.
+    let script = "name a; fn () { §ns = call(Ident, [1]); §ss = call(Ident, [\"s\"]); }";
+    let commands = || {
+        let mut db = Database::new();
+        db.load_functions();
+        db
+    };
+    assert_eq!(hovers_db(commands, script, &[IDENT]), [
+        "array<number> ns // inferred",
+        "array<string> ss // inferred",
+    ]);
+}
+
+#[test]
+fn a_function_shows_what_all_of_its_calls_pass() {
+    let script = "name a; fn () { ns = §Ident([1]); ss = Ident([\"s\"]); }";
+    assert_eq!(hovers(script, &[IDENT]), [
+        "fn Ident(array<number | string>) -> array<number | string> // inferred"
+    ]);
+    let ident = "name Ident; fn (array §x) { return x; }";
+    let script = "name a; fn () { ns = Ident([1]); ss = Ident([\"s\"]); }";
+    assert_eq!(hovers(ident, &[script]), ["array<number | string> x // inferred"]);
+}
+
+#[test]
+fn a_use_of_what_a_call_returns_is_one_of_what_that_call_passes() {
+    let script = "name a; fn () { Ident(§p)[0] - 1; Ident(§q)[0] + \"s\"; Ident(§r); }";
+    assert_eq!(hovers(script, &[IDENT]), [
+        "array<number> p // inferred",
+        "array<string> q // inferred",
+        "array r // inferred",
+    ]);
+    // What a function does with a parameter is done with it at every call.
+    let less = "name Less; fn (array xs) { return xs[0] - 1; }";
+    let script = "name a; fn () { §n = Less(§p); Less(§q); }";
+    assert_eq!(hovers(script, &[less]), [
+        "number n // inferred",
+        "array<number> p // inferred",
+        "array<number> q // inferred",
+    ]);
+}
+
+#[test]
+fn a_call_in_a_function_is_one_of_each_call_of_that_function() {
+    // The calls of `Ident` in `Twice` pass what the calls of `Twice` do.
+    let twice = "name Twice; fn (array x) { return Ident(Ident(x)); }";
+    let script = "name a; fn () { §ns = Twice([1]); §ss = Twice([\"s\"]); §bs = Ident([true]); }";
+    assert_eq!(hovers(script, &[twice, IDENT]), [
+        "array<number> ns // inferred",
+        "array<string> ss // inferred",
+        "array<bool> bs // inferred",
+    ]);
+    // A function that calls itself is no different.
+    let last = "name Last; fn (array x, int n) { if (n > 0) { return Last(x, n - 1); } return x; }";
+    let script = "name a; fn () { §ns = Last([1], 3); §ss = Last([\"s\"], 3); }";
+    assert_eq!(hovers(script, &[last]), [
+        "array<number> ns // inferred",
+        "array<string> ss // inferred",
+    ]);
+}
+
+#[test]
+fn the_parts_of_what_a_call_passes_are_of_that_call() {
+    let wrap = "name Wrap; fn (array x) { return [x]; }";
+    let first = "name First; fn (array xs) { return xs[0]; }";
+    let script = "name a; fn () { §ns = Wrap([1]); §ss = Wrap([\"s\"]); §n = First([1]); §s = \
+                  First(Wrap([\"s\"])); }";
+    assert_eq!(hovers(script, &[wrap, first]), [
+        "array<array<number>> ns // inferred",
+        "array<array<string>> ss // inferred",
+        "number n // inferred",
+        "array<string> s // inferred",
+    ]);
+    // What a function stores in an array that it is passed is in the array
+    // of that call.
+    let put = "name Put; fn (array xs, array x) { xs[0] = x[0]; }";
+    let script =
+        "name a; fn () { array §ns = []; array §ss = []; Put(ns, [1]); Put(ss, [\"s\"]); }";
+    assert_eq!(hovers(script, &[put]), [
+        "array<number> ns // inferred",
+        "array<string> ss // inferred",
+    ]);
+}
+
+#[test]
+fn a_function_that_a_call_passes_is_called_with_what_that_call_passes() {
+    let apply = "name Apply; fn (ref f, array x) { return f(x); }";
+    let script = "name a; fn () { §ns = Apply(fn (array y) -> y, [1]); §ss = Apply(fn (array §y) \
+                  -> y, [\"s\"]); }";
+    assert_eq!(hovers(script, &[apply]), [
+        "array<number> ns // inferred",
+        "array<string> ss // inferred",
+        "array<string> y // inferred",
+    ]);
+}
+
+#[test]
+fn a_function_that_is_passed_by_its_name_is_one_of_where_it_is_passed() {
+    let apply = "name Apply; fn (ref f, array x) { return f(x); }";
+    let ns_ss_bs = [
+        "array<number> ns // inferred",
+        "array<string> ss // inferred",
+        "array<bool> bs // inferred",
+    ];
+    // The one function is called with what each call of `Apply` passes, and
+    // a call of its own is none of theirs.
+    let script = "name a; fn () { §ns = Apply(Ident, [1]); §ss = Apply(Ident, [\"s\"]); §bs = \
+                  Ident([true]); }";
+    assert_eq!(hovers(script, &[apply, IDENT]), ns_ss_bs);
+    // A variable that is declared as a function is passed like a script.
+    let script = "name a; fn () { ref id = fn (array x) -> x; §ns = Apply(id, [1]); §ss = \
+                  Apply((id), [\"s\"]); §bs = id([true]); }";
+    assert_eq!(hovers(script, &[apply]), ns_ss_bs);
+    // And a command that calls a function passes it on like any other.
+    let script = "name a; fn () { §ns = call(Apply, Ident, [1]); §ss = call(Apply, Ident, \
+                  [\"s\"]); §bs = call(Ident, [true]); }";
+    let commands = || {
+        let mut db = Database::new();
+        db.load_functions();
+        db
+    };
+    assert_eq!(hovers_db(commands, script, &[apply, IDENT]), ns_ss_bs);
+
+    // A function that passes itself on is no different.
+    let deep = "name Deep; fn (array x) { if (x[0]) { return Apply(Deep, x); } return x; }";
+    let script = "name a; fn () { §ns = Deep([1]); §ss = Deep([\"s\"]); }";
+    assert_eq!(hovers(script, &[apply, deep]), ns_ss_bs[..2]);
+}
+
+#[test]
+fn a_function_that_is_passed_on_is_one_function_from_there() {
+    let both = "array<number | string>";
+    // A variable that is given the function holds the one of that place,
+    // whatever calls it.
+    let script = "name a; fn () { ref id = fn (array x) -> x; ref held = id; §ns = held([1]); §ss \
+                  = held([\"s\"]); §bs = id([true]); }";
+    assert_eq!(hovers(script, &[]), [
+        format!("{both} ns // inferred"),
+        format!("{both} ss // inferred"),
+        "array<bool> bs // inferred".to_string(),
+    ]);
+    // The name of the function shows what all of its calls pass, wherever
+    // it is.
+    let apply = "name Apply; fn (ref f, array x) { return f(x); }";
+    let script = "name a; fn () { ns = Apply(§Ident, [1]); ss = Apply(Ident, [\"s\"]); }";
+    assert_eq!(hovers(script, &[apply, IDENT]), [format!(
+        "fn Ident({both}) -> {both} // inferred"
+    )]);
+}
+
+#[test]
+fn a_variable_that_outlives_a_call_holds_what_every_call_stores() {
+    let both = "array<number | string>";
+    // A variable of the script is there for the next call, and holds nothing
+    // at the first.
+    let keep =
+        "name Keep; array last; fn (array x) { array before = last; last = x; return before; }";
+    let script = "name a; fn () { §ns = Keep([1]); §ss = Keep([\"s\"]); }";
+    assert_eq!(hovers(script, &[keep]), [
+        format!("{both}? ns // inferred"),
+        format!("{both}? ss // inferred"),
+    ]);
+    // So is one that a function of the function names.
+    let later = "name Later; fn (array x) { ref get = fn () -> x; return get; }";
+    let script = "name a; fn () { §f = Later([1]); §g = Later([\"s\"]); }";
+    assert_eq!(hovers(script, &[later]), [
+        format!("fn f() -> {both} // inferred"),
+        format!("fn g() -> {both} // inferred"),
+    ]);
+    // And what an unknown name holds.
+    let stash = "name Stash; fn (array x) { Stashed = x; return Stashed; }";
+    let script = "name a; fn () { §ns = Stash([1]); §ss = Stash([\"s\"]); }";
+    assert_eq!(hovers(script, &[stash]), [
+        format!("{both} ns // inferred"),
+        format!("{both} ss // inferred"),
+    ]);
+}
+
+#[test]
+fn a_variable_that_is_declared_as_a_function_is_called_like_one() {
+    let script = "name a; fn () { ref id = fn (array x) -> x; §ns = id([1]); §ss = id([\"s\"]); \
+                  fn pick(array x, array y) { return x; } §bs = pick([true], [1]); §ts = \
+                  pick([\"s\"], [1]); }";
+    assert_eq!(hovers(script, &[]), [
+        "array<number> ns // inferred",
+        "array<string> ss // inferred",
+        "array<bool> bs // inferred",
+        "array<string> ts // inferred",
+    ]);
+}
+
+#[test]
+fn a_variable_that_holds_a_function_is_one_function_at_every_call() {
+    // What is stored in a variable later might be a function that the
+    // script was passed, which is called with more than the call passes.
+    let script = "name a; fn (ref g) { ref id = fn (array x) -> x; id = g; §ns = id([1]); §ss = \
+                  id([\"s\"]); }";
+    assert_eq!(hovers(script, &[]), [
+        "array<number | string> ns // inferred",
+        "array<number | string> ss // inferred",
+    ]);
+    // And is passed as the one function that it holds.
+    let apply = "name Apply; fn (ref f, array x) { return f(x); }";
+    let script = "name a; fn (ref g) { ref id = fn (array x) -> x; id = g; §ns = Apply(id, [1]); \
+                  §ss = Apply(id, [\"s\"]); }";
+    assert_eq!(hovers(script, &[apply]), [
+        "array<number | string> ns // inferred",
+        "array<number | string> ss // inferred",
+    ]);
+}
+
+#[test]
+fn a_variable_of_the_script_is_one_function_at_every_call() {
+    // Another script can store a function in it.
+    let script = "name a; ref id = fn (array x) -> x; fn () { §ns = id([1]); §ss = id([\"s\"]); }";
+    assert_eq!(hovers(script, &[]), [
+        "array<number | string> ns // inferred",
+        "array<number | string> ss // inferred",
+    ]);
+}
+
+#[test]
+fn a_name_that_nothing_declares_is_called_like_before() {
+    let script = "name a; fn () { §Unknown(1); Unknown(\"s\") + 1; }";
+    assert_eq!(hovers(script, &[]), ["fn Unknown(number | string) -> number // inferred"]);
 }

@@ -50,7 +50,7 @@ fn bounds_never_hold_literals() {
     )) {
         let ty = match &constraint {
             Constraint::Lower(ty, _) | Constraint::Upper(_, ty) => ty,
-            Constraint::Sub(..) | Constraint::StoredInRef(..) => continue,
+            _ => continue,
         };
         assert_eq!(*ty, ty.widened());
     }

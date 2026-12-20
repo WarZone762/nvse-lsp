@@ -16,6 +16,7 @@ mod fixtures;
 mod flow;
 mod for_in;
 mod functions;
+mod generics;
 mod in_operator;
 mod literals;
 mod loops;
@@ -62,7 +63,7 @@ fn probes_db(db: &mut Database, text: &str) -> Vec<(Ty, bool)> {
 
 /// What `fn () -> 1` is.
 fn lambda() -> Ty {
-    Ty::func(FunctionSignature { ret: Ty::number(), params: vec![] })
+    Ty::func(FunctionSignature::new(vec![], Ty::number()))
 }
 
 /// [`probes`] of a script that knows the commands.
@@ -80,6 +81,14 @@ fn diagnostics(text: &str) -> Vec<(String, DeclSource)> {
     let file_id = add_doc(&mut db, "test", text);
     for _ in db.analyze_workspace() {}
     db[file_id].type_diagnostics.iter().map(|x| (x.msg.clone(), x.source)).collect()
+}
+
+/// What is said of a command that is named where a value is.
+fn no_value(name: &str, from: &str) -> String {
+    format!(
+        "'{name}' is a command from {from}, and no value on its own: a call takes parentheses, \
+         '{name}()'"
+    )
 }
 
 /// [`diagnostics`] of the statements of a function.

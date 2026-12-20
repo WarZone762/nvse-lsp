@@ -10,10 +10,8 @@ use db::{Database, FileId, Global, NamePos, fold_name};
 use itertools::Itertools;
 
 use super::{
-    constraint::{Constraint, ExprTy, TvRoot, TyVar},
-    decl::{
-        self, DeclSource, FnDecl, FnDeclRef, FormTypeGuard, Guard, GuardTarget, Overload, TyPat,
-    },
+    constraint::{CallSig, Constraint, ExprTy, Temp, TvRoot, TyVar},
+    decl::{self, DeclSource, FnDecl, FnDeclRef, FormTypeGuard, Guard, GuardTarget},
     static_ty::{Operator, StaticTy},
     ty::{ArrayKinds, Target},
     *,
@@ -28,7 +26,8 @@ use crate::{
 
 pub fn infer(doc: &Doc<'_>) -> InferResult {
     let mut ctx = InferCtx::new(doc);
-    ctx.find_writes(HirNode::Script(doc.file_id), None);
+    ctx.find_uses(HirNode::Script(doc.file_id), None);
+    ctx.private_variables();
     ctx.script(&doc.hir);
     ctx.command_names();
     ctx.valueless_calls();
@@ -55,8 +54,27 @@ struct InferCtx<'a> {
     body: Option<BlockOrExpr>,
     /// The functions that assign each variable, by their bodies.
     writers: HashMap<NameId, Vec<BlockOrExpr>>,
+    /// What the script does with each variable, wherever it does.
+    uses: HashMap<NameId, VarUse>,
     /// The variables of the script, which another script can store in.
     script_vars: HashSet<NameId>,
+}
+
+/// What a script does with a variable, as far as it says whose the variable
+/// is: see [`InferCtx::find_uses`].
+#[derive(Default)]
+struct VarUse {
+    /// The function that declares the variable, by its body. A variable of
+    /// the script, or of a block of it, has none.
+    declared_in: Option<BlockOrExpr>,
+    /// Where the variable is named, by the bodies of the functions. `None` is
+    /// the script outside of them.
+    named_in: Vec<Option<BlockOrExpr>>,
+    /// Whether the variable is declared as a function: by `fn`, or with a
+    /// lambda.
+    is_function: bool,
+    /// Whether something is stored in the variable after its declaration.
+    is_assigned: bool,
 }
 
 const MAX_LOOP_ITERATIONS: usize = 8;
@@ -146,16 +164,51 @@ enum NameBinding {
     Unknown,
 }
 
-/// The type variables of a generic function at one call.
-struct Generics {
+/// A generic signature at one call, with what the call has for each of its
+/// type parameters.
+struct Instance<'a> {
     id: ExprId,
-    types: HashMap<u8, Ty>,
-    kinds: HashMap<u8, ArrayKinds>,
+    /// Which of the signatures at the call it is.
+    sig: CallSig,
+    generics: &'a [TyParam],
+    /// What the arguments say of each type parameter.
+    bound: Vec<Bound>,
 }
 
-/// Index of the temporary type variable for a generic return type, which comes
-/// after the ones for the generic's type variables.
-const GENERIC_RET: u8 = u8::MAX;
+/// What the arguments of a call say of a type parameter.
+#[derive(Default)]
+struct Bound {
+    /// The types of the values that are passed for it, if any is.
+    ty: Option<Ty>,
+    /// The kinds of the arrays that have it for their key type.
+    kinds: Option<ArrayKinds>,
+    /// The types that the values are matched by, see [`TyArg::matched`].
+    matched: Option<Ty>,
+}
+
+impl<'a> Instance<'a> {
+    fn new(id: ExprId, sig: CallSig, generics: &'a [TyParam]) -> Self {
+        Self { id, sig, generics, bound: generics.iter().map(|_| Bound::default()).collect() }
+    }
+
+    /// The position of a type parameter of the signature. One of another
+    /// signature is a type like any other here.
+    fn index_of(&self, param: &TyParam) -> Option<usize> {
+        self.generics.iter().position(|x| x == param)
+    }
+
+    /// What a type parameter is at the call. One that no argument is passed
+    /// for is all that it can be.
+    fn arg_of(&self, param: &TyParam) -> Option<TyArg> {
+        let bound = &self.bound[self.index_of(param)?];
+        let of_bound = || param.bound.erased();
+        Some(TyArg {
+            ty: bound.ty.clone().unwrap_or_else(of_bound),
+            kinds: bound.kinds,
+            matched: bound.matched.clone().unwrap_or_else(of_bound),
+        })
+    }
+}
 
 impl<'a> InferCtx<'a> {
     fn new(doc: &'a Doc<'a>) -> Self {
@@ -175,11 +228,15 @@ impl<'a> InferCtx<'a> {
             spent: 0,
             body: None,
             writers: HashMap::new(),
+            uses: HashMap::new(),
             script_vars: script_vars(doc),
         }
     }
 
+    /// Bounds a type variable by a value that flows into it. The solver
+    /// knows no type parameter: one is all that it can be there.
     fn lower_bound(&mut self, ty: Ty, tv: TyVar) {
+        let ty = ty.erased();
         if self.quiet == 0 && !ty.is_any() && !ty.is_never() {
             self.constraints.push(Constraint::Lower(ty.widened(), tv));
         }
@@ -202,7 +259,7 @@ impl<'a> InferCtx<'a> {
     /// into it to say. Nor is it the `void` that a declaration has where a
     /// value need not be there.
     fn upper_bound(&mut self, expr_ty: &ExprTy, ty: Ty) {
-        let ty = ty.diff(&Ty::void().union(&Ty::none()));
+        let ty = ty.erased().diff(&Ty::void().union(&Ty::none()));
         if self.quiet == 0
             && let Some(tv) = &expr_ty.tv
             && !ty.is_any()
@@ -264,8 +321,8 @@ impl<'a> InferCtx<'a> {
         self.lower_bound(any_function(), tv);
     }
 
-    fn temp(&self, node: ExprId, index: u8) -> TyVar {
-        TyVar::new(TvRoot::Temp(self.file_id, node, index))
+    fn temp(&self, node: ExprId, temp: Temp) -> TyVar {
+        TyVar::new(TvRoot::Temp(self.file_id, node, temp))
     }
 
     /// A new array, whose type variable keeps its kind as a lower bound.
@@ -298,7 +355,7 @@ impl<'a> InferCtx<'a> {
     /// one, like a call says of what it is called on.
     fn block_param(&mut self, node: &BlockTypeItem) {
         let Some(param) = node.param else { return };
-        let expr_ty = self.expr(param);
+        let expr_ty = self.expr_or_name(param);
 
         let block_type = node.node.blocktype().map(|x| x.text(&self.doc.text));
         if let Some(BlockParam::Form { .. }) = block_type.and_then(BlockParam::of) {
@@ -385,8 +442,9 @@ impl<'a> InferCtx<'a> {
         res
     }
 
-    /// Records the functions that assign each variable.
-    fn find_writes(&mut self, node: HirNode, mut body: Option<BlockOrExpr>) {
+    /// Records what the script does with each variable: the functions that
+    /// assign it, and the ones that name it.
+    fn find_uses(&mut self, node: HirNode, mut body: Option<BlockOrExpr>) {
         let written = match node {
             HirNode::Item(x) => {
                 if let Item::FnDecl(x) = x.lookup(self.script_db) {
@@ -396,13 +454,32 @@ impl<'a> InferCtx<'a> {
             }
             HirNode::Stmt(x) => {
                 if let Stmt::FnDecl(x) = x.lookup(self.script_db) {
+                    if let Some(name) = x.name {
+                        self.uses.entry(name).or_default().is_function = true;
+                    }
                     body = Some(BlockOrExpr::Block(x.block));
                 }
+                None
+            }
+            HirNode::VarDecl(x) => {
+                let var_decl = x.lookup(self.script_db);
+                let is_function = var_decl.init.is_some_and(|x| self.is_lambda(x));
+                let var_use = self.uses.entry(var_decl.name).or_default();
+                (var_use.declared_in, var_use.is_function) = (body, is_function);
                 None
             }
             HirNode::Expr(x) => match x.lookup(self.script_db) {
                 Expr::Lambda(x) => {
                     body = Some(x.block_or_expr);
+                    None
+                }
+                Expr::NameRef(x) => {
+                    if let Some(name) = x.decl {
+                        let named_in = &mut self.uses.entry(name).or_default().named_in;
+                        if !named_in.contains(&body) {
+                            named_in.push(body);
+                        }
+                    }
                     None
                 }
                 Expr::Bin(x) if is_assignment(x.op) => self.expr_local(x.lhs),
@@ -415,6 +492,9 @@ impl<'a> InferCtx<'a> {
             _ => None,
         };
 
+        if let Some(name) = written {
+            self.uses.entry(name).or_default().is_assigned = true;
+        }
         if let (Some(name), Some(body)) = (written, body) {
             let writers = self.writers.entry(name).or_default();
             if !writers.contains(&body) {
@@ -424,8 +504,66 @@ impl<'a> InferCtx<'a> {
 
         let (db, script_db) = (self.doc.db, self.script_db);
         for child in node.children(db, script_db) {
-            self.find_writes(child, body);
+            self.find_uses(child, body);
         }
+    }
+
+    fn is_lambda(&self, node: ExprId) -> bool {
+        match node.lookup(self.script_db) {
+            Expr::Paren(x) => self.is_lambda(x.expr),
+            Expr::Lambda(_) => true,
+            _ => false,
+        }
+    }
+
+    /// Says of the variables that a call of a function has for itself, see
+    /// [`Constraint::Private`]: the ones that a function declares, and that
+    /// nothing outside of it names. A function that is declared in it keeps
+    /// a variable that it names for as long as the function is around, and
+    /// another script can name a variable of the script.
+    fn private_variables(&mut self) {
+        let is_private = |name: &NameId, var_use: &VarUse| {
+            var_use.declared_in.is_some()
+                && var_use.named_in.iter().all(|x| *x == var_use.declared_in)
+                && !self.script_vars.contains(name)
+        };
+        let private = self.uses.iter().filter(|(name, x)| is_private(name, x));
+        let names = private.map(|x| *x.0).sorted().collect_vec();
+        let private =
+            names.into_iter().map(|x| Constraint::Private(TvRoot::Local(self.file_id, x)));
+        self.constraints.extend(private);
+    }
+
+    /// Whether a name is of one function for good: a script, or a variable
+    /// that is declared as a function and never assigned.
+    ///
+    /// Another script can store in a variable of the script, which is one
+    /// function for as long as nothing does.
+    fn names_function(&self, binding: &NameBinding) -> bool {
+        match binding {
+            NameBinding::Script(_) => true,
+            NameBinding::Local(name) => {
+                let is_function =
+                    self.uses.get(name).is_some_and(|x| x.is_function && !x.is_assigned);
+                is_function && !self.script_vars.contains(name)
+            }
+            _ => false,
+        }
+    }
+
+    /// What a name is where it is, which is the expression `id`: an instance
+    /// of the function that it names, if it is of one for good. See
+    /// [`Constraint::Inst`].
+    fn instance(&mut self, binding: &NameBinding, named: ExprTy, id: ExprId) -> ExprTy {
+        let Some(tv) = named.tv.as_ref().filter(|_| self.names_function(binding)) else {
+            return named;
+        };
+
+        let instance = self.temp(id, Temp::Instance);
+        if self.quiet == 0 {
+            self.constraints.push(Constraint::Inst(tv.clone(), instance.clone()));
+        }
+        ExprTy { tv: Some(instance), ..named }
     }
 
     /// Drops what the flow says about the variables that another function
@@ -1886,7 +2024,9 @@ impl<'a> InferCtx<'a> {
             }
             Expr::Paren(x) => self.expr(x.expr),
             Expr::Lambda(x) => self.expr_lambda(x, node),
-            Expr::NameRef(x) => self.name_ref(x),
+            // A name is kept as what it is of, and not as what this place
+            // has of it.
+            Expr::NameRef(x) => return self.name_ref(x, node),
             Expr::Str(x) => {
                 for shard in &x.shards {
                     if let StrShard::Expr { expr, .. } = shard.lookup(self.script_db) {
@@ -2016,7 +2156,7 @@ impl<'a> InferCtx<'a> {
             BinOpKind::Colon2 => {
                 let key = self.expr(node.lhs);
                 let value = self.expr(node.rhs);
-                let tv = self.temp(id, 0);
+                let tv = self.temp(id, Temp::Value);
                 self.sink(&value, tv.elem());
                 // A pair is a value of its own type variable, like a function.
                 let ty = Ty::pair(key.ty.widened(), value.ty.widened());
@@ -2260,7 +2400,7 @@ impl<'a> InferCtx<'a> {
                 element_of(&operand)
             }
             UnaryOpKind::Ampersand => {
-                let tv = self.temp(id, 0);
+                let tv = self.temp(id, Temp::Value);
                 self.sink(&operand, tv.elem());
                 self.new_array(ArrayKinds::ARRAY, Ty::Any, tv)
             }
@@ -2313,7 +2453,7 @@ impl<'a> InferCtx<'a> {
         let false_ty = self.expr(node.false_expr);
         self.env = self.join(&after_true, &self.env.clone(), &pre);
 
-        let tv = self.temp(id, 0);
+        let tv = self.temp(id, Temp::Value);
         self.sink(&true_ty, tv.clone());
         self.sink(&false_ty, tv.clone());
 
@@ -2451,23 +2591,75 @@ impl<'a> InferCtx<'a> {
             _ => (NameBinding::Unknown, self.expr(node.lhs), None),
         };
 
-        let args = node.args.iter().map(|x| self.expr(*x)).collect_vec();
-        match binding {
-            NameBinding::Fn(decl) => self.declared_call(&decl, receiver.as_ref(), node, &args, id),
+        // A variable and a script are called with values. Any other name
+        // might be the one of a command, which a plugin that isn't known
+        // here might have, and only a command is called on a reference.
+        let is_command = match node.lhs.lookup(self.script_db) {
+            Expr::Field(_) => true,
+            Expr::NameRef(_) => !matches!(binding, NameBinding::Local(_) | NameBinding::Script(_)),
+            _ => false,
+        };
+        let arg = if is_command { Self::expr_or_name } else { Self::expr };
+        let args = node.args.iter().map(|x| arg(self, *x)).collect_vec();
+        match &binding {
+            NameBinding::Fn(decl) => self.declared_call(decl, receiver.as_ref(), node, &args, id),
             _ => {
-                // A call is what proves that a value is a function.
-                self.upper_bound(&callee, any_function());
-                if let Some(sig) = callee.ty.as_func() {
-                    self.check_function_args(sig, node, &args, 0);
-                }
-                for (i, arg) in args.iter().enumerate() {
-                    self.sink(arg, callee.tv.as_ref().and_then(|x| x.param(i)));
-                }
-                ExprTy::new(
-                    callee.ty.as_func().map(|x| x.ret.clone()).unwrap_or(Ty::Any),
-                    callee.tv.and_then(|x| x.ret()),
-                )
+                let callee = self.instance(&binding, callee, node.lhs);
+                self.call_value(&callee, node, &args, 0, id)
             }
+        }
+    }
+
+    /// An expression where a name might be no name of a value: an argument
+    /// of a command, which takes a value of some of its parameters by a name
+    /// that the game has for it, like an actor value or an axis, and the
+    /// parameter of a block, which is a form by its name. So the name of a
+    /// command is not said to be [one that isn't called](Self::name_ref)
+    /// there.
+    fn expr_or_name(&mut self, node: ExprId) -> ExprTy {
+        let Expr::NameRef(name) = node.lookup(self.script_db) else { return self.expr(node) };
+        if self.spend() {
+            return ExprTy::any();
+        }
+
+        let binding = self.binding(name, NamePos::Value);
+        self.named(&binding, name, node)
+    }
+
+    /// A call of a value with the arguments from `first_arg` on, which is
+    /// what proves that the value is a function.
+    fn call_value(
+        &mut self,
+        function: &ExprTy,
+        node: &CallExpr,
+        args: &[ExprTy],
+        first_arg: usize,
+        id: ExprId,
+    ) -> ExprTy {
+        self.upper_bound(function, any_function());
+        let sig = function.ty.as_func();
+        if let Some(sig) = sig {
+            self.check_function_args(sig, node, args, first_arg);
+        }
+        let args = &args[first_arg.min(args.len())..];
+        for (i, arg) in args.iter().enumerate() {
+            self.sink(arg, function.tv.as_ref().and_then(|x| x.param(i)));
+        }
+
+        match sig {
+            Some(sig) if !sig.generics.is_empty() => {
+                let mut inst = Instance::new(id, CallSig::Function, &sig.generics);
+                for (i, arg) in args.iter().enumerate() {
+                    if let Some(param) = sig.at(i) {
+                        self.bind_arg(param, arg, &arg.ty, &mut inst);
+                    }
+                }
+                self.instantiate_ret(&sig.ret, &inst)
+            }
+            _ => ExprTy::new(
+                sig.map(|x| x.ret.clone()).unwrap_or(Ty::Any),
+                function.tv.as_ref().and_then(|x| x.ret()),
+            ),
         }
     }
 
@@ -2487,67 +2679,21 @@ impl<'a> InferCtx<'a> {
         // it is where it flows into one.
         let checked =
             node.args.iter().zip(args).map(|(x, arg)| self.checked(*x, arg)).collect_vec();
-        let fitting = fitting_overloads(decl, &checked);
-        // Inference can't say which of several overloads a call meant.
-        let expr_ty = match fitting.as_slice() {
-            [overload] => {
-                let params = self.match_args(overload, node, &checked);
-                self.check_args(decl, &params, node, args);
-                self.instantiate(overload, &params, args, id)
-            }
-            overloads => {
-                self.check_overloads(decl, overloads, node, &checked);
-                overloads
-                    .iter()
-                    .map(|x| x.ret.erased())
-                    .reduce(|acc, x| acc.union(&x))
-                    .map(ExprTy::from)
-                    .unwrap_or(ExprTy::any())
-            }
-        };
+        let params = self.match_args(&decl.sig, node, &checked);
+        self.check_args(decl, &params, node, args);
+
+        let mut inst = Instance::new(id, CallSig::Command, &decl.sig.generics);
+        for (i, param) in &params {
+            self.bind_arg(param, &args[*i], &checked[*i].ty, &mut inst);
+        }
+        let expr_ty = self.instantiate_ret(&decl.sig.ret, &inst);
         let expr_ty = ExprTy { ty: decl::returned(expr_ty.ty), ..expr_ty }.with_source(decl.source);
 
         let Some(callee) = decl.callee else { return expr_ty };
         let Some(function) = args.get(callee.index) else { return expr_ty };
         // Calling through a command proves a function the same way.
-        self.upper_bound(function, any_function());
-        if let Some(sig) = function.ty.as_func() {
-            self.check_function_args(sig, node, args, callee.first_arg);
-        }
-        for (i, arg) in args.iter().skip(callee.first_arg).enumerate() {
-            self.sink(arg, function.tv.as_ref().and_then(|x| x.param(i)));
-        }
-        if !callee.returns {
-            return expr_ty;
-        }
-        ExprTy::new(
-            function.ty.as_func().map(|x| x.ret.clone()).unwrap_or(Ty::Any),
-            function.tv.as_ref().and_then(|x| x.ret()),
-        )
-        .with_source(function.source)
-    }
-
-    /// Whichever overload a call meant, its arguments have to fit it.
-    fn check_overloads(
-        &mut self,
-        decl: &FnDecl,
-        overloads: &[&Overload],
-        node: &CallExpr,
-        args: &[ExprTy],
-    ) {
-        for (i, arg) in args.iter().enumerate() {
-            let params = overloads.iter().filter_map(|x| param_at(x, i));
-            let Some(ty) = params.map(|x| x.ty.erased()).reduce(|acc, x| acc.union(&x)) else {
-                continue;
-            };
-            let target = param_target(&ty);
-            // A string variable passed by ID fits a number without being one.
-            if !arg.ty.reaches(&target, Target::Value) && self.is_string_id(node.args[i], &target) {
-                continue;
-            }
-            self.upper_bound(arg, target.clone());
-            self.check(node.args[i], arg, &target, Target::Value, decl.source);
-        }
+        let returned = self.call_value(function, node, args, callee.first_arg, id);
+        if callee.returns { returned.with_source(function.source) } else { expr_ty }
     }
 
     /// The parameter each argument goes to, the way NVSE's compiler matches
@@ -2557,19 +2703,21 @@ impl<'a> InferCtx<'a> {
     /// being one.
     fn match_args<'b>(
         &self,
-        overload: &'b Overload,
+        sig: &'b FunctionSignature,
         node: &CallExpr,
         args: &[ExprTy],
-    ) -> Vec<(usize, &'b decl::Param)> {
-        let mut index = 0;
+    ) -> Vec<(usize, &'b Ty)> {
+        let mut params = sig.params.iter();
         let mut matched = vec![];
         for (i, arg) in args.iter().enumerate() {
-            while let Some(param) = param_at(overload, index) {
-                // A variadic parameter takes every argument that's left.
-                if !param.variadic {
-                    index += 1;
-                }
-                let target = param_target(&param.ty.erased());
+            loop {
+                // What takes the rest takes every argument that's left.
+                let (param, is_optional) = match (params.next(), &sig.rest) {
+                    (Some(param), _) => (&param.ty, param.optional),
+                    (None, Some(rest)) => (rest, false),
+                    (None, None) => break,
+                };
+                let target = param_target(&param.erased());
                 if arg.ty.reaches(&target, Target::Value) {
                     matched.push((i, param));
                     break;
@@ -2578,7 +2726,7 @@ impl<'a> InferCtx<'a> {
                     break;
                 }
                 // The parameter has to take the argument, and so reports it.
-                if !param.optional || param.variadic {
+                if !is_optional {
                     matched.push((i, param));
                     break;
                 }
@@ -2591,12 +2739,12 @@ impl<'a> InferCtx<'a> {
     fn check_args(
         &mut self,
         decl: &FnDecl,
-        params: &[(usize, &decl::Param)],
+        params: &[(usize, &Ty)],
         node: &CallExpr,
         args: &[ExprTy],
     ) {
         for (i, param) in params {
-            let target = param_target(&param.ty.erased());
+            let target = param_target(&param.erased());
             self.check(node.args[*i], &args[*i], &target, Target::Value, decl.source);
         }
     }
@@ -2610,7 +2758,9 @@ impl<'a> InferCtx<'a> {
                 .is_some_and(|x| self.static_var(x) == Some(StaticTy::StringVar))
     }
 
-    /// Reports arguments to a user function or lambda.
+    /// Reports arguments to a function that is called as a value, each at
+    /// the parameter of its position: the ones after the last go to what
+    /// takes the rest, if the function has that.
     fn check_function_args(
         &mut self,
         sig: &FunctionSignature,
@@ -2618,104 +2768,135 @@ impl<'a> InferCtx<'a> {
         args: &[ExprTy],
         first_arg: usize,
     ) {
-        for (i, param) in sig.params.iter().enumerate() {
-            if let Some(arg) = args.get(i + first_arg) {
-                self.check_operand(node.args[i + first_arg], arg, param);
+        for (i, arg) in args.iter().enumerate().skip(first_arg) {
+            if let Some(param) = sig.at(i - first_arg) {
+                // No call says what a type parameter is before its arguments
+                // are matched.
+                self.check_operand(node.args[i], arg, &param.erased());
             }
         }
     }
 
-    /// Turns a declaration's types into constraints for one call.
-    fn instantiate(
-        &mut self,
-        overload: &Overload,
-        params: &[(usize, &decl::Param)],
-        args: &[ExprTy],
-        id: ExprId,
-    ) -> ExprTy {
-        let mut generics = Generics { id, types: HashMap::new(), kinds: HashMap::new() };
-        for (i, param) in params {
-            self.bind_arg(&param.ty, &args[*i], &mut generics);
-        }
-        self.instantiate_ret(&overload.ret, &generics)
+    /// The type variable of a type parameter at a call that instantiates
+    /// its signature.
+    fn generic_tv(&self, inst: &Instance<'_>, param: &TyParam) -> Option<TyVar> {
+        let index = u8::try_from(inst.index_of(param)?).ok()?;
+        Some(self.temp(inst.id, Temp::Generic(inst.sig, index)))
     }
 
-    /// Matches a value going into a declared type.
-    fn bind_arg(&mut self, pat: &TyPat, arg: &ExprTy, generics: &mut Generics) {
-        match pat {
-            TyPat::Ty(ty) => self.upper_bound(arg, ty.clone()),
-            TyPat::Var(var) => {
-                let ty = generics.types.entry(*var).or_insert(Ty::never());
-                *ty = ty.union(&arg.ty.widened());
-                self.sink(arg, Some(self.temp(generics.id, *var)));
-            }
-            TyPat::Array(_, elem) | TyPat::Keyed(_, elem) => {
-                self.upper_bound(arg, pat.erased());
-                if let (TyPat::Keyed(var, _), Some(array)) = (pat, arg.ty.as_array()) {
-                    let kinds = generics.kinds.entry(*var).or_insert(array.kinds);
-                    *kinds = *kinds | array.kinds;
-                    self.bind_arg(&TyPat::Var(*var), &ExprTy::from(array.kinds.key()), generics);
-                }
-                self.bind_arg(elem, &element_of(arg), generics);
-                // The function can write the array it's given.
-                self.bind_tv(elem, arg.tv.as_ref().and_then(|x| x.elem()), generics);
-            }
-            TyPat::Pair(key, value) => {
-                self.upper_bound(arg, pat.erased());
-                let pair = arg.ty.as_pair();
-                let key_ty = ExprTy::from(pair.map_or(Ty::Any, |x| x.key.clone()));
-                let value_flow_ty = pair.map_or(Ty::Any, |x| x.value.clone());
-                let value_ty = ExprTy::new(value_flow_ty, arg.tv.as_ref().and_then(|x| x.elem()));
-                self.bind_arg(key, &key_ty, generics);
-                self.bind_arg(value, &value_ty, generics);
-            }
-            TyPat::Fn(params, ret) => {
-                self.upper_bound(arg, any_function());
-                let tv = arg.tv.as_ref();
-                for (i, param) in params.iter().enumerate() {
-                    self.bind_tv(param, tv.and_then(|x| x.param(i)), generics);
-                }
-                let ret_ty = ExprTy::new(Ty::Any, tv.and_then(|x| x.ret()));
-                self.bind_arg(ret, &ret_ty, generics);
-            }
+    /// Matches a value going into a declared type. `kind` is the type that
+    /// the value is matched by, see [`Self::checked_ty`].
+    fn bind_arg(&mut self, pat: &Ty, arg: &ExprTy, kind: &Ty, inst: &mut Instance<'_>) {
+        self.upper_bound(arg, taken_by(pat));
+        for param in pat.params() {
+            self.bind_param(param, arg, kind, inst);
         }
+
+        if let Some(array) = pat.as_array()
+            && (array.key.is_some() || array.elem.has_params())
+        {
+            if let (Some(key), Some(arg_array)) = (&array.key, arg.ty.as_array())
+                && let Some(index) = inst.index_of(key)
+            {
+                let kinds = &mut inst.bound[index].kinds;
+                *kinds = Some(kinds.map_or(arg_array.kinds, |x| x | arg_array.kinds));
+                let key_ty = arg_array.kinds.key();
+                self.bind_param(key, &ExprTy::from(key_ty.clone()), &key_ty, inst);
+            }
+            let elem = element_of(arg);
+            self.bind_arg(&array.elem, &elem, &elem.ty, inst);
+            // The function can write the array it's given.
+            self.bind_tv(&array.elem, arg.tv.as_ref().and_then(|x| x.elem()), inst);
+        }
+
+        if let Some(pair) = pat.as_pair()
+            && (pair.key.has_params() || pair.value.has_params())
+        {
+            let arg_pair = arg.ty.as_pair();
+            let key = ExprTy::from(arg_pair.map_or(Ty::Any, |x| x.key.clone()));
+            let value = arg_pair.map_or(Ty::Any, |x| x.value.clone());
+            let value = ExprTy::new(value, arg.tv.as_ref().and_then(|x| x.elem()));
+            self.bind_arg(&pair.key, &key, &key.ty, inst);
+            self.bind_arg(&pair.value, &value, &value.ty, inst);
+        }
+
+        if let Some(sig) = pat.as_func() {
+            let tv = arg.tv.as_ref();
+            // The function that is passed is called with what is declared.
+            for (i, param) in sig.params.iter().enumerate() {
+                self.bind_tv(&param.ty, tv.and_then(|x| x.param(i)), inst);
+            }
+            let ret = ExprTy::new(Ty::Any, tv.and_then(|x| x.ret()));
+            self.bind_arg(&sig.ret, &ret, &ret.ty, inst);
+        }
+    }
+
+    /// Passes a value for a type parameter of the signature.
+    fn bind_param(&mut self, param: &TyParam, arg: &ExprTy, kind: &Ty, inst: &mut Instance<'_>) {
+        let Some(index) = inst.index_of(param) else { return };
+        let bound = &mut inst.bound[index];
+        bound.ty = Some(bound.ty.take().unwrap_or(Ty::never()).union(&arg.ty.widened()));
+        bound.matched = Some(bound.matched.take().unwrap_or(Ty::never()).union(kind));
+        self.sink(arg, self.generic_tv(inst, param));
     }
 
     /// Matches a declared type going into a type variable.
-    fn bind_tv(&mut self, pat: &TyPat, tv: Option<TyVar>, generics: &mut Generics) {
+    fn bind_tv(&mut self, pat: &Ty, tv: Option<TyVar>, inst: &Instance<'_>) {
         let Some(tv) = tv else { return };
-        match pat {
-            TyPat::Ty(ty) => self.lower_bound(ty.clone(), tv),
-            TyPat::Var(var) => self.subtype(self.temp(generics.id, *var), tv),
-            TyPat::Array(_, elem) | TyPat::Keyed(_, elem) => {
-                self.lower_bound(pat.erased().without_elements(), tv.clone());
-                self.bind_tv(elem, tv.elem(), generics);
+        if !pat.has_params() {
+            return self.lower_bound(pat.clone(), tv);
+        }
+        // What goes by a type parameter is what it is at the call.
+        let pat = &pat.matched(&|x| inst.arg_of(x));
+
+        for param in pat.params() {
+            if let Some(from) = self.generic_tv(inst, param) {
+                self.subtype(from, tv.clone());
             }
-            TyPat::Pair(..) | TyPat::Fn(..) => (),
+        }
+        // What the type is besides its parameters and its array, whose
+        // elements go into the type variable of their own.
+        self.lower_bound(pat.without_params().diff(&Ty::any_array()), tv.clone());
+
+        if let Some(array) = pat.as_array() {
+            let bound = array.key.as_ref().and_then(|x| inst.arg_of(x));
+            let kinds = bound.and_then(|x| x.kinds).unwrap_or(array.kinds);
+            self.lower_bound(Ty::arrays(kinds, Ty::Any), tv.clone());
+            self.bind_tv(&array.elem, tv.elem(), inst);
+        }
+        // The value of a pair is where an element of an array is.
+        if let Some(pair) = pat.as_pair()
+            && pair.value.has_params()
+        {
+            self.bind_tv(&pair.value, tv.elem(), inst);
+        }
+        if let Some(sig) = pat.as_func()
+            && sig.ret.has_params()
+        {
+            self.bind_tv(&sig.ret, tv.ret(), inst);
         }
     }
 
-    fn instantiate_ret(&mut self, pat: &TyPat, generics: &Generics) -> ExprTy {
-        match pat {
-            TyPat::Ty(ty) => ExprTy::from(ty.clone()),
-            TyPat::Var(var) => ExprTy::new(
-                generics.types.get(var).cloned().unwrap_or(Ty::Any),
-                Some(self.temp(generics.id, *var)),
-            ),
-            TyPat::Array(kinds, elem) => self.ret_array(*kinds, elem, generics),
-            TyPat::Keyed(var, elem) => {
-                let kinds = generics.kinds.get(var).copied().unwrap_or(ArrayKinds::ALL);
-                self.ret_array(kinds, elem, generics)
-            }
-            TyPat::Pair(..) | TyPat::Fn(..) => ExprTy::from(pat.erased()),
+    /// What a call returns by a signature, with its type parameters as what
+    /// the arguments are of them.
+    fn instantiate_ret(&mut self, ret: &Ty, inst: &Instance<'_>) -> ExprTy {
+        let ty = ret.subst(&|x| inst.arg_of(x));
+        // What goes by a type parameter is what it is at the call.
+        let ret = &ret.matched(&|x| inst.arg_of(x));
+        // A type parameter that is returned is what is passed for it.
+        if let Some(tv) = ret.as_param().and_then(|x| self.generic_tv(inst, x)) {
+            return ExprTy::new(ty, Some(tv));
         }
-    }
+        // An array that the signature says nothing of has no type variable:
+        // there is nothing to go into one.
+        let says = |x: &ArrayTy| x.kinds != ArrayKinds::ALL || !x.elem.is_any();
+        if !ret.has_params() && !ret.as_array().is_some_and(says) {
+            return ExprTy::from(ty);
+        }
 
-    fn ret_array(&mut self, kinds: ArrayKinds, elem: &TyPat, generics: &Generics) -> ExprTy {
-        let tv = self.temp(generics.id, GENERIC_RET);
-        let elem_ty = self.instantiate_ret(elem, generics);
-        self.sink(&elem_ty, tv.elem());
-        self.new_array(kinds, elem_ty.ty, tv)
+        let tv = self.temp(inst.id, Temp::Ret(inst.sig));
+        self.bind_tv(ret, Some(tv.clone()), inst);
+        ExprTy::new(ty, Some(tv))
     }
 
     fn expr_lambda(&mut self, node: &LambdaExpr, id: ExprId) -> ExprTy {
@@ -2739,11 +2920,11 @@ impl<'a> InferCtx<'a> {
 
         let params = node.params.iter().map(|p| param_ty(p.lookup(self.script_db))).collect();
 
-        ExprTy::new(Ty::func(FunctionSignature { ret, params }), Some(tv))
+        ExprTy::new(Ty::func(FunctionSignature::new(params, ret)), Some(tv))
     }
 
     fn expr_lit_arr(&mut self, node: &LitArr, id: ExprId) -> ExprTy {
-        let tv = self.temp(id, 0);
+        let tv = self.temp(id, Temp::Value);
 
         for expr in &node.exprs {
             let expr_ty = self.expr(*expr);
@@ -2760,7 +2941,7 @@ impl<'a> InferCtx<'a> {
     }
 
     fn expr_lit_map(&mut self, node: &LitMap, id: ExprId) -> ExprTy {
-        let tv = self.temp(id, 0);
+        let tv = self.temp(id, Temp::Value);
         let mut first = None;
 
         // The key of the first pair says which kind of map it is. One that
@@ -2826,8 +3007,37 @@ impl<'a> InferCtx<'a> {
         }
     }
 
-    fn name_ref(&mut self, node: &NameRef) -> ExprTy {
+    /// A name on its own, which is the name of a value. It is the expression
+    /// `id`.
+    ///
+    /// A command is none: NVSE's compiler has a name on its own for a
+    /// variable or a form, and can't resolve the name of a command that no
+    /// form has too. That is a warning, as a plugin that isn't known here
+    /// might have such a form, and all that is said of the name: what it is
+    /// then is not known.
+    fn name_ref(&mut self, node: &NameRef, id: ExprId) -> ExprTy {
         let binding = self.binding(node, NamePos::Value);
+        let db = self.doc.db;
+        if let NameBinding::Fn(_) = binding
+            && let Some(command) = db.commands.get(&fold_name(&node.name))
+        {
+            let (name, source) = (&node.name, &db[command.source].name);
+            let msg = format!(
+                "'{name}' is a command from {source}, and no value on its own: a call takes \
+                 parentheses, '{name}()'"
+            );
+            self.warn(node.node.syntax(), msg);
+            self.inferred.insert(id, ExprTy::any());
+
+            return ExprTy::any();
+        }
+
+        self.named(&binding, node, id)
+    }
+
+    /// What a name on its own is, by what it is bound to. A function is the
+    /// [instance](Self::instance) that the name has of it there.
+    fn named(&mut self, binding: &NameBinding, node: &NameRef, id: ExprId) -> ExprTy {
         // Only `0x` makes a hex number of the digits after it. With `0X`
         // they are a name, like any digits with another letter after them.
         let is_hex = |x: &str| !x.is_empty() && x.bytes().all(|x| x.is_ascii_hexdigit());
@@ -2841,7 +3051,9 @@ impl<'a> InferCtx<'a> {
             self.warn(node.node.syntax(), msg);
         }
 
-        self.binding_ty(&binding, node)
+        let expr_ty = self.binding_ty(binding, node);
+        self.inferred.insert(id, expr_ty.clone());
+        self.instance(binding, expr_ty, id)
     }
 
     fn into_result(self) -> InferResult {
@@ -2906,12 +3118,12 @@ fn var_decl_ty(var_decl: &VarDecl) -> Ty {
 /// A function with nothing known of its signature. Unlike a script form, it
 /// says that the value is one.
 fn any_function() -> Ty {
-    Ty::func(FunctionSignature { ret: Ty::Any, params: vec![] })
+    Ty::func(FunctionSignature::new(vec![], Ty::Any))
 }
 
 fn fn_decl_ty(node: &FnDeclItem, script_db: &ScriptDatabase) -> Ty {
     let params = node.params.iter().map(|p| param_ty(p.lookup(script_db))).collect_vec();
-    Ty::func(FunctionSignature { ret: Ty::Any, params })
+    Ty::func(FunctionSignature::new(params, Ty::Any))
 }
 
 /// What a signature says of a parameter, which is its kind. That it can be
@@ -2922,11 +3134,12 @@ fn param_ty(param: &VarDecl) -> Ty {
 }
 
 impl Doc<'_> {
-    /// The type variable a field hangs off. A narrowed variable still uses
-    /// its own, as a guard says nothing about its fields.
+    /// The type variable a field hangs off. A name has its own, whatever
+    /// the name is where it is: a guard says nothing about the fields of a
+    /// variable that it narrows.
     pub fn field_base(&self, lhs: ExprId, expr_ty: &ExprTy) -> Option<TyVar> {
         match lhs.lookup(&self.script_db) {
-            Expr::NameRef(x) if expr_ty.tv.is_none() => Some(match x.decl {
+            Expr::NameRef(x) => Some(match x.decl {
                 Some(name) => TyVar::new(TvRoot::Local(self.file_id, name)),
                 None => TyVar::global(&x.name),
             }),
@@ -2952,46 +3165,14 @@ impl Doc<'_> {
     }
 }
 
-/// The parameter an argument goes to.
-fn param_at(overload: &Overload, index: usize) -> Option<&decl::Param> {
-    overload.params.get(index).or(overload.params.last().filter(|x| x.variadic))
-}
-
-/// Overloads by arity and overlapping flow types, falling back to the closest.
-fn fitting_overloads<'a>(decl: &'a FnDecl, args: &[ExprTy]) -> Vec<&'a Overload> {
-    let arity = |x: &&Overload| {
-        let required = x.params.iter().filter(|x| !x.optional).count();
-        let variadic = x.params.last().is_some_and(|x| x.variadic);
-        required <= args.len() && (variadic || args.len() <= x.params.len())
-    };
-
-    let by_arity = decl.overloads.iter().filter(arity).collect::<Vec<_>>();
-    // That an argument might be nothing says nothing of the overload.
-    let mut rest = args.iter().map(|x| x.ty.diff(&Ty::none())).collect::<Vec<_>>();
-    let mut by_overlap = vec![];
-    for overload in by_arity.iter().copied() {
-        let params = (0..rest.len()).filter_map(|i| param_at(overload, i));
-        let params = params.map(|x| x.ty.erased()).collect::<Vec<_>>();
-        if !rest.iter().zip(&params).all(|(arg, param)| arg.overlaps(param)) {
-            continue;
-        }
-        by_overlap.push(overload);
-
-        // What's left of one argument is only known while the others are all
-        // taken, as otherwise the overload doesn't take every combination.
-        let partly_taken = |i: &usize| !rest[*i].is_subset(&params[*i]);
-        match (0..params.len()).filter(partly_taken).collect::<Vec<_>>().as_slice() {
-            [] => break,
-            [i] => rest[*i] = rest[*i].diff(&params[*i]),
-            _ => (),
-        }
-    }
-    if !by_overlap.is_empty() {
-        by_overlap
-    } else if !by_arity.is_empty() {
-        by_arity
+/// What a value is to be that goes into a declared type. A type parameter
+/// takes all that it can be, and a function is one whatever its signature is.
+fn taken_by(declared: &Ty) -> Ty {
+    let ty = declared.erased();
+    if ty.as_func().is_some() {
+        ty.diff(&Ty::form(FormType::SCPT)).union(&any_function())
     } else {
-        decl.overloads.iter().take(1).collect()
+        ty
     }
 }
 
@@ -3029,6 +3210,8 @@ fn param_target(ty: &Ty) -> Ty {
 fn element_of(expr_ty: &ExprTy) -> ExprTy {
     let ty = match &expr_ty.ty {
         Ty::Any => Ty::Any,
+        // A type parameter might be an array of anything.
+        ty if ty.is_open() => Ty::Any,
         ty => {
             let elem = ty.as_array().map(|x| x.elem.clone()).unwrap_or(Ty::never());
             let string = ty.widened().intersect(&Ty::string());
@@ -3053,7 +3236,9 @@ fn subscript_key(ty: &Ty) -> Ty {
     if ty.overlaps(&Ty::string()) {
         key = key.union(&Ty::number());
     }
-    if ty.is_any() || key.is_never() { Ty::number().union(&Ty::string()) } else { key }
+    // Nor is it known what kind of array a type parameter might be.
+    let is_unknown = ty.is_any() || ty.is_open() || key.is_never();
+    if is_unknown { Ty::number().union(&Ty::string()) } else { key }
 }
 
 /// What a `return` has, for a message.

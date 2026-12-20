@@ -11,8 +11,8 @@ use crate::{
     db::Database,
     game_data::FormType,
     hir::{
-        decl::{DeclSource, FnDecl, Overload, TyPat},
-        ty::Ty,
+        decl::{DeclSource, FnDecl},
+        ty::{FunctionSignature, Ty},
     },
     test_support::{add_doc, in_fn, open_files},
 };
@@ -104,7 +104,7 @@ fn add_forms(db: &mut Database, forms: &[String]) {
 fn command(name: &str, needs_ref: bool) -> FnDecl {
     FnDecl {
         name: name.into(),
-        overloads: vec![Overload { params: vec![], ret: TyPat::Ty(Ty::Any) }],
+        sig: FunctionSignature::new(vec![], Ty::Any),
         source: DeclSource::Override,
         receiver: needs_ref.then(Ty::ref_),
         callee: None,
