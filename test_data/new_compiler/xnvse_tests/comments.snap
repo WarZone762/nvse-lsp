@@ -1,0 +1,325 @@
+---
+source: src/parser/tests.rs
+input_file: test_data/new_compiler/xnvse_tests/comments.gek
+---
+SCRIPT@0..505
+    NAME_KW@0..4 "name"
+    WHITESPACE@4..5 " "
+    NAME@5..13
+        IDENT@5..13 "comments"
+    SEMICOLON@13..14 ";"
+    WHITESPACE@14..16 "\n\n"
+    FN_DECL_ITEM@16..505
+        FN_KW@16..18 "fn"
+        WHITESPACE@18..19 " "
+        PARAM_LIST@19..21
+            LPAREN@19..20 "("
+            RPAREN@20..21 ")"
+        WHITESPACE@21..22 " "
+        BLOCK_STMT@22..505
+            LBRACK@22..23 "{"
+            WHITESPACE@23..25 "\n\t"
+            VAR_DECL_STMT@25..54
+                VAR_DECL@25..53
+                    STRING_TY@25..31 "string"
+                    WHITESPACE@31..32 " "
+                    NAME@32..40
+                        IDENT@32..40 "testName"
+                    WHITESPACE@40..41 " "
+                    EQ@41..42 "="
+                    WHITESPACE@42..43 " "
+                    STR_EXPR@43..53
+                        QUOTE_DOUBLE@43..44 "\""
+                        STR_SHARD_LITERAL@44..52
+                            STR_SHARD@44..52 "Comments"
+                        QUOTE_DOUBLE@52..53 "\""
+                SEMICOLON@53..54 ";"
+            WHITESPACE@54..56 "\n\t"
+            EXPR_STMT@56..118
+                CALL_EXPR@56..117
+                    NAME_REF@56..61
+                        IDENT@56..61 "print"
+                    ARG_LIST@61..117
+                        LPAREN@61..62 "("
+                        PAREN_EXPR@62..116
+                            LPAREN@62..63 "("
+                            BIN_EXPR@63..115
+                                BIN_EXPR@63..98
+                                    STR_EXPR@63..87
+                                        QUOTE_DOUBLE@63..64 "\""
+                                        STR_SHARD_LITERAL@64..86
+                                            STR_SHARD@64..86 "Started running xNVSE "
+                                        QUOTE_DOUBLE@86..87 "\""
+                                    WHITESPACE@87..88 " "
+                                    PLUS@88..89 "+"
+                                    WHITESPACE@89..90 " "
+                                    NAME_REF@90..98
+                                        IDENT@90..98 "testName"
+                                WHITESPACE@98..99 " "
+                                PLUS@99..100 "+"
+                                WHITESPACE@100..101 " "
+                                STR_EXPR@101..115
+                                    QUOTE_DOUBLE@101..102 "\""
+                                    STR_SHARD_LITERAL@102..114
+                                        STR_SHARD@102..114 " unit tests."
+                                    QUOTE_DOUBLE@114..115 "\""
+                            RPAREN@115..116 ")"
+                        RPAREN@116..117 ")"
+                SEMICOLON@117..118 ";"
+            WHITESPACE@118..122 "\n\t\n\t"
+            VAR_DECL_STMT@122..144
+                VAR_DECL@122..143
+                    STRING_TY@122..128 "string"
+                    WHITESPACE@128..129 " "
+                    NAME@129..133
+                        IDENT@129..133 "test"
+                    WHITESPACE@133..134 " "
+                    EQ@134..135 "="
+                    WHITESPACE@135..136 " "
+                    STR_EXPR@136..143
+                        QUOTE_DOUBLE@136..137 "\""
+                        STR_SHARD_LITERAL@137..142
+                            STR_SHARD@137..142 "/* */"
+                        QUOTE_DOUBLE@142..143 "\""
+                SEMICOLON@143..144 ";"
+            WHITESPACE@144..146 "\n\t"
+            EXPR_STMT@146..170
+                CALL_EXPR@146..169
+                    NAME_REF@146..152
+                        IDENT@146..152 "assert"
+                    ARG_LIST@152..169
+                        LPAREN@152..153 "("
+                        BIN_EXPR@153..168
+                            NAME_REF@153..157
+                                IDENT@153..157 "test"
+                            WHITESPACE@157..158 " "
+                            EQ_2@158..160 "=="
+                            WHITESPACE@160..161 " "
+                            STR_EXPR@161..168
+                                QUOTE_DOUBLE@161..162 "\""
+                                STR_SHARD_LITERAL@162..167
+                                    STR_SHARD@162..167 "/* */"
+                                QUOTE_DOUBLE@167..168 "\""
+                        RPAREN@168..169 ")"
+                SEMICOLON@169..170 ";"
+            WHITESPACE@170..172 "\n\t"
+            EXPR_STMT@172..201
+                CALL_EXPR@172..200
+                    NAME_REF@172..178
+                        IDENT@172..178 "assert"
+                    ARG_LIST@178..200
+                        LPAREN@178..179 "("
+                        BIN_EXPR@179..199
+                            CALL_EXPR@179..194
+                                NAME_REF@179..188
+                                    IDENT@179..188 "sv_length"
+                                ARG_LIST@188..194
+                                    LPAREN@188..189 "("
+                                    NAME_REF@189..193
+                                        IDENT@189..193 "test"
+                                    RPAREN@193..194 ")"
+                            WHITESPACE@194..195 " "
+                            EQ_2@195..197 "=="
+                            WHITESPACE@197..198 " "
+                            LITERAL@198..199
+                                NUMBER@198..199 "5"
+                        RPAREN@199..200 ")"
+                SEMICOLON@200..201 ";"
+            WHITESPACE@201..205 "\n\t\n\t"
+            EXPR_STMT@205..217
+                BIN_EXPR@205..216
+                    NAME_REF@205..209
+                        IDENT@205..209 "test"
+                    WHITESPACE@209..210 " "
+                    EQ@210..211 "="
+                    WHITESPACE@211..212 " "
+                    STR_EXPR@212..216
+                        QUOTE_DOUBLE@212..213 "\""
+                        STR_SHARD_LITERAL@213..215
+                            STR_SHARD@213..215 "//"
+                        QUOTE_DOUBLE@215..216 "\""
+                SEMICOLON@216..217 ";"
+            WHITESPACE@217..219 "\n\t"
+            EXPR_STMT@219..240
+                CALL_EXPR@219..239
+                    NAME_REF@219..225
+                        IDENT@219..225 "assert"
+                    ARG_LIST@225..239
+                        LPAREN@225..226 "("
+                        BIN_EXPR@226..238
+                            NAME_REF@226..230
+                                IDENT@226..230 "test"
+                            WHITESPACE@230..231 " "
+                            EQ_2@231..233 "=="
+                            WHITESPACE@233..234 " "
+                            STR_EXPR@234..238
+                                QUOTE_DOUBLE@234..235 "\""
+                                STR_SHARD_LITERAL@235..237
+                                    STR_SHARD@235..237 "//"
+                                QUOTE_DOUBLE@237..238 "\""
+                        RPAREN@238..239 ")"
+                SEMICOLON@239..240 ";"
+            WHITESPACE@240..243 "\n\t\n"
+            COMMENT@243..257 "//\ttest = \"2\";"
+            WHITESPACE@257..259 "\n\t"
+            EXPR_STMT@259..280
+                CALL_EXPR@259..279
+                    NAME_REF@259..265
+                        IDENT@259..265 "assert"
+                    ARG_LIST@265..279
+                        LPAREN@265..266 "("
+                        BIN_EXPR@266..278
+                            NAME_REF@266..270
+                                IDENT@266..270 "test"
+                            WHITESPACE@270..271 " "
+                            EQ_2@271..273 "=="
+                            WHITESPACE@273..274 " "
+                            STR_EXPR@274..278
+                                QUOTE_DOUBLE@274..275 "\""
+                                STR_SHARD_LITERAL@275..277
+                                    STR_SHARD@275..277 "//"
+                                QUOTE_DOUBLE@277..278 "\""
+                        RPAREN@278..279 ")"
+                SEMICOLON@279..280 ";"
+            WHITESPACE@280..284 "\n\t\n\t"
+            EXPR_STMT@284..295
+                BIN_EXPR@284..294
+                    NAME_REF@284..288
+                        IDENT@284..288 "test"
+                    WHITESPACE@288..289 " "
+                    EQ@289..290 "="
+                    WHITESPACE@290..291 " "
+                    STR_EXPR@291..294
+                        QUOTE_DOUBLE@291..292 "\""
+                        STR_SHARD_LITERAL@292..293
+                            STR_SHARD@292..293 "2"
+                        QUOTE_DOUBLE@293..294 "\""
+                SEMICOLON@294..295 ";"
+            WHITESPACE@295..296 " "
+            COMMENT@296..325 "// test = \"3\"; // test = \"4\";"
+            WHITESPACE@325..327 "\n\t"
+            EXPR_STMT@327..347
+                CALL_EXPR@327..346
+                    NAME_REF@327..333
+                        IDENT@327..333 "assert"
+                    ARG_LIST@333..346
+                        LPAREN@333..334 "("
+                        BIN_EXPR@334..345
+                            NAME_REF@334..338
+                                IDENT@334..338 "test"
+                            WHITESPACE@338..339 " "
+                            EQ_2@339..341 "=="
+                            WHITESPACE@341..342 " "
+                            STR_EXPR@342..345
+                                QUOTE_DOUBLE@342..343 "\""
+                                STR_SHARD_LITERAL@343..344
+                                    STR_SHARD@343..344 "2"
+                                QUOTE_DOUBLE@344..345 "\""
+                        RPAREN@345..346 ")"
+                SEMICOLON@346..347 ";"
+            WHITESPACE@347..351 "\n\t\n\t"
+            EXPR_STMT@351..362
+                BIN_EXPR@351..361
+                    NAME_REF@351..355
+                        IDENT@351..355 "test"
+                    WHITESPACE@355..356 " "
+                    EQ@356..357 "="
+                    WHITESPACE@357..358 " "
+                    STR_EXPR@358..361
+                        QUOTE_DOUBLE@358..359 "\""
+                        STR_SHARD_LITERAL@359..360
+                            STR_SHARD@359..360 "3"
+                        QUOTE_DOUBLE@360..361 "\""
+                SEMICOLON@361..362 ";"
+            COMMENT@362..365 "//;"
+            WHITESPACE@365..367 "\n\t"
+            EXPR_STMT@367..387
+                CALL_EXPR@367..386
+                    NAME_REF@367..373
+                        IDENT@367..373 "assert"
+                    ARG_LIST@373..386
+                        LPAREN@373..374 "("
+                        BIN_EXPR@374..385
+                            NAME_REF@374..378
+                                IDENT@374..378 "test"
+                            WHITESPACE@378..379 " "
+                            EQ_2@379..381 "=="
+                            WHITESPACE@381..382 " "
+                            STR_EXPR@382..385
+                                QUOTE_DOUBLE@382..383 "\""
+                                STR_SHARD_LITERAL@383..384
+                                    STR_SHARD@383..384 "3"
+                                QUOTE_DOUBLE@384..385 "\""
+                        RPAREN@385..386 ")"
+                SEMICOLON@386..387 ";"
+            WHITESPACE@387..391 "\n\t\n\t"
+            EXPR_STMT@391..405
+                BIN_EXPR@391..404
+                    NAME_REF@391..395
+                        IDENT@391..395 "test"
+                    WHITESPACE@395..396 " "
+                    EQ@396..397 "="
+                    WHITESPACE@397..398 " "
+                    STR_EXPR@398..404
+                        QUOTE_DOUBLE@398..399 "\""
+                        STR_SHARD_LITERAL@399..403
+                            STR_SHARD@399..403 "blah"
+                        QUOTE_DOUBLE@403..404 "\""
+                SEMICOLON@404..405 ";"
+            WHITESPACE@405..407 "\n\t"
+            EXPR_STMT@407..436
+                CALL_EXPR@407..435
+                    NAME_REF@407..413
+                        IDENT@407..413 "assert"
+                    ARG_LIST@413..435
+                        LPAREN@413..414 "("
+                        BIN_EXPR@414..434
+                            CALL_EXPR@414..429
+                                NAME_REF@414..423
+                                    IDENT@414..423 "sv_length"
+                                ARG_LIST@423..429
+                                    LPAREN@423..424 "("
+                                    NAME_REF@424..428
+                                        IDENT@424..428 "test"
+                                    RPAREN@428..429 ")"
+                            WHITESPACE@429..430 " "
+                            EQ_2@430..432 "=="
+                            WHITESPACE@432..433 " "
+                            LITERAL@433..434
+                                NUMBER@433..434 "4"
+                        RPAREN@434..435 ")"
+                SEMICOLON@435..436 ";"
+            WHITESPACE@436..440 "\n\t\n\t"
+            EXPR_STMT@440..503
+                CALL_EXPR@440..502
+                    NAME_REF@440..445
+                        IDENT@440..445 "print"
+                    ARG_LIST@445..502
+                        LPAREN@445..446 "("
+                        PAREN_EXPR@446..501
+                            LPAREN@446..447 "("
+                            BIN_EXPR@447..500
+                                BIN_EXPR@447..483
+                                    STR_EXPR@447..472
+                                        QUOTE_DOUBLE@447..448 "\""
+                                        STR_SHARD_LITERAL@448..471
+                                            STR_SHARD@448..471 "Finished running xNVSE "
+                                        QUOTE_DOUBLE@471..472 "\""
+                                    WHITESPACE@472..473 " "
+                                    PLUS@473..474 "+"
+                                    WHITESPACE@474..475 " "
+                                    NAME_REF@475..483
+                                        IDENT@475..483 "testName"
+                                WHITESPACE@483..484 " "
+                                PLUS@484..485 "+"
+                                WHITESPACE@485..486 " "
+                                STR_EXPR@486..500
+                                    QUOTE_DOUBLE@486..487 "\""
+                                    STR_SHARD_LITERAL@487..499
+                                        STR_SHARD@487..499 " unit tests."
+                                    QUOTE_DOUBLE@499..500 "\""
+                            RPAREN@500..501 ")"
+                        RPAREN@501..502 ")"
+                SEMICOLON@502..503 ";"
+            WHITESPACE@503..504 "\n"
+            RBRACK@504..505 "}"

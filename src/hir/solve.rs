@@ -340,7 +340,7 @@ impl SolvedTy {
 }
 
 #[cfg(test)]
-mod test {
+mod tests {
     use super::*;
     use crate::{
         game_data::form_sets,

@@ -69,11 +69,11 @@ impl Doc<'_> {
 }
 
 #[cfg(test)]
-mod test {
+mod tests {
     use tower_lsp_server::gen_lsp_types::Range;
 
     use super::RenameError;
-    use crate::features::test::workspace;
+    use crate::test_support::workspace;
 
     /// The files after the name at the marker is renamed.
     fn renamed_to(files: &[&str], new_name: &str) -> Result<Vec<String>, RenameError> {

@@ -1,0 +1,382 @@
+---
+source: src/parser/tests.rs
+input_file: test_data/new_compiler/lambda_forms.gek
+---
+SCRIPT@0..776
+    NAME_KW@0..4 "name"
+    WHITESPACE@4..5 " "
+    NAME@5..17
+        IDENT@5..17 "lambda_forms"
+    SEMICOLON@17..18 ";"
+    WHITESPACE@18..20 "\n\n"
+    FN_DECL_ITEM@20..775
+        FN_KW@20..22 "fn"
+        WHITESPACE@22..23 " "
+        PARAM_LIST@23..25
+            LPAREN@23..24 "("
+            RPAREN@24..25 ")"
+        WHITESPACE@25..26 " "
+        BLOCK_STMT@26..775
+            LBRACK@26..27 "{"
+            WHITESPACE@27..29 "\n\t"
+            COMMENT@29..62 "// Arrow form: fn(params) -> expr"
+            WHITESPACE@62..64 "\n\t"
+            VAR_DECL_STMT@64..107
+                VAR_DECL@64..106
+                    REF_TY@64..67 "ref"
+                    WHITESPACE@67..68 " "
+                    NAME@68..77
+                        IDENT@68..77 "addLambda"
+                    WHITESPACE@77..78 " "
+                    EQ@78..79 "="
+                    WHITESPACE@79..80 " "
+                    LAMBDA_EXPR@80..106
+                        FN_KW@80..82 "fn"
+                        WHITESPACE@82..83 " "
+                        PARAM_LIST@83..97
+                            LPAREN@83..84 "("
+                            VAR_DECL@84..89
+                                INT_TY@84..87 "int"
+                                WHITESPACE@87..88 " "
+                                NAME@88..89
+                                    IDENT@88..89 "a"
+                            COMMA@89..90 ","
+                            WHITESPACE@90..91 " "
+                            VAR_DECL@91..96
+                                INT_TY@91..94 "int"
+                                WHITESPACE@94..95 " "
+                                NAME@95..96
+                                    IDENT@95..96 "b"
+                            RPAREN@96..97 ")"
+                        WHITESPACE@97..98 " "
+                        RARROW@98..100 "->"
+                        WHITESPACE@100..101 " "
+                        BIN_EXPR@101..106
+                            NAME_REF@101..102
+                                IDENT@101..102 "a"
+                            WHITESPACE@102..103 " "
+                            PLUS@103..104 "+"
+                            WHITESPACE@104..105 " "
+                            NAME_REF@105..106
+                                IDENT@105..106 "b"
+                SEMICOLON@106..107 ";"
+            WHITESPACE@107..110 "\n\n\t"
+            COMMENT@110..145 "// Block form: fn(params) { stmts }"
+            WHITESPACE@145..147 "\n\t"
+            VAR_DECL_STMT@147..215
+                VAR_DECL@147..214
+                    REF_TY@147..150 "ref"
+                    WHITESPACE@150..151 " "
+                    NAME@151..162
+                        IDENT@151..162 "greetLambda"
+                    WHITESPACE@162..163 " "
+                    EQ@163..164 "="
+                    WHITESPACE@164..165 " "
+                    LAMBDA_EXPR@165..214
+                        FN_KW@165..167 "fn"
+                        WHITESPACE@167..168 " "
+                        PARAM_LIST@168..182
+                            LPAREN@168..169 "("
+                            VAR_DECL@169..181
+                                STRING_TY@169..175 "string"
+                                WHITESPACE@175..176 " "
+                                NAME@176..181
+                                    IDENT@176..181 "name_"
+                            RPAREN@181..182 ")"
+                        WHITESPACE@182..183 " "
+                        BLOCK_STMT@183..214
+                            LBRACK@183..184 "{"
+                            WHITESPACE@184..187 "\n\t\t"
+                            RETURN_STMT@187..211
+                                RETURN_KW@187..193 "return"
+                                WHITESPACE@193..194 " "
+                                BIN_EXPR@194..210
+                                    STR_EXPR@194..202
+                                        QUOTE_DOUBLE@194..195 "\""
+                                        STR_SHARD_LITERAL@195..201
+                                            STR_SHARD@195..201 "Hello "
+                                        QUOTE_DOUBLE@201..202 "\""
+                                    WHITESPACE@202..203 " "
+                                    PLUS@203..204 "+"
+                                    WHITESPACE@204..205 " "
+                                    NAME_REF@205..210
+                                        IDENT@205..210 "name_"
+                                SEMICOLON@210..211 ";"
+                            WHITESPACE@211..213 "\n\t"
+                            RBRACK@213..214 "}"
+                SEMICOLON@214..215 ";"
+            WHITESPACE@215..218 "\n\n\t"
+            COMMENT@218..240 "// No-param arrow form"
+            WHITESPACE@240..242 "\n\t"
+            VAR_DECL_STMT@242..269
+                VAR_DECL@242..268
+                    REF_TY@242..245 "ref"
+                    WHITESPACE@245..246 " "
+                    NAME@246..255
+                        IDENT@246..255 "alwaysOne"
+                    WHITESPACE@255..256 " "
+                    EQ@256..257 "="
+                    WHITESPACE@257..258 " "
+                    LAMBDA_EXPR@258..268
+                        FN_KW@258..260 "fn"
+                        WHITESPACE@260..261 " "
+                        PARAM_LIST@261..263
+                            LPAREN@261..262 "("
+                            RPAREN@262..263 ")"
+                        WHITESPACE@263..264 " "
+                        RARROW@264..266 "->"
+                        WHITESPACE@266..267 " "
+                        LITERAL@267..268
+                            NUMBER@267..268 "1"
+                SEMICOLON@268..269 ";"
+            WHITESPACE@269..272 "\n\n\t"
+            COMMENT@272..294 "// No-param block form"
+            WHITESPACE@294..296 "\n\t"
+            VAR_DECL_STMT@296..323
+                VAR_DECL@296..322
+                    REF_TY@296..299 "ref"
+                    WHITESPACE@299..300 " "
+                    NAME@300..309
+                        IDENT@300..309 "doNothing"
+                    WHITESPACE@309..310 " "
+                    EQ@310..311 "="
+                    WHITESPACE@311..312 " "
+                    LAMBDA_EXPR@312..322
+                        FN_KW@312..314 "fn"
+                        WHITESPACE@314..315 " "
+                        PARAM_LIST@315..317
+                            LPAREN@315..316 "("
+                            RPAREN@316..317 ")"
+                        WHITESPACE@317..318 " "
+                        BLOCK_STMT@318..322
+                            LBRACK@318..319 "{"
+                            WHITESPACE@319..321 "\n\t"
+                            RBRACK@321..322 "}"
+                SEMICOLON@322..323 ";"
+            WHITESPACE@323..326 "\n\n\t"
+            COMMENT@326..370 "// Lambda passed directly as a call argument"
+            WHITESPACE@370..372 "\n\t"
+            EXPR_STMT@372..430
+                CALL_EXPR@372..429
+                    NAME_REF@372..382
+                        IDENT@372..382 "ar_foreach"
+                    ARG_LIST@382..429
+                        LPAREN@382..383 "("
+                        LIT_ARR@383..392
+                            LSQ_BRACK@383..384 "["
+                            LITERAL@384..385
+                                NUMBER@384..385 "1"
+                            COMMA@385..386 ","
+                            WHITESPACE@386..387 " "
+                            LITERAL@387..388
+                                NUMBER@387..388 "2"
+                            COMMA@388..389 ","
+                            WHITESPACE@389..390 " "
+                            LITERAL@390..391
+                                NUMBER@390..391 "3"
+                            RSQ_BRACK@391..392 "]"
+                        COMMA@392..393 ","
+                        WHITESPACE@393..394 " "
+                        LAMBDA_EXPR@394..428
+                            FN_KW@394..396 "fn"
+                            WHITESPACE@396..397 " "
+                            PARAM_LIST@397..409
+                                LPAREN@397..398 "("
+                                VAR_DECL@398..408
+                                    ARRAY_TY@398..403 "array"
+                                    WHITESPACE@403..404 " "
+                                    NAME@404..408
+                                        IDENT@404..408 "iter"
+                                RPAREN@408..409 ")"
+                            WHITESPACE@409..410 " "
+                            RARROW@410..412 "->"
+                            WHITESPACE@412..413 " "
+                            CALL_EXPR@413..428
+                                NAME_REF@413..418
+                                    IDENT@413..418 "print"
+                                ARG_LIST@418..428
+                                    LPAREN@418..419 "("
+                                    UNARY_EXPR@419..427
+                                        DOLLAR@419..420 "$"
+                                        PAREN_EXPR@420..427
+                                            LPAREN@420..421 "("
+                                            UNARY_EXPR@421..426
+                                                ASTERISK@421..422 "*"
+                                                NAME_REF@422..426
+                                                    IDENT@422..426 "iter"
+                                            RPAREN@426..427 ")"
+                                    RPAREN@427..428 ")"
+                        RPAREN@428..429 ")"
+                SEMICOLON@429..430 ";"
+            WHITESPACE@430..433 "\n\n\t"
+            COMMENT@433..481 "// Lambda with multiple statements in block form"
+            WHITESPACE@481..483 "\n\t"
+            VAR_DECL_STMT@483..589
+                VAR_DECL@483..588
+                    REF_TY@483..486 "ref"
+                    WHITESPACE@486..487 " "
+                    NAME@487..496
+                        IDENT@487..496 "multiStmt"
+                    WHITESPACE@496..497 " "
+                    EQ@497..498 "="
+                    WHITESPACE@498..499 " "
+                    LAMBDA_EXPR@499..588
+                        FN_KW@499..501 "fn"
+                        WHITESPACE@501..502 " "
+                        PARAM_LIST@502..509
+                            LPAREN@502..503 "("
+                            VAR_DECL@503..508
+                                INT_TY@503..506 "int"
+                                WHITESPACE@506..507 " "
+                                NAME@507..508
+                                    IDENT@507..508 "x"
+                            RPAREN@508..509 ")"
+                        WHITESPACE@509..510 " "
+                        BLOCK_STMT@510..588
+                            LBRACK@510..511 "{"
+                            WHITESPACE@511..514 "\n\t\t"
+                            VAR_DECL_STMT@514..534
+                                VAR_DECL@514..533
+                                    INT_TY@514..517 "int"
+                                    WHITESPACE@517..518 " "
+                                    NAME@518..525
+                                        IDENT@518..525 "doubled"
+                                    WHITESPACE@525..526 " "
+                                    EQ@526..527 "="
+                                    WHITESPACE@527..528 " "
+                                    BIN_EXPR@528..533
+                                        NAME_REF@528..529
+                                            IDENT@528..529 "x"
+                                        WHITESPACE@529..530 " "
+                                        ASTERISK@530..531 "*"
+                                        WHITESPACE@531..532 " "
+                                        LITERAL@532..533
+                                            NUMBER@532..533 "2"
+                                SEMICOLON@533..534 ";"
+                            WHITESPACE@534..537 "\n\t\t"
+                            VAR_DECL_STMT@537..557
+                                VAR_DECL@537..556
+                                    INT_TY@537..540 "int"
+                                    WHITESPACE@540..541 " "
+                                    NAME@541..548
+                                        IDENT@541..548 "tripled"
+                                    WHITESPACE@548..549 " "
+                                    EQ@549..550 "="
+                                    WHITESPACE@550..551 " "
+                                    BIN_EXPR@551..556
+                                        NAME_REF@551..552
+                                            IDENT@551..552 "x"
+                                        WHITESPACE@552..553 " "
+                                        ASTERISK@553..554 "*"
+                                        WHITESPACE@554..555 " "
+                                        LITERAL@555..556
+                                            NUMBER@555..556 "3"
+                                SEMICOLON@556..557 ";"
+                            WHITESPACE@557..560 "\n\t\t"
+                            RETURN_STMT@560..585
+                                RETURN_KW@560..566 "return"
+                                WHITESPACE@566..567 " "
+                                BIN_EXPR@567..584
+                                    NAME_REF@567..574
+                                        IDENT@567..574 "doubled"
+                                    WHITESPACE@574..575 " "
+                                    PLUS@575..576 "+"
+                                    WHITESPACE@576..577 " "
+                                    NAME_REF@577..584
+                                        IDENT@577..584 "tripled"
+                                SEMICOLON@584..585 ";"
+                            WHITESPACE@585..587 "\n\t"
+                            RBRACK@587..588 "}"
+                SEMICOLON@588..589 ";"
+            WHITESPACE@589..592 "\n\n\t"
+            COMMENT@592..637 "// Arrow lambda returning a string expression"
+            WHITESPACE@637..639 "\n\t"
+            VAR_DECL_STMT@639..672
+                VAR_DECL@639..671
+                    REF_TY@639..642 "ref"
+                    WHITESPACE@642..643 " "
+                    NAME@643..652
+                        IDENT@643..652 "stringify"
+                    WHITESPACE@652..653 " "
+                    EQ@653..654 "="
+                    WHITESPACE@654..655 " "
+                    LAMBDA_EXPR@655..671
+                        FN_KW@655..657 "fn"
+                        WHITESPACE@657..658 " "
+                        PARAM_LIST@658..665
+                            LPAREN@658..659 "("
+                            VAR_DECL@659..664
+                                INT_TY@659..662 "int"
+                                WHITESPACE@662..663 " "
+                                NAME@663..664
+                                    IDENT@663..664 "n"
+                            RPAREN@664..665 ")"
+                        WHITESPACE@665..666 " "
+                        RARROW@666..668 "->"
+                        WHITESPACE@668..669 " "
+                        UNARY_EXPR@669..671
+                            DOLLAR@669..670 "$"
+                            NAME_REF@670..671
+                                IDENT@670..671 "n"
+                SEMICOLON@671..672 ";"
+            WHITESPACE@672..675 "\n\n\t"
+            COMMENT@675..707 "// Lambda stored and then called"
+            WHITESPACE@707..709 "\n\t"
+            VAR_DECL_STMT@709..742
+                VAR_DECL@709..741
+                    REF_TY@709..712 "ref"
+                    WHITESPACE@712..713 " "
+                    NAME@713..719
+                        IDENT@713..719 "square"
+                    WHITESPACE@719..720 " "
+                    EQ@720..721 "="
+                    WHITESPACE@721..722 " "
+                    LAMBDA_EXPR@722..741
+                        FN_KW@722..724 "fn"
+                        WHITESPACE@724..725 " "
+                        PARAM_LIST@725..732
+                            LPAREN@725..726 "("
+                            VAR_DECL@726..731
+                                INT_TY@726..729 "int"
+                                WHITESPACE@729..730 " "
+                                NAME@730..731
+                                    IDENT@730..731 "n"
+                            RPAREN@731..732 ")"
+                        WHITESPACE@732..733 " "
+                        RARROW@733..735 "->"
+                        WHITESPACE@735..736 " "
+                        BIN_EXPR@736..741
+                            NAME_REF@736..737
+                                IDENT@736..737 "n"
+                            WHITESPACE@737..738 " "
+                            ASTERISK@738..739 "*"
+                            WHITESPACE@739..740 " "
+                            NAME_REF@740..741
+                                IDENT@740..741 "n"
+                SEMICOLON@741..742 ";"
+            WHITESPACE@742..744 "\n\t"
+            VAR_DECL_STMT@744..773
+                VAR_DECL@744..772
+                    INT_TY@744..747 "int"
+                    WHITESPACE@747..748 " "
+                    NAME@748..754
+                        IDENT@748..754 "result"
+                    WHITESPACE@754..755 " "
+                    EQ@755..756 "="
+                    WHITESPACE@756..757 " "
+                    CALL_EXPR@757..772
+                        NAME_REF@757..761
+                            IDENT@757..761 "call"
+                        ARG_LIST@761..772
+                            LPAREN@761..762 "("
+                            NAME_REF@762..768
+                                IDENT@762..768 "square"
+                            COMMA@768..769 ","
+                            WHITESPACE@769..770 " "
+                            LITERAL@770..771
+                                NUMBER@770..771 "5"
+                            RPAREN@771..772 ")"
+                SEMICOLON@772..773 ";"
+            WHITESPACE@773..774 "\n"
+            RBRACK@774..775 "}"
+    WHITESPACE@775..776 "\n"

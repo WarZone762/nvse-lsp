@@ -1,7 +1,7 @@
 [files]
 # `resources` is game and plugin data: editor IDs and upstream descriptions that
 # have to stay as they ship. `test_data` holds parser fixtures, most of them
-# upstream xNVSE tests, with `.ast` snapshots that depend on their exact bytes.
+# upstream xNVSE tests, with `.snap` trees that depend on their exact bytes.
 extend-exclude = ["resources/", "test_data/"]
 
 # Record signatures of the game's form types. They have to match the game.

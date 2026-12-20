@@ -468,14 +468,15 @@ impl AstNotificationParams {
 }
 
 #[cfg(test)]
-mod test {
+mod tests {
     use std::path::{Path, PathBuf};
 
     use tower_lsp_server::gen_lsp_types::{
         InitializeParams, Uri, WorkspaceFolder, WorkspaceFolders, WorkspaceFoldersInitializeParams,
     };
 
-    use super::{is_script, workspace_folders};
+    use super::{SCRIPT_EXTENSIONS, is_script, workspace_folders};
+    use crate::test_support::{Fixture, fixtures};
 
     #[test]
     #[expect(deprecated)]
@@ -528,6 +529,17 @@ mod test {
             assert!(!is_script(Path::new("a.txt"), text), "{text:?}");
         }
         assert!(!is_script(Path::new("a.gek"), "\u{feff}name a;"));
+    }
+
+    #[test]
+    fn a_script_in_the_old_syntax_is_no_script() {
+        // Whatever the file is that it is kept in.
+        for Fixture { name, text } in fixtures("txt") {
+            for extension in SCRIPT_EXTENSIONS {
+                let path = Path::new(&name).with_extension(extension);
+                assert!(!is_script(&path, &text), "{}", path.display());
+            }
+        }
     }
 
     #[test]

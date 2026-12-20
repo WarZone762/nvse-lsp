@@ -10,8 +10,6 @@ pub mod constraint;
 pub mod decl;
 pub mod infer;
 pub mod lower;
-#[cfg(test)]
-pub mod printer;
 pub mod solve;
 pub mod static_ty;
 pub mod ty;
@@ -737,7 +735,7 @@ impl UnaryOpKind {
 #[derive(Debug, Clone)]
 pub struct PostfixExpr {
     pub operand: ExprId,
-    #[cfg_attr(not(test), expect(dead_code))]
+    #[expect(dead_code)]
     pub op: PostfixOpKind,
     pub node: ast::PostfixExpr,
 }

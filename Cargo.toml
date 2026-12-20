@@ -15,8 +15,8 @@ tower-lsp-server = { version = "=0.24.0-rc.1", features = ["url-url"] }
 walkdir = "2.5.0"
 
 [dev-dependencies]
+insta = { version = "1.49.0", features = ["glob"] }
 similar-asserts = "2.0.0"
-test_each_file = "0.3.7"
 
 [profile.release]
 opt-level = 3

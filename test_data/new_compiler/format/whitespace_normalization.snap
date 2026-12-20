@@ -1,0 +1,257 @@
+---
+source: src/parser/tests.rs
+input_file: test_data/new_compiler/format/whitespace_normalization.gek
+---
+SCRIPT@0..817
+    NAME_KW@0..4 "name"
+    WHITESPACE@4..5 " "
+    NAME@5..29
+        IDENT@5..29 "whitespace_normalization"
+    SEMICOLON@29..30 ";"
+    WHITESPACE@30..32 "\n\n"
+    COMMENT@32..107 "// This file demonstrates whitespace that gets normalized by the formatter."
+    WHITESPACE@107..108 "\n"
+    COMMENT@108..179 "// The formatter collapses multiple spaces, normalizes indentation, and"
+    WHITESPACE@179..180 "\n"
+    COMMENT@180..240 "// ensures consistent spacing around operators and keywords."
+    WHITESPACE@240..242 "\n\n"
+    COMMENT@242..321 "// Extra spaces in script header are collapsed: \"name  test  ;\" -> \"name test;\""
+    WHITESPACE@321..323 "\n\n"
+    FN_DECL_ITEM@323..816
+        FN_KW@323..325 "fn"
+        WHITESPACE@325..326 " "
+        PARAM_LIST@326..328
+            LPAREN@326..327 "("
+            RPAREN@327..328 ")"
+        WHITESPACE@328..329 " "
+        BLOCK_STMT@329..816
+            LBRACK@329..330 "{"
+            WHITESPACE@330..335 "\n    "
+            COMMENT@335..369 "// Spacing around binary operators"
+            WHITESPACE@369..374 "\n    "
+            VAR_DECL_STMT@374..388
+                VAR_DECL@374..387
+                    INT_TY@374..377 "int"
+                    WHITESPACE@377..378 " "
+                    NAME@378..379
+                        IDENT@378..379 "a"
+                    WHITESPACE@379..380 " "
+                    EQ@380..381 "="
+                    WHITESPACE@381..382 " "
+                    BIN_EXPR@382..387
+                        NAME_REF@382..383
+                            IDENT@382..383 "x"
+                        WHITESPACE@383..384 " "
+                        PLUS@384..385 "+"
+                        WHITESPACE@385..386 " "
+                        NAME_REF@386..387
+                            IDENT@386..387 "y"
+                SEMICOLON@387..388 ";"
+            WHITESPACE@388..393 "\n    "
+            VAR_DECL_STMT@393..407
+                VAR_DECL@393..406
+                    INT_TY@393..396 "int"
+                    WHITESPACE@396..397 " "
+                    NAME@397..398
+                        IDENT@397..398 "b"
+                    WHITESPACE@398..399 " "
+                    EQ@399..400 "="
+                    WHITESPACE@400..401 " "
+                    BIN_EXPR@401..406
+                        NAME_REF@401..402
+                            IDENT@401..402 "x"
+                        WHITESPACE@402..403 " "
+                        MINUS@403..404 "-"
+                        WHITESPACE@404..405 " "
+                        NAME_REF@405..406
+                            IDENT@405..406 "y"
+                SEMICOLON@406..407 ";"
+            WHITESPACE@407..412 "\n    "
+            VAR_DECL_STMT@412..426
+                VAR_DECL@412..425
+                    INT_TY@412..415 "int"
+                    WHITESPACE@415..416 " "
+                    NAME@416..417
+                        IDENT@416..417 "c"
+                    WHITESPACE@417..418 " "
+                    EQ@418..419 "="
+                    WHITESPACE@419..420 " "
+                    BIN_EXPR@420..425
+                        NAME_REF@420..421
+                            IDENT@420..421 "x"
+                        WHITESPACE@421..422 " "
+                        ASTERISK@422..423 "*"
+                        WHITESPACE@423..424 " "
+                        NAME_REF@424..425
+                            IDENT@424..425 "y"
+                SEMICOLON@425..426 ";"
+            WHITESPACE@426..432 "\n\n    "
+            COMMENT@432..454 "// Spacing in var decl"
+            WHITESPACE@454..459 "\n    "
+            VAR_DECL_STMT@459..470
+                VAR_DECL@459..469
+                    INT_TY@459..462 "int"
+                    WHITESPACE@462..463 " "
+                    NAME@463..464
+                        IDENT@463..464 "d"
+                    WHITESPACE@464..465 " "
+                    EQ@465..466 "="
+                    WHITESPACE@466..467 " "
+                    LITERAL@467..469
+                        NUMBER@467..469 "42"
+                SEMICOLON@469..470 ";"
+            WHITESPACE@470..476 "\n\n    "
+            COMMENT@476..494 "// Spacing in call"
+            WHITESPACE@494..499 "\n    "
+            EXPR_STMT@499..512
+                CALL_EXPR@499..511
+                    NAME_REF@499..502
+                        IDENT@499..502 "foo"
+                    ARG_LIST@502..511
+                        LPAREN@502..503 "("
+                        NAME_REF@503..504
+                            IDENT@503..504 "a"
+                        COMMA@504..505 ","
+                        WHITESPACE@505..506 " "
+                        NAME_REF@506..507
+                            IDENT@506..507 "b"
+                        COMMA@507..508 ","
+                        WHITESPACE@508..509 " "
+                        NAME_REF@509..510
+                            IDENT@509..510 "c"
+                        RPAREN@510..511 ")"
+                SEMICOLON@511..512 ";"
+            WHITESPACE@512..518 "\n\n    "
+            COMMENT@518..534 "// Spacing in if"
+            WHITESPACE@534..539 "\n    "
+            IF_STMT@539..548
+                IF_KW@539..541 "if"
+                WHITESPACE@541..542 " "
+                LPAREN@542..543 "("
+                NAME_REF@543..544
+                    IDENT@543..544 "x"
+                RPAREN@544..545 ")"
+                WHITESPACE@545..546 " "
+                BLOCK_STMT@546..548
+                    LBRACK@546..547 "{"
+                    RBRACK@547..548 "}"
+            WHITESPACE@548..554 "\n\n    "
+            COMMENT@554..573 "// Spacing in while"
+            WHITESPACE@573..578 "\n    "
+            WHILE_STMT@578..590
+                WHILE_KW@578..583 "while"
+                WHITESPACE@583..584 " "
+                LPAREN@584..585 "("
+                NAME_REF@585..586
+                    IDENT@585..586 "x"
+                RPAREN@586..587 ")"
+                WHITESPACE@587..588 " "
+                BLOCK_STMT@588..590
+                    LBRACK@588..589 "{"
+                    RBRACK@589..590 "}"
+            WHITESPACE@590..596 "\n\n    "
+            COMMENT@596..613 "// Spacing in for"
+            WHITESPACE@613..618 "\n    "
+            FOR_STMT@618..649
+                FOR_KW@618..621 "for"
+                WHITESPACE@621..622 " "
+                LPAREN@622..623 "("
+                VAR_DECL@623..632
+                    INT_TY@623..626 "int"
+                    WHITESPACE@626..627 " "
+                    NAME@627..628
+                        IDENT@627..628 "i"
+                    WHITESPACE@628..629 " "
+                    EQ@629..630 "="
+                    WHITESPACE@630..631 " "
+                    LITERAL@631..632
+                        NUMBER@631..632 "0"
+                SEMICOLON@632..633 ";"
+                WHITESPACE@633..634 " "
+                BIN_EXPR@634..640
+                    NAME_REF@634..635
+                        IDENT@634..635 "i"
+                    WHITESPACE@635..636 " "
+                    LT@636..637 "<"
+                    WHITESPACE@637..638 " "
+                    LITERAL@638..640
+                        NUMBER@638..640 "10"
+                SEMICOLON@640..641 ";"
+                WHITESPACE@641..642 " "
+                POSTFIX_EXPR@642..645
+                    NAME_REF@642..643
+                        IDENT@642..643 "i"
+                    PLUS_2@643..645 "++"
+                RPAREN@645..646 ")"
+                WHITESPACE@646..647 " "
+                BLOCK_STMT@647..649
+                    LBRACK@647..648 "{"
+                    RBRACK@648..649 "}"
+            WHITESPACE@649..655 "\n\n    "
+            COMMENT@655..676 "// Spacing in foreach"
+            WHITESPACE@676..681 "\n    "
+            FOR_RANGE_STMT@681..711
+                FOR_KW@681..684 "for"
+                WHITESPACE@684..685 " "
+                LPAREN@685..686 "("
+                ARR_PAT@686..700
+                    LSQ_BRACK@686..687 "["
+                    VAR_DECL@687..692
+                        INT_TY@687..690 "int"
+                        WHITESPACE@690..691 " "
+                        NAME@691..692
+                            IDENT@691..692 "k"
+                    COMMA@692..693 ","
+                    WHITESPACE@693..694 " "
+                    VAR_DECL@694..699
+                        REF_TY@694..697 "ref"
+                        WHITESPACE@697..698 " "
+                        NAME@698..699
+                            IDENT@698..699 "v"
+                    RSQ_BRACK@699..700 "]"
+                WHITESPACE@700..701 " "
+                IN_KW@701..703 "in"
+                WHITESPACE@703..704 " "
+                NAME_REF@704..707
+                    IDENT@704..707 "arr"
+                RPAREN@707..708 ")"
+                WHITESPACE@708..709 " "
+                BLOCK_STMT@709..711
+                    LBRACK@709..710 "{"
+                    RBRACK@710..711 "}"
+            WHITESPACE@711..717 "\n\n    "
+            COMMENT@717..736 "// Spacing in match"
+            WHITESPACE@736..741 "\n    "
+            MATCH_STMT@741..774
+                MATCH_KW@741..746 "match"
+                WHITESPACE@746..747 " "
+                LPAREN@747..748 "("
+                NAME_REF@748..749
+                    IDENT@748..749 "x"
+                RPAREN@749..750 ")"
+                WHITESPACE@750..751 " "
+                LBRACK@751..752 "{"
+                WHITESPACE@752..761 "\n        "
+                MATCH_ARM@761..768
+                    LITERAL@761..762
+                        NUMBER@761..762 "1"
+                    WHITESPACE@762..763 " "
+                    RARROW@763..765 "->"
+                    WHITESPACE@765..766 " "
+                    BLOCK_STMT@766..768
+                        LBRACK@766..767 "{"
+                        RBRACK@767..768 "}"
+                WHITESPACE@768..773 "\n    "
+                RBRACK@773..774 "}"
+            WHITESPACE@774..780 "\n\n    "
+            COMMENT@780..800 "// Spacing in return"
+            WHITESPACE@800..805 "\n    "
+            RETURN_STMT@805..814
+                RETURN_KW@805..811 "return"
+                WHITESPACE@811..812 " "
+                NAME_REF@812..813
+                    IDENT@812..813 "x"
+                SEMICOLON@813..814 ";"
+            WHITESPACE@814..815 "\n"
+            RBRACK@815..816 "}"
+    WHITESPACE@816..817 "\n"

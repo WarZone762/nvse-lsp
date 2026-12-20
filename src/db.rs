@@ -566,18 +566,9 @@ pub trait Lookup {
 }
 
 #[cfg(test)]
-mod test {
+mod tests {
     use super::*;
-    use crate::hir::constraint::TyVar;
-
-    fn add_doc(db: &mut Database, name: &str, text: &str) -> FileId {
-        db.add_doc(TextDocumentItem {
-            uri: Uri::parse(&format!("file://{name}")).unwrap(),
-            language_id: "NVSEScript".into(),
-            version: 0,
-            text: text.into(),
-        })
-    }
+    use crate::{hir::constraint::TyVar, test_support::add_doc};
 
     #[test]
     fn a_file_is_found_by_every_spelling_of_its_uri() {

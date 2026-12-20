@@ -1,0 +1,110 @@
+//! The tests of the type checker, in a file for each thing that it checks.
+//! What more than one of them sets a script up with is here.
+
+use tower_lsp_server::gen_lsp_types::{DiagnosticSeverity, Message};
+
+use super::*;
+use crate::test_support::{add_doc, in_fn};
+
+mod arrays;
+mod bounds;
+mod calls;
+mod conditions;
+mod conversions;
+mod fixtures;
+mod flow;
+mod for_in;
+mod functions;
+mod in_operator;
+mod literals;
+mod loops;
+mod names;
+mod narrowing;
+mod returns;
+mod statements;
+
+/// The constraints of a script that knows no command.
+fn constraints(text: &str) -> Vec<Constraint> {
+    let mut db = Database::new();
+    let file_id = add_doc(&mut db, "test", text);
+    for _ in db.analyze_workspace() {}
+    db[file_id].constraints.clone()
+}
+
+/// The flow types passed to `probe` calls, in source order, and whether
+/// each value still has a type variable.
+fn probes(text: &str) -> Vec<(Ty, bool)> {
+    probes_db(&mut Database::new(), text)
+}
+
+/// [`probes`] of a script in a database that has what the script knows.
+fn probes_db(db: &mut Database, text: &str) -> Vec<(Ty, bool)> {
+    let file_id = add_doc(db, "test", text);
+    for _ in db.analyze_workspace() {}
+    let file = &db[file_id];
+    file.script_db
+        .exprs
+        .iter()
+        .filter_map(|x| match x {
+            Expr::Call(x) => Some(x),
+            _ => None,
+        })
+        .filter(|x| matches!(x.lhs.lookup(&file.script_db), Expr::NameRef(x) if x.name == "probe"))
+        .map(|x| {
+            let expr_ty = &file.types[&x.args[0]];
+            (expr_ty.ty.clone(), expr_ty.tv.is_some())
+        })
+        .collect()
+}
+
+/// What `fn () -> 1` is.
+fn lambda() -> Ty {
+    Ty::func(FunctionSignature { ret: Ty::number(), params: vec![] })
+}
+
+/// [`probes`] of a script that knows the commands.
+fn fn_probes(text: &str) -> Vec<(Ty, bool)> {
+    let mut db = Database::new();
+    db.load_functions();
+    probes_db(&mut db, text)
+}
+
+/// What the checker says of a script that knows the commands, each with what
+/// it rests on.
+fn diagnostics(text: &str) -> Vec<(String, DeclSource)> {
+    let mut db = Database::new();
+    db.load_functions();
+    let file_id = add_doc(&mut db, "test", text);
+    for _ in db.analyze_workspace() {}
+    db[file_id].type_diagnostics.iter().map(|x| (x.msg.clone(), x.source)).collect()
+}
+
+/// [`diagnostics`] of the statements of a function.
+fn errors(stmts: &str) -> Vec<(String, DeclSource)> {
+    diagnostics(&in_fn(stmts))
+}
+
+/// What the client is told of the statements of a function, with the
+/// severity of each.
+fn published(db: &mut Database, text: &str) -> Vec<(DiagnosticSeverity, String)> {
+    let file_id = add_doc(db, "test", text);
+    for _ in db.analyze_workspace() {}
+    let doc = db.doc(file_id);
+    doc.diagnostics()
+        .map(|x| {
+            let Message::String(msg) = x.message else { panic!("{:?}", x.message) };
+            (x.severity.unwrap(), msg)
+        })
+        .collect()
+}
+
+/// What the client is told of a script that knows the commands, which is
+/// warnings and nothing else.
+fn warnings(text: &str) -> Vec<String> {
+    let mut db = Database::new();
+    db.load_functions();
+    let is_warning = |x: &(DiagnosticSeverity, String)| {
+        assert_eq!(x.0, DiagnosticSeverity::Warning, "{}", x.1);
+    };
+    published(&mut db, text).into_iter().inspect(is_warning).map(|x| x.1).collect()
+}

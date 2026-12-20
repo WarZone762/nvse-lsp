@@ -230,11 +230,6 @@ impl ExprId {
     pub fn node<'a>(&self, db: &'a ScriptDatabase) -> Option<&'a dyn AstNode> {
         self.lookup(db).node()
     }
-
-    #[cfg_attr(not(test), expect(dead_code))]
-    pub fn type_(&self, doc: &Doc<'_>) -> Ty {
-        doc.types.get(self).map(|x| x.ty.clone()).unwrap_or(Ty::Any)
-    }
 }
 
 impl BlockId {

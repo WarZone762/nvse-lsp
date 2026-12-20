@@ -334,23 +334,18 @@ fn fold_drive(mut path: String) -> String {
 }
 
 #[cfg(test)]
-mod test {
+mod tests {
     use tower_lsp_server::gen_lsp_types::{
-        Diagnostic, DiagnosticSeverity, Message, Position, Range, TextDocumentItem, Uri,
+        Diagnostic, DiagnosticSeverity, Message, Position, Range,
     };
 
     use super::{LineIndex, fold_drive};
-    use crate::db::Database;
+    use crate::{db::Database, test_support::add_doc};
 
     #[test]
     fn redeclarations_are_errors_at_the_new_name() {
         let mut db = Database::new();
-        let file_id = db.add_doc(TextDocumentItem {
-            uri: Uri::parse("file://a").unwrap(),
-            language_id: "NVSEScript".into(),
-            version: 0,
-            text: "name a;\nfn () { int x; string x; }".into(),
-        });
+        let file_id = add_doc(&mut db, "a", "name a;\nfn () { int x; string x; }");
         for _ in db.analyze_workspace() {}
 
         let diagnostics = db.doc(file_id).diagnostics().collect::<Vec<_>>();
@@ -368,12 +363,7 @@ mod test {
     /// What the server says of a script that parses, and the line of each.
     fn item_errors(text: &str) -> Vec<(u32, String)> {
         let mut db = Database::new();
-        let file_id = db.add_doc(TextDocumentItem {
-            uri: Uri::parse("file://a").unwrap(),
-            language_id: "NVSEScript".into(),
-            version: 0,
-            text: text.into(),
-        });
+        let file_id = add_doc(&mut db, "a", text);
         for _ in db.analyze_workspace() {}
         assert!(db[file_id].meta.diagnostics.is_empty());
 

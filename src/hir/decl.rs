@@ -497,7 +497,7 @@ fn named_ty(name: &str) -> Option<Ty> {
 pub type FnDeclRef = Arc<FnDecl>;
 
 #[cfg(test)]
-mod test {
+mod tests {
     use super::*;
 
     #[test]
@@ -531,7 +531,7 @@ mod test {
     }
 
     #[test]
-    fn generics() {
+    fn generic_signatures_parse() {
         let decl = parse_signature("ar_Append<T>(array<T>, T) -> number").unwrap();
         let overload = &decl.overloads[0];
         assert_eq!(overload.params[1].ty, TyPat::Var(0));
@@ -544,7 +544,7 @@ mod test {
     }
 
     #[test]
-    fn literals_in_signatures() {
+    fn literals_parse_in_signatures() {
         assert_eq!(param(r#"Foo("StringMap")"#), Ty::string_lit("stringmap"));
         assert_eq!(param("Foo(5)"), Ty::number_lit(5.0));
         assert_eq!(param("Foo(true)"), Ty::bool_lit(true));
@@ -553,7 +553,7 @@ mod test {
     }
 
     #[test]
-    fn array_kinds_in_signatures() {
+    fn array_kinds_parse_in_signatures() {
         assert_eq!(param("Foo(array<any>)"), Ty::array(Ty::Any));
         assert_eq!(param("Foo(map<number, any>)"), Ty::map(Ty::Any));
         assert_eq!(param("Foo(map<string, any>)"), Ty::string_map(Ty::Any));
@@ -563,12 +563,12 @@ mod test {
     }
 
     #[test]
-    fn pairs_in_signatures() {
+    fn pairs_parse_in_signatures() {
         assert_eq!(param("Foo(pair<string, number>)"), Ty::pair(Ty::string(), Ty::number()));
     }
 
     #[test]
-    fn optional_and_variadic_params() {
+    fn optional_and_variadic_params_parse() {
         let decl = parse_signature("Foo(number?, any...)").unwrap();
         let params = &decl.overloads[0].params;
         assert!(params[0].optional && !params[0].variadic);

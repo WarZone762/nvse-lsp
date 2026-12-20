@@ -20,9 +20,6 @@ ${TARGET_DEBUG}: ${SRCS}
 ${TARGET_RELEASE}: ${SRCS}
 	cargo build --release
 
-generate-ast: ${TARGET_RELEASE}
-	scripts/generate-ast.sh
-
 # The parser Neovim colors the code of a hover with. It takes a C compiler and
 # nothing else: `parser.c` is checked in, and no rule here makes it from
 # `grammar.js`, so that an install never needs the `tree-sitter` CLI.

@@ -10,6 +10,8 @@ mod hir;
 mod lexer;
 mod parser;
 mod syntax_node;
+#[cfg(test)]
+mod test_support;
 mod tree_builder;
 mod validation;
 

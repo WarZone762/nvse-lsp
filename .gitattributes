@@ -1,0 +1,3 @@
+# The trees next to the scripts hold byte offsets into them, so a script is
+# the same bytes wherever it is checked out.
+/test_data/** text eol=lf

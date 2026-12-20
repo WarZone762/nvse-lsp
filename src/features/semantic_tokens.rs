@@ -178,21 +178,14 @@ impl SemanticTokenBuilder {
 }
 
 #[cfg(test)]
-mod test {
-    use tower_lsp_server::gen_lsp_types::{TextDocumentItem, Uri};
-
+mod tests {
     use super::LEGEND;
-    use crate::db::Database;
+    use crate::{db::Database, test_support::add_doc};
 
     /// The tokens on a line of a script, each as its column, length and type.
     fn tokens(text: &str, line: u32) -> Vec<(u32, u32, &'static str)> {
         let mut db = Database::new();
-        let file_id = db.add_doc(TextDocumentItem {
-            uri: Uri::parse("file:///a").unwrap(),
-            language_id: "NVSEScript".into(),
-            version: 0,
-            text: text.into(),
-        });
+        let file_id = add_doc(&mut db, "a", text);
         for _ in db.analyze_workspace() {}
 
         let (mut token_line, mut column) = (0, 0);

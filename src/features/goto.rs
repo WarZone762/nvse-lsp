@@ -33,10 +33,10 @@ impl Doc<'_> {
 }
 
 #[cfg(test)]
-mod test {
+mod tests {
     use tower_lsp_server::gen_lsp_types::{Definition, DefinitionResponse, Location};
 
-    use crate::features::test::workspace;
+    use crate::test_support::workspace;
 
     /// `file line:start-end` of a location.
     fn show(location: &Location) -> String {

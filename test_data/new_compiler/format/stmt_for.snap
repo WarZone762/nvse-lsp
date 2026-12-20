@@ -1,0 +1,611 @@
+---
+source: src/parser/tests.rs
+input_file: test_data/new_compiler/format/stmt_for.gek
+---
+SCRIPT@0..1225
+    NAME_KW@0..4 "name"
+    WHITESPACE@4..5 " "
+    NAME@5..13
+        IDENT@5..13 "stmt_for"
+    SEMICOLON@13..14 ";"
+    WHITESPACE@14..16 "\n\n"
+    FN_DECL_ITEM@16..1224
+        FN_KW@16..18 "fn"
+        WHITESPACE@18..19 " "
+        PARAM_LIST@19..21
+            LPAREN@19..20 "("
+            RPAREN@20..21 ")"
+        WHITESPACE@21..22 " "
+        BLOCK_STMT@22..1224
+            LBRACK@22..23 "{"
+            WHITESPACE@23..28 "\n    "
+            COMMENT@28..48 "// All parts present"
+            WHITESPACE@48..53 "\n    "
+            FOR_STMT@53..84
+                FOR_KW@53..56 "for"
+                WHITESPACE@56..57 " "
+                LPAREN@57..58 "("
+                VAR_DECL@58..67
+                    INT_TY@58..61 "int"
+                    WHITESPACE@61..62 " "
+                    NAME@62..63
+                        IDENT@62..63 "i"
+                    WHITESPACE@63..64 " "
+                    EQ@64..65 "="
+                    WHITESPACE@65..66 " "
+                    LITERAL@66..67
+                        NUMBER@66..67 "0"
+                SEMICOLON@67..68 ";"
+                WHITESPACE@68..69 " "
+                BIN_EXPR@69..75
+                    NAME_REF@69..70
+                        IDENT@69..70 "i"
+                    WHITESPACE@70..71 " "
+                    LT@71..72 "<"
+                    WHITESPACE@72..73 " "
+                    LITERAL@73..75
+                        NUMBER@73..75 "10"
+                SEMICOLON@75..76 ";"
+                WHITESPACE@76..77 " "
+                POSTFIX_EXPR@77..80
+                    NAME_REF@77..78
+                        IDENT@77..78 "i"
+                    PLUS_2@78..80 "++"
+                RPAREN@80..81 ")"
+                WHITESPACE@81..82 " "
+                BLOCK_STMT@82..84
+                    LBRACK@82..83 "{"
+                    RBRACK@83..84 "}"
+            WHITESPACE@84..90 "\n\n    "
+            COMMENT@90..121 "// All parts present, with body"
+            WHITESPACE@121..126 "\n    "
+            FOR_STMT@126..182
+                FOR_KW@126..129 "for"
+                WHITESPACE@129..130 " "
+                LPAREN@130..131 "("
+                VAR_DECL@131..140
+                    INT_TY@131..134 "int"
+                    WHITESPACE@134..135 " "
+                    NAME@135..136
+                        IDENT@135..136 "i"
+                    WHITESPACE@136..137 " "
+                    EQ@137..138 "="
+                    WHITESPACE@138..139 " "
+                    LITERAL@139..140
+                        NUMBER@139..140 "0"
+                SEMICOLON@140..141 ";"
+                WHITESPACE@141..142 " "
+                BIN_EXPR@142..147
+                    NAME_REF@142..143
+                        IDENT@142..143 "i"
+                    WHITESPACE@143..144 " "
+                    LT@144..145 "<"
+                    WHITESPACE@145..146 " "
+                    LITERAL@146..147
+                        NUMBER@146..147 "3"
+                SEMICOLON@147..148 ";"
+                WHITESPACE@148..149 " "
+                POSTFIX_EXPR@149..152
+                    NAME_REF@149..150
+                        IDENT@149..150 "i"
+                    PLUS_2@150..152 "++"
+                RPAREN@152..153 ")"
+                WHITESPACE@153..154 " "
+                BLOCK_STMT@154..182
+                    LBRACK@154..155 "{"
+                    WHITESPACE@155..164 "\n        "
+                    EXPR_STMT@164..176
+                        CALL_EXPR@164..175
+                            NAME_REF@164..171
+                                IDENT@164..171 "Message"
+                            ARG_LIST@171..175
+                                LPAREN@171..172 "("
+                                UNARY_EXPR@172..174
+                                    DOLLAR@172..173 "$"
+                                    NAME_REF@173..174
+                                        IDENT@173..174 "i"
+                                RPAREN@174..175 ")"
+                        SEMICOLON@175..176 ";"
+                    WHITESPACE@176..181 "\n    "
+                    RBRACK@181..182 "}"
+            WHITESPACE@182..188 "\n\n    "
+            COMMENT@188..211 "// Init without a value"
+            WHITESPACE@211..216 "\n    "
+            FOR_STMT@216..243
+                FOR_KW@216..219 "for"
+                WHITESPACE@219..220 " "
+                LPAREN@220..221 "("
+                VAR_DECL@221..226
+                    INT_TY@221..224 "int"
+                    WHITESPACE@224..225 " "
+                    NAME@225..226
+                        IDENT@225..226 "i"
+                SEMICOLON@226..227 ";"
+                WHITESPACE@227..228 " "
+                BIN_EXPR@228..234
+                    NAME_REF@228..229
+                        IDENT@228..229 "i"
+                    WHITESPACE@229..230 " "
+                    LT@230..231 "<"
+                    WHITESPACE@231..232 " "
+                    LITERAL@232..234
+                        NUMBER@232..234 "10"
+                SEMICOLON@234..235 ";"
+                WHITESPACE@235..236 " "
+                POSTFIX_EXPR@236..239
+                    NAME_REF@236..237
+                        IDENT@236..237 "i"
+                    PLUS_2@237..239 "++"
+                RPAREN@239..240 ")"
+                WHITESPACE@240..241 " "
+                BLOCK_STMT@241..243
+                    LBRACK@241..242 "{"
+                    RBRACK@242..243 "}"
+            WHITESPACE@243..249 "\n\n    "
+            COMMENT@249..266 "// Decrement loop"
+            WHITESPACE@266..271 "\n    "
+            FOR_STMT@271..328
+                FOR_KW@271..274 "for"
+                WHITESPACE@274..275 " "
+                LPAREN@275..276 "("
+                VAR_DECL@276..286
+                    INT_TY@276..279 "int"
+                    WHITESPACE@279..280 " "
+                    NAME@280..281
+                        IDENT@280..281 "i"
+                    WHITESPACE@281..282 " "
+                    EQ@282..283 "="
+                    WHITESPACE@283..284 " "
+                    LITERAL@284..286
+                        NUMBER@284..286 "10"
+                SEMICOLON@286..287 ";"
+                WHITESPACE@287..288 " "
+                BIN_EXPR@288..293
+                    NAME_REF@288..289
+                        IDENT@288..289 "i"
+                    WHITESPACE@289..290 " "
+                    GT@290..291 ">"
+                    WHITESPACE@291..292 " "
+                    LITERAL@292..293
+                        NUMBER@292..293 "0"
+                SEMICOLON@293..294 ";"
+                WHITESPACE@294..295 " "
+                POSTFIX_EXPR@295..298
+                    NAME_REF@295..296
+                        IDENT@295..296 "i"
+                    MINUS_2@296..298 "--"
+                RPAREN@298..299 ")"
+                WHITESPACE@299..300 " "
+                BLOCK_STMT@300..328
+                    LBRACK@300..301 "{"
+                    WHITESPACE@301..310 "\n        "
+                    EXPR_STMT@310..322
+                        CALL_EXPR@310..321
+                            NAME_REF@310..317
+                                IDENT@310..317 "Message"
+                            ARG_LIST@317..321
+                                LPAREN@317..318 "("
+                                UNARY_EXPR@318..320
+                                    DOLLAR@318..319 "$"
+                                    NAME_REF@319..320
+                                        IDENT@319..320 "i"
+                                RPAREN@320..321 ")"
+                        SEMICOLON@321..322 ";"
+                    WHITESPACE@322..327 "\n    "
+                    RBRACK@327..328 "}"
+            WHITESPACE@328..334 "\n\n    "
+            COMMENT@334..353 "// Nested for loops"
+            WHITESPACE@353..358 "\n    "
+            FOR_STMT@358..466
+                FOR_KW@358..361 "for"
+                WHITESPACE@361..362 " "
+                LPAREN@362..363 "("
+                VAR_DECL@363..372
+                    INT_TY@363..366 "int"
+                    WHITESPACE@366..367 " "
+                    NAME@367..368
+                        IDENT@367..368 "i"
+                    WHITESPACE@368..369 " "
+                    EQ@369..370 "="
+                    WHITESPACE@370..371 " "
+                    LITERAL@371..372
+                        NUMBER@371..372 "0"
+                SEMICOLON@372..373 ";"
+                WHITESPACE@373..374 " "
+                BIN_EXPR@374..379
+                    NAME_REF@374..375
+                        IDENT@374..375 "i"
+                    WHITESPACE@375..376 " "
+                    LT@376..377 "<"
+                    WHITESPACE@377..378 " "
+                    LITERAL@378..379
+                        NUMBER@378..379 "3"
+                SEMICOLON@379..380 ";"
+                WHITESPACE@380..381 " "
+                POSTFIX_EXPR@381..384
+                    NAME_REF@381..382
+                        IDENT@381..382 "i"
+                    PLUS_2@382..384 "++"
+                RPAREN@384..385 ")"
+                WHITESPACE@385..386 " "
+                BLOCK_STMT@386..466
+                    LBRACK@386..387 "{"
+                    WHITESPACE@387..396 "\n        "
+                    FOR_STMT@396..460
+                        FOR_KW@396..399 "for"
+                        WHITESPACE@399..400 " "
+                        LPAREN@400..401 "("
+                        VAR_DECL@401..410
+                            INT_TY@401..404 "int"
+                            WHITESPACE@404..405 " "
+                            NAME@405..406
+                                IDENT@405..406 "j"
+                            WHITESPACE@406..407 " "
+                            EQ@407..408 "="
+                            WHITESPACE@408..409 " "
+                            LITERAL@409..410
+                                NUMBER@409..410 "0"
+                        SEMICOLON@410..411 ";"
+                        WHITESPACE@411..412 " "
+                        BIN_EXPR@412..417
+                            NAME_REF@412..413
+                                IDENT@412..413 "j"
+                            WHITESPACE@413..414 " "
+                            LT@414..415 "<"
+                            WHITESPACE@415..416 " "
+                            LITERAL@416..417
+                                NUMBER@416..417 "3"
+                        SEMICOLON@417..418 ";"
+                        WHITESPACE@418..419 " "
+                        POSTFIX_EXPR@419..422
+                            NAME_REF@419..420
+                                IDENT@419..420 "j"
+                            PLUS_2@420..422 "++"
+                        RPAREN@422..423 ")"
+                        WHITESPACE@423..424 " "
+                        BLOCK_STMT@424..460
+                            LBRACK@424..425 "{"
+                            WHITESPACE@425..438 "\n            "
+                            EXPR_STMT@438..450
+                                CALL_EXPR@438..449
+                                    NAME_REF@438..445
+                                        IDENT@438..445 "Message"
+                                    ARG_LIST@445..449
+                                        LPAREN@445..446 "("
+                                        UNARY_EXPR@446..448
+                                            DOLLAR@446..447 "$"
+                                            NAME_REF@447..448
+                                                IDENT@447..448 "i"
+                                        RPAREN@448..449 ")"
+                                SEMICOLON@449..450 ";"
+                            WHITESPACE@450..459 "\n        "
+                            RBRACK@459..460 "}"
+                    WHITESPACE@460..465 "\n    "
+                    RBRACK@465..466 "}"
+            WHITESPACE@466..472 "\n\n    "
+            COMMENT@472..520 "// Comment between for keyword and opening paren"
+            WHITESPACE@520..525 "\n    "
+            FOR_STMT@525..565
+                FOR_KW@525..528 "for"
+                WHITESPACE@528..529 " "
+                COMMENT@529..533 "// c"
+                WHITESPACE@533..538 "\n    "
+                LPAREN@538..539 "("
+                VAR_DECL@539..548
+                    INT_TY@539..542 "int"
+                    WHITESPACE@542..543 " "
+                    NAME@543..544
+                        IDENT@543..544 "i"
+                    WHITESPACE@544..545 " "
+                    EQ@545..546 "="
+                    WHITESPACE@546..547 " "
+                    LITERAL@547..548
+                        NUMBER@547..548 "0"
+                SEMICOLON@548..549 ";"
+                WHITESPACE@549..550 " "
+                BIN_EXPR@550..556
+                    NAME_REF@550..551
+                        IDENT@550..551 "i"
+                    WHITESPACE@551..552 " "
+                    LT@552..553 "<"
+                    WHITESPACE@553..554 " "
+                    LITERAL@554..556
+                        NUMBER@554..556 "10"
+                SEMICOLON@556..557 ";"
+                WHITESPACE@557..558 " "
+                POSTFIX_EXPR@558..561
+                    NAME_REF@558..559
+                        IDENT@558..559 "i"
+                    PLUS_2@559..561 "++"
+                RPAREN@561..562 ")"
+                WHITESPACE@562..563 " "
+                BLOCK_STMT@563..565
+                    LBRACK@563..564 "{"
+                    RBRACK@564..565 "}"
+            WHITESPACE@565..571 "\n\n    "
+            COMMENT@571..614 "// Comment between lparen and init var-decl"
+            WHITESPACE@614..619 "\n    "
+            FOR_STMT@619..660
+                FOR_KW@619..622 "for"
+                WHITESPACE@622..623 " "
+                LPAREN@623..624 "("
+                WHITESPACE@624..625 " "
+                COMMENT@625..629 "// c"
+                WHITESPACE@629..634 "\n    "
+                VAR_DECL@634..643
+                    INT_TY@634..637 "int"
+                    WHITESPACE@637..638 " "
+                    NAME@638..639
+                        IDENT@638..639 "i"
+                    WHITESPACE@639..640 " "
+                    EQ@640..641 "="
+                    WHITESPACE@641..642 " "
+                    LITERAL@642..643
+                        NUMBER@642..643 "0"
+                SEMICOLON@643..644 ";"
+                WHITESPACE@644..645 " "
+                BIN_EXPR@645..651
+                    NAME_REF@645..646
+                        IDENT@645..646 "i"
+                    WHITESPACE@646..647 " "
+                    LT@647..648 "<"
+                    WHITESPACE@648..649 " "
+                    LITERAL@649..651
+                        NUMBER@649..651 "10"
+                SEMICOLON@651..652 ";"
+                WHITESPACE@652..653 " "
+                POSTFIX_EXPR@653..656
+                    NAME_REF@653..654
+                        IDENT@653..654 "i"
+                    PLUS_2@654..656 "++"
+                RPAREN@656..657 ")"
+                WHITESPACE@657..658 " "
+                BLOCK_STMT@658..660
+                    LBRACK@658..659 "{"
+                    RBRACK@659..660 "}"
+            WHITESPACE@660..666 "\n\n    "
+            COMMENT@666..709 "// Comment between init and first semicolon"
+            WHITESPACE@709..714 "\n    "
+            FOR_STMT@714..755
+                FOR_KW@714..717 "for"
+                WHITESPACE@717..718 " "
+                LPAREN@718..719 "("
+                VAR_DECL@719..728
+                    INT_TY@719..722 "int"
+                    WHITESPACE@722..723 " "
+                    NAME@723..724
+                        IDENT@723..724 "i"
+                    WHITESPACE@724..725 " "
+                    EQ@725..726 "="
+                    WHITESPACE@726..727 " "
+                    LITERAL@727..728
+                        NUMBER@727..728 "0"
+                WHITESPACE@728..729 " "
+                COMMENT@729..733 "// c"
+                WHITESPACE@733..738 "\n    "
+                SEMICOLON@738..739 ";"
+                WHITESPACE@739..740 " "
+                BIN_EXPR@740..746
+                    NAME_REF@740..741
+                        IDENT@740..741 "i"
+                    WHITESPACE@741..742 " "
+                    LT@742..743 "<"
+                    WHITESPACE@743..744 " "
+                    LITERAL@744..746
+                        NUMBER@744..746 "10"
+                SEMICOLON@746..747 ";"
+                WHITESPACE@747..748 " "
+                POSTFIX_EXPR@748..751
+                    NAME_REF@748..749
+                        IDENT@748..749 "i"
+                    PLUS_2@749..751 "++"
+                RPAREN@751..752 ")"
+                WHITESPACE@752..753 " "
+                BLOCK_STMT@753..755
+                    LBRACK@753..754 "{"
+                    RBRACK@754..755 "}"
+            WHITESPACE@755..761 "\n\n    "
+            COMMENT@761..804 "// Comment between first semicolon and cond"
+            WHITESPACE@804..809 "\n    "
+            FOR_STMT@809..849
+                FOR_KW@809..812 "for"
+                WHITESPACE@812..813 " "
+                LPAREN@813..814 "("
+                VAR_DECL@814..823
+                    INT_TY@814..817 "int"
+                    WHITESPACE@817..818 " "
+                    NAME@818..819
+                        IDENT@818..819 "i"
+                    WHITESPACE@819..820 " "
+                    EQ@820..821 "="
+                    WHITESPACE@821..822 " "
+                    LITERAL@822..823
+                        NUMBER@822..823 "0"
+                SEMICOLON@823..824 ";"
+                WHITESPACE@824..825 " "
+                COMMENT@825..829 "// c"
+                WHITESPACE@829..834 "\n    "
+                BIN_EXPR@834..840
+                    NAME_REF@834..835
+                        IDENT@834..835 "i"
+                    WHITESPACE@835..836 " "
+                    LT@836..837 "<"
+                    WHITESPACE@837..838 " "
+                    LITERAL@838..840
+                        NUMBER@838..840 "10"
+                SEMICOLON@840..841 ";"
+                WHITESPACE@841..842 " "
+                POSTFIX_EXPR@842..845
+                    NAME_REF@842..843
+                        IDENT@842..843 "i"
+                    PLUS_2@843..845 "++"
+                RPAREN@845..846 ")"
+                WHITESPACE@846..847 " "
+                BLOCK_STMT@847..849
+                    LBRACK@847..848 "{"
+                    RBRACK@848..849 "}"
+            WHITESPACE@849..855 "\n\n    "
+            COMMENT@855..899 "// Comment between cond and second semicolon"
+            WHITESPACE@899..904 "\n    "
+            FOR_STMT@904..945
+                FOR_KW@904..907 "for"
+                WHITESPACE@907..908 " "
+                LPAREN@908..909 "("
+                VAR_DECL@909..918
+                    INT_TY@909..912 "int"
+                    WHITESPACE@912..913 " "
+                    NAME@913..914
+                        IDENT@913..914 "i"
+                    WHITESPACE@914..915 " "
+                    EQ@915..916 "="
+                    WHITESPACE@916..917 " "
+                    LITERAL@917..918
+                        NUMBER@917..918 "0"
+                SEMICOLON@918..919 ";"
+                WHITESPACE@919..920 " "
+                BIN_EXPR@920..926
+                    NAME_REF@920..921
+                        IDENT@920..921 "i"
+                    WHITESPACE@921..922 " "
+                    LT@922..923 "<"
+                    WHITESPACE@923..924 " "
+                    LITERAL@924..926
+                        NUMBER@924..926 "10"
+                WHITESPACE@926..927 " "
+                COMMENT@927..931 "// c"
+                WHITESPACE@931..936 "\n    "
+                SEMICOLON@936..937 ";"
+                WHITESPACE@937..938 " "
+                POSTFIX_EXPR@938..941
+                    NAME_REF@938..939
+                        IDENT@938..939 "i"
+                    PLUS_2@939..941 "++"
+                RPAREN@941..942 ")"
+                WHITESPACE@942..943 " "
+                BLOCK_STMT@943..945
+                    LBRACK@943..944 "{"
+                    RBRACK@944..945 "}"
+            WHITESPACE@945..951 "\n\n    "
+            COMMENT@951..1000 "// Comment between second semicolon and loop expr"
+            WHITESPACE@1000..1005 "\n    "
+            FOR_STMT@1005..1045
+                FOR_KW@1005..1008 "for"
+                WHITESPACE@1008..1009 " "
+                LPAREN@1009..1010 "("
+                VAR_DECL@1010..1019
+                    INT_TY@1010..1013 "int"
+                    WHITESPACE@1013..1014 " "
+                    NAME@1014..1015
+                        IDENT@1014..1015 "i"
+                    WHITESPACE@1015..1016 " "
+                    EQ@1016..1017 "="
+                    WHITESPACE@1017..1018 " "
+                    LITERAL@1018..1019
+                        NUMBER@1018..1019 "0"
+                SEMICOLON@1019..1020 ";"
+                WHITESPACE@1020..1021 " "
+                BIN_EXPR@1021..1027
+                    NAME_REF@1021..1022
+                        IDENT@1021..1022 "i"
+                    WHITESPACE@1022..1023 " "
+                    LT@1023..1024 "<"
+                    WHITESPACE@1024..1025 " "
+                    LITERAL@1025..1027
+                        NUMBER@1025..1027 "10"
+                SEMICOLON@1027..1028 ";"
+                WHITESPACE@1028..1029 " "
+                COMMENT@1029..1033 "// c"
+                WHITESPACE@1033..1038 "\n    "
+                POSTFIX_EXPR@1038..1041
+                    NAME_REF@1038..1039
+                        IDENT@1038..1039 "i"
+                    PLUS_2@1039..1041 "++"
+                RPAREN@1041..1042 ")"
+                WHITESPACE@1042..1043 " "
+                BLOCK_STMT@1043..1045
+                    LBRACK@1043..1044 "{"
+                    RBRACK@1044..1045 "}"
+            WHITESPACE@1045..1051 "\n\n    "
+            COMMENT@1051..1090 "// Comment between loop expr and rparen"
+            WHITESPACE@1090..1095 "\n    "
+            FOR_STMT@1095..1136
+                FOR_KW@1095..1098 "for"
+                WHITESPACE@1098..1099 " "
+                LPAREN@1099..1100 "("
+                VAR_DECL@1100..1109
+                    INT_TY@1100..1103 "int"
+                    WHITESPACE@1103..1104 " "
+                    NAME@1104..1105
+                        IDENT@1104..1105 "i"
+                    WHITESPACE@1105..1106 " "
+                    EQ@1106..1107 "="
+                    WHITESPACE@1107..1108 " "
+                    LITERAL@1108..1109
+                        NUMBER@1108..1109 "0"
+                SEMICOLON@1109..1110 ";"
+                WHITESPACE@1110..1111 " "
+                BIN_EXPR@1111..1117
+                    NAME_REF@1111..1112
+                        IDENT@1111..1112 "i"
+                    WHITESPACE@1112..1113 " "
+                    LT@1113..1114 "<"
+                    WHITESPACE@1114..1115 " "
+                    LITERAL@1115..1117
+                        NUMBER@1115..1117 "10"
+                SEMICOLON@1117..1118 ";"
+                WHITESPACE@1118..1119 " "
+                POSTFIX_EXPR@1119..1122
+                    NAME_REF@1119..1120
+                        IDENT@1119..1120 "i"
+                    PLUS_2@1120..1122 "++"
+                WHITESPACE@1122..1123 " "
+                COMMENT@1123..1127 "// c"
+                WHITESPACE@1127..1132 "\n    "
+                RPAREN@1132..1133 ")"
+                WHITESPACE@1133..1134 " "
+                BLOCK_STMT@1134..1136
+                    LBRACK@1134..1135 "{"
+                    RBRACK@1135..1136 "}"
+            WHITESPACE@1136..1142 "\n\n    "
+            COMMENT@1142..1177 "// Comment between rparen and block"
+            WHITESPACE@1177..1182 "\n    "
+            FOR_STMT@1182..1222
+                FOR_KW@1182..1185 "for"
+                WHITESPACE@1185..1186 " "
+                LPAREN@1186..1187 "("
+                VAR_DECL@1187..1196
+                    INT_TY@1187..1190 "int"
+                    WHITESPACE@1190..1191 " "
+                    NAME@1191..1192
+                        IDENT@1191..1192 "i"
+                    WHITESPACE@1192..1193 " "
+                    EQ@1193..1194 "="
+                    WHITESPACE@1194..1195 " "
+                    LITERAL@1195..1196
+                        NUMBER@1195..1196 "0"
+                SEMICOLON@1196..1197 ";"
+                WHITESPACE@1197..1198 " "
+                BIN_EXPR@1198..1204
+                    NAME_REF@1198..1199
+                        IDENT@1198..1199 "i"
+                    WHITESPACE@1199..1200 " "
+                    LT@1200..1201 "<"
+                    WHITESPACE@1201..1202 " "
+                    LITERAL@1202..1204
+                        NUMBER@1202..1204 "10"
+                SEMICOLON@1204..1205 ";"
+                WHITESPACE@1205..1206 " "
+                POSTFIX_EXPR@1206..1209
+                    NAME_REF@1206..1207
+                        IDENT@1206..1207 "i"
+                    PLUS_2@1207..1209 "++"
+                RPAREN@1209..1210 ")"
+                WHITESPACE@1210..1211 " "
+                COMMENT@1211..1215 "// c"
+                WHITESPACE@1215..1220 "\n    "
+                BLOCK_STMT@1220..1222
+                    LBRACK@1220..1221 "{"
+                    RBRACK@1221..1222 "}"
+            WHITESPACE@1222..1223 "\n"
+            RBRACK@1223..1224 "}"
+    WHITESPACE@1224..1225 "\n"

@@ -551,12 +551,12 @@ pub fn number_value(text: &str) -> Option<(f32, bool)> {
 }
 
 #[cfg(test)]
-mod test {
+mod tests {
     use super::*;
-    use crate::tree_builder::parse_str;
+    use crate::{test_support::in_fn, tree_builder::parse_str};
 
     fn lowered(stmts: &str) -> ScriptDatabase {
-        let text = format!("name a; fn () {{ {stmts} }}");
+        let text = in_fn(stmts);
         lower(&text, FileId(0), parse_str(&text).0).1
     }
 
@@ -649,7 +649,7 @@ mod test {
 
     /// The bindings of a name in the statements of a function.
     fn bindings_in_fn(stmts: &str, name: &str) -> String {
-        bindings(&format!("name a; fn () {{ {stmts} }}"), name)
+        bindings(&in_fn(stmts), name)
     }
 
     #[test]
@@ -702,7 +702,7 @@ mod test {
     }
 
     fn redeclared_in_fn(stmts: &str) -> String {
-        redeclared(&format!("name a; fn () {{ {stmts} }}"))
+        redeclared(&in_fn(stmts))
     }
 
     #[test]

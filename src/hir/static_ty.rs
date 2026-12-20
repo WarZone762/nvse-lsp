@@ -220,7 +220,7 @@ impl Operator {
 }
 
 #[cfg(test)]
-mod test {
+mod tests {
     use super::{Operator::*, StaticTy::*, *};
 
     #[test]

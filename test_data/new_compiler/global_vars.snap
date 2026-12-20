@@ -1,0 +1,204 @@
+---
+source: src/parser/tests.rs
+input_file: test_data/new_compiler/global_vars.gek
+---
+SCRIPT@0..521
+    NAME_KW@0..4 "name"
+    WHITESPACE@4..5 " "
+    NAME@5..16
+        IDENT@5..16 "global_vars"
+    SEMICOLON@16..17 ";"
+    WHITESPACE@17..19 "\n\n"
+    COMMENT@19..91 "// Declarations of every primitive type at script scope (no initialiser)"
+    WHITESPACE@91..92 "\n"
+    VAR_DECL_STMT@92..101
+        VAR_DECL@92..100
+            INT_TY@92..95 "int"
+            WHITESPACE@95..96 " "
+            NAME@96..100
+                IDENT@96..100 "gInt"
+        SEMICOLON@100..101 ";"
+    WHITESPACE@101..102 "\n"
+    VAR_DECL_STMT@102..117
+        VAR_DECL@102..116
+            DOUBLE_TY@102..108 "double"
+            WHITESPACE@108..109 " "
+            NAME@109..116
+                IDENT@109..116 "gDouble"
+        SEMICOLON@116..117 ";"
+    WHITESPACE@117..118 "\n"
+    VAR_DECL_STMT@118..131
+        VAR_DECL@118..130
+            FLOAT_TY@118..123 "float"
+            WHITESPACE@123..124 " "
+            NAME@124..130
+                IDENT@124..130 "gFloat"
+        SEMICOLON@130..131 ";"
+    WHITESPACE@131..132 "\n"
+    VAR_DECL_STMT@132..141
+        VAR_DECL@132..140
+            REF_TY@132..135 "ref"
+            WHITESPACE@135..136 " "
+            NAME@136..140
+                IDENT@136..140 "gRef"
+        SEMICOLON@140..141 ";"
+    WHITESPACE@141..142 "\n"
+    VAR_DECL_STMT@142..157
+        VAR_DECL@142..156
+            STRING_TY@142..148 "string"
+            WHITESPACE@148..149 " "
+            NAME@149..156
+                IDENT@149..156 "gString"
+        SEMICOLON@156..157 ";"
+    WHITESPACE@157..158 "\n"
+    VAR_DECL_STMT@158..171
+        VAR_DECL@158..170
+            ARRAY_TY@158..163 "array"
+            WHITESPACE@163..164 " "
+            NAME@164..170
+                IDENT@164..170 "gArray"
+        SEMICOLON@170..171 ";"
+    WHITESPACE@171..173 "\n\n"
+    COMMENT@173..214 "// Multiple names in a single declaration"
+    WHITESPACE@214..215 "\n"
+    VAR_DECL_STMT@215..230
+        VAR_DECL@215..229
+            INT_TY@215..218 "int"
+            WHITESPACE@218..219 " "
+            NAME@219..221
+                IDENT@219..221 "gA"
+            COMMA@221..222 ","
+            WHITESPACE@222..223 " "
+            NAME@223..225
+                IDENT@223..225 "gB"
+            COMMA@225..226 ","
+            WHITESPACE@226..227 " "
+            NAME@227..229
+                IDENT@227..229 "gC"
+        SEMICOLON@229..230 ";"
+    WHITESPACE@230..232 "\n\n"
+    COMMENT@232..267 "// `bool` is another name for `int`"
+    WHITESPACE@267..268 "\n"
+    VAR_DECL_STMT@268..279
+        VAR_DECL@268..278
+            BOOL_TY@268..272 "bool"
+            WHITESPACE@272..273 " "
+            NAME@273..278
+                IDENT@273..278 "gFlag"
+        SEMICOLON@278..279 ";"
+    WHITESPACE@279..281 "\n\n"
+    COMMENT@281..328 "// A word that is a keyword elsewhere is a name"
+    WHITESPACE@328..329 "\n"
+    VAR_DECL_STMT@329..359
+        VAR_DECL@329..358
+            INT_TY@329..332 "int"
+            WHITESPACE@332..333 " "
+            NAME@333..339
+                IDENT@333..339 "export"
+            COMMA@339..340 ","
+            WHITESPACE@340..341 " "
+            NAME@341..348
+                IDENT@341..348 "version"
+            COMMA@348..349 ","
+            WHITESPACE@349..350 " "
+            NAME@350..358
+                IDENT@350..358 "GameMode"
+        SEMICOLON@358..359 ";"
+    WHITESPACE@359..361 "\n\n"
+    FN_DECL_ITEM@361..520
+        FN_KW@361..363 "fn"
+        WHITESPACE@363..364 " "
+        PARAM_LIST@364..366
+            LPAREN@364..365 "("
+            RPAREN@365..366 ")"
+        WHITESPACE@366..367 " "
+        BLOCK_STMT@367..520
+            LBRACK@367..368 "{"
+            WHITESPACE@368..370 "\n\t"
+            COMMENT@370..411 "// Reference and mutate script-scope vars"
+            WHITESPACE@411..413 "\n\t"
+            EXPR_STMT@413..423
+                BIN_EXPR@413..422
+                    NAME_REF@413..417
+                        IDENT@413..417 "gInt"
+                    WHITESPACE@417..418 " "
+                    EQ@418..419 "="
+                    WHITESPACE@419..420 " "
+                    LITERAL@420..422
+                        NUMBER@420..422 "10"
+                SEMICOLON@422..423 ";"
+            WHITESPACE@423..425 "\n\t"
+            EXPR_STMT@425..443
+                BIN_EXPR@425..442
+                    NAME_REF@425..432
+                        IDENT@425..432 "gString"
+                    WHITESPACE@432..433 " "
+                    EQ@433..434 "="
+                    WHITESPACE@434..435 " "
+                    STR_EXPR@435..442
+                        QUOTE_DOUBLE@435..436 "\""
+                        STR_SHARD_LITERAL@436..441
+                            STR_SHARD@436..441 "world"
+                        QUOTE_DOUBLE@441..442 "\""
+                SEMICOLON@442..443 ";"
+            WHITESPACE@443..445 "\n\t"
+            EXPR_STMT@445..458
+                BIN_EXPR@445..457
+                    NAME_REF@445..447
+                        IDENT@445..447 "gA"
+                    WHITESPACE@447..448 " "
+                    EQ@448..449 "="
+                    WHITESPACE@449..450 " "
+                    BIN_EXPR@450..457
+                        NAME_REF@450..452
+                            IDENT@450..452 "gB"
+                        WHITESPACE@452..453 " "
+                        PLUS@453..454 "+"
+                        WHITESPACE@454..455 " "
+                        NAME_REF@455..457
+                            IDENT@455..457 "gC"
+                SEMICOLON@457..458 ";"
+            WHITESPACE@458..460 "\n\t"
+            EXPR_STMT@460..473
+                BIN_EXPR@460..472
+                    NAME_REF@460..465
+                        IDENT@460..465 "gFlag"
+                    WHITESPACE@465..466 " "
+                    EQ@466..467 "="
+                    WHITESPACE@467..468 " "
+                    LITERAL@468..472
+                        BOOL@468..472 "true"
+                SEMICOLON@472..473 ";"
+            WHITESPACE@473..475 "\n\t"
+            EXPR_STMT@475..503
+                BIN_EXPR@475..502
+                    NAME_REF@475..481
+                        IDENT@475..481 "export"
+                    WHITESPACE@481..482 " "
+                    EQ@482..483 "="
+                    WHITESPACE@483..484 " "
+                    BIN_EXPR@484..502
+                        NAME_REF@484..491
+                            IDENT@484..491 "version"
+                        WHITESPACE@491..492 " "
+                        PLUS@492..493 "+"
+                        WHITESPACE@493..494 " "
+                        NAME_REF@494..502
+                            IDENT@494..502 "GameMode"
+                SEMICOLON@502..503 ";"
+            WHITESPACE@503..505 "\n\t"
+            EXPR_STMT@505..518
+                CALL_EXPR@505..517
+                    NAME_REF@505..512
+                        IDENT@505..512 "Message"
+                    ARG_LIST@512..517
+                        LPAREN@512..513 "("
+                        UNARY_EXPR@513..516
+                            DOLLAR@513..514 "$"
+                            NAME_REF@514..516
+                                IDENT@514..516 "gA"
+                        RPAREN@516..517 ")"
+                SEMICOLON@517..518 ";"
+            WHITESPACE@518..519 "\n"
+            RBRACK@519..520 "}"
+    WHITESPACE@520..521 "\n"

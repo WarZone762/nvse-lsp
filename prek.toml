@@ -37,7 +37,7 @@ priority = 100
 [[repos.hooks]]
 id = "trailing-whitespace"
 args = ["--markdown-linebreak-ext=md"]
-# The `.ast` snapshots hold byte offsets into these fixtures.
+# The `.snap` trees hold byte offsets into these fixtures.
 exclude = { glob = ["test_data/**"] }
 
 [[repos]]

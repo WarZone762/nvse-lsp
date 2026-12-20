@@ -756,7 +756,7 @@ impl fmt::Display for FunctionSignature {
 }
 
 #[cfg(test)]
-mod test {
+mod tests {
     use super::*;
     use crate::game_data::form_sets;
 
@@ -788,7 +788,7 @@ mod test {
     }
 
     #[test]
-    fn set_algebra() {
+    fn types_intersect_subtract_and_overlap_as_sets() {
         let ty = Ty::number().union(&Ty::string());
         assert_eq!(ty.intersect(&Ty::string()), Ty::string());
         assert_eq!(ty.diff(&Ty::string()), Ty::number());
@@ -888,7 +888,7 @@ mod test {
     }
 
     #[test]
-    fn literal_set_algebra() {
+    fn literals_intersect_and_subtract_as_sets_of_values() {
         let (a, b) = (Ty::string_lit("a"), Ty::string_lit("b"));
         let both = a.union(&b);
         assert_eq!(both.intersect(&a), a);
@@ -961,7 +961,7 @@ mod test {
     }
 
     #[test]
-    fn display() {
+    fn a_type_displays_as_its_name() {
         assert_eq!(Ty::ref_().to_string(), "ref");
         assert_eq!(actor().to_string(), "Actor");
         assert_eq!(Ty::array(Ty::string()).to_string(), "array<string>");
