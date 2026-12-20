@@ -1,6 +1,7 @@
 //! What a `for ... in` goes over, with its variable in brackets and without.
 
 use super::*;
+use crate::hir::constraint::TvProj;
 
 const NO_NUMBER: &str = "A 'for ... in' without brackets takes an 'array', a 'string' or a 'ref' \
                          variable, and no number";
@@ -70,4 +71,57 @@ fn variables_in_brackets_go_over_an_array() {
 
     let constraints = constraints(&in_fn("for ([int j] in u) {}"));
     assert!(constraints.contains(&Constraint::Upper(TyVar::global("u"), Ty::any_array())));
+}
+
+#[test]
+fn a_loop_variable_holds_what_the_loop_goes_over() {
+    let constraints = constraints(&in_fn(
+        "for ([string v] in u) {} for (array i in w) {} for ([_, ref r] in y) {} for (string ch \
+         in z) {}",
+    ));
+    let local = |name: &str, path: &[TvProj]| {
+        let sub = constraints.iter().find_map(|x| match x {
+            Constraint::Sub(from, to) if from.root == TyVar::global(name).root => Some((from, to)),
+            _ => None,
+        });
+        let (from, to) = sub.unwrap_or_else(|| panic!("nothing of '{name}' in {constraints:?}"));
+        assert_eq!(from.path, [TvProj::Elem], "{name}");
+        assert!(matches!(to.root, TvRoot::Local(..)), "{name}");
+        assert_eq!(to.path, path, "{name}");
+    };
+    // A value of the array, whichever of the variables in brackets it is.
+    local("u", &[]);
+    local("y", &[]);
+    local("z", &[]);
+    // A variable of an array without them is an iterator, which is an
+    // array with the value in it.
+    local("w", &[TvProj::Elem]);
+
+    let stmts =
+        "array t = [\"a\"]; for ([string v] in t) { probe(v); } for (array i in t) { probe(i); }";
+    let probes = probes(&in_fn(stmts));
+    assert_eq!(probes[0].0, Ty::string());
+    assert_eq!(probes[1].0, Ty::any_array());
+    assert_eq!(errors("array t; for ([string v] in t) { int n = v; }").len(), 1);
+}
+
+#[test]
+fn a_container_has_references_for_its_items() {
+    let probes = fn_probes(&in_fn("ref box; for (ref item in box) { probe(item); }"));
+    assert_eq!(probes[0].0, Ty::ref_());
+    // What is in a container is a reference, whatever the container is.
+    let mut db = Database::new();
+    db.load_functions();
+    let file_id = add_doc(&mut db, "test", &in_fn("for (ref item in GetSelf()) {}"));
+    for _ in db.analyze_workspace() {}
+    let constraints = &db[file_id].constraints;
+    let is_item = |x: &Constraint| match x {
+        Constraint::Lower(ty, tv) => {
+            *ty == Ty::forms(form_sets::REFERENCE) && matches!(tv.root, TvRoot::Local(..))
+        }
+        _ => false,
+    };
+    assert!(constraints.iter().any(is_item), "{constraints:?}");
+    let stmts = "ref box; for (ref item in box) { item.GetDead(); int n = item; }";
+    assert_eq!(errors(stmts), [("Cannot convert from ref to number".into(), DeclSource::User)]);
 }

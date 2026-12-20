@@ -116,3 +116,14 @@ fn loops_emit_constraints_once() {
         assert_eq!(lowers.count(), 1, "{stmts}");
     }
 }
+
+#[test]
+fn what_is_outside_of_a_loop_takes_none_of_the_budget() {
+    // More statements than the budget has, and no loop to walk them twice.
+    let padding = "c; ".repeat(LOOP_BUDGET);
+    let probes = probes(&in_fn(&format!(
+        "{padding} ref x = fn () -> 1; while (c) {{ probe(x); }} probe(x);"
+    )));
+    assert_eq!(probes[0].0, lambda());
+    assert_eq!(probes[1].0, lambda());
+}

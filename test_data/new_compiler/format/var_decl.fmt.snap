@@ -1,0 +1,61 @@
+---
+source: src/features/format/tests.rs
+input_file: test_data/new_compiler/format/var_decl.gek
+---
+name var_decl;
+
+// === Script-level var decls (no init) ===
+int gInt;
+bool gBool;
+double gDouble;
+float gFloat;
+ref gRef;
+string gString;
+array gArray;
+
+// === Several names in a script-level var decl ===
+int gA, gB, gC;
+
+// === Statement-level var decls ===
+fn () {
+    // No init
+    int a;
+    ref b;
+    string c;
+
+    // With init
+    int d = 10;
+    string e = "world";
+    array f = [1, 2, 3];
+
+    // Several names, each with its own init or none
+    int g, h, i;
+    int j = 1, k = 2;
+    int l, m = 3, n;
+
+    // Other number bases, and `null`
+    int hex = 0xFF;
+    int bin = 0b101;
+    ref nothing = null;
+
+    // Comment between type and name
+    int // c
+        x1;
+
+    // Comment between name and equals
+    int x2 // c
+        = 1;
+
+    // Comment between equals and init expression
+    int x3 = // c
+        1;
+
+    // Comment between init expression and semicolon
+    int x4 = 1 // c
+        ;
+
+    // Comments between the names of a var decl
+    int x5 // c
+        , x6 = 2, // c
+        x7;
+}

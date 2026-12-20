@@ -10,7 +10,7 @@ use tower_lsp_server::gen_lsp_types::DiagnosticSeverity;
 
 use crate::{
     ast::{self, AstNode},
-    hir::lower::number_value,
+    hir::lower::{NumberError, number_value},
     lexer::BYTE_ORDER_MARK,
     syntax_node::{BlockParam, Node, NodeKind, Token, TokenKind},
     tree_builder::Diagnostic,
@@ -40,6 +40,15 @@ fn node_span(node: &Node) -> Span {
 
 fn token_span(token: &Token) -> Span {
     (token.offset, token.len)
+}
+
+/// Whether a statement starts with `ShowMessage`, which makes it one of its
+/// own.
+pub fn is_show_message(stmt: &Node, text: &str) -> bool {
+    let is_name = |x: &Arc<Token>| {
+        x.kind == TokenKind::IDENT && x.text(text).eq_ignore_ascii_case("ShowMessage")
+    };
+    stmt.kind == NodeKind::EXPR_STMT && stmt.first_token().is_some_and(is_name)
 }
 
 struct Validator<'a> {
@@ -272,25 +281,32 @@ impl Validator<'_> {
     /// leaves out what follows without a word: `2ab` is 2, and `1e-5` is `1e`
     /// less 5, which is -4. Only `0b` and `0x` make a number of another base
     /// of the digits after them, so that `0B101` is 0. With no digit to read
-    /// after one of them, the compiler crashes.
+    /// after one of them, the compiler crashes, and so it does with more
+    /// than it has room for.
     fn number(&mut self, node: ast::Literal) {
         let Some(token) = node.literal().filter(|x| x.kind == TokenKind::NUMBER) else { return };
         let text = token.text(self.text);
         let span = token_span(&token);
         let base = match text.as_bytes().get(1) {
-            Some(b'b') => Some(("binary", "01")),
-            Some(b'x') if text.starts_with('0') => Some(("hex", "0123456789abcdefABCDEF")),
+            Some(b'b') => Some("binary"),
+            Some(b'x') if text.starts_with('0') => Some("hex"),
             _ => None,
         };
 
         let (value, is_whole) = match (number_value(text), base) {
-            (Some(x), _) => x,
-            // A number with too many digits is left to itself.
-            (None, Some((base, digits))) if !text[2..].starts_with(|x| digits.contains(x)) => {
+            (Ok(x), _) => x,
+            (Err(NumberError::NoDigit), Some(base)) => {
                 let what = format!("a number without a {base} digit after '{}'", &text[..2]);
                 return self.crash(span, &what);
             }
-            (None, _) => return,
+            (Err(NumberError::TooLarge), Some(base)) => {
+                return self.crash(span, &format!("a {base} number of 64 bits or more"));
+            }
+            (Err(NumberError::TooLarge), None) => {
+                return self.crash(span, "a number that is more than a 'double' holds");
+            }
+            // No token is such a number.
+            (Err(NumberError::NoDigit), None) => return,
         };
         // A decimal number is one with an `f` after it, too.
         let is_float = |x: &str| base.is_none() && x.parse::<f32>().is_ok();
@@ -314,9 +330,7 @@ impl Validator<'_> {
     /// too.
     fn show_message(&mut self, node: ast::ExprStmt) {
         let Some(first) = node.syntax().first_token() else { return };
-        let is_show_message = first.kind == TokenKind::IDENT
-            && first.text(self.text).eq_ignore_ascii_case("ShowMessage");
-        if !is_show_message || self.has_error(node.syntax()) {
+        if !is_show_message(node.syntax(), self.text) || self.has_error(node.syntax()) {
             return;
         }
 

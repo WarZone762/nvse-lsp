@@ -735,32 +735,12 @@ impl UnaryOpKind {
 #[derive(Debug, Clone)]
 pub struct PostfixExpr {
     pub operand: ExprId,
-    #[expect(dead_code)]
-    pub op: PostfixOpKind,
     pub node: ast::PostfixExpr,
 }
 
 hir_children! {
     PostfixExpr,
     child!(operand)
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum PostfixOpKind {
-    Plus2,
-    Minus2,
-    #[default]
-    Unknown,
-}
-
-impl PostfixOpKind {
-    pub fn from_token(kind: TokenKind) -> Self {
-        match kind {
-            TokenKind::PLUS_2 => Self::Plus2,
-            TokenKind::MINUS_2 => Self::Minus2,
-            _ => Self::Plus2,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -1005,7 +985,8 @@ impl Literal {
 
 #[derive(Debug, Clone)]
 pub struct NumberLiteral {
-    pub value: f32,
+    /// As NVSE reads it, which is as a `double`.
+    pub value: f64,
     pub node: ast::Literal,
 }
 

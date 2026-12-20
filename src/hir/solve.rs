@@ -397,6 +397,71 @@ mod tests {
     }
 
     #[test]
+    fn the_upper_bound_that_most_uses_have_wins_whichever_it_is() {
+        let a = tv("a");
+        let (number, string) = (Ty::number(), Ty::string());
+        for (most, one) in [(&number, &string), (&string, &number)] {
+            let constraints = [
+                upper_bound(&a, one.clone()),
+                upper_bound(&a, most.clone()),
+                upper_bound(&a, most.clone()),
+            ];
+            assert_eq!(resolve(&constraints, &a).ty, *most);
+        }
+        // The uses of what flows into it count as its own.
+        let b = tv("b");
+        for (most, one) in [(&number, &string), (&string, &number)] {
+            let constraints = [
+                subtype(&b, &a),
+                upper_bound(&b, one.clone()),
+                upper_bound(&a, most.clone()),
+                upper_bound(&a, most.clone()),
+            ];
+            assert_eq!(resolve(&constraints, &b).ty, *most);
+        }
+    }
+
+    #[test]
+    fn an_array_upper_bound_is_one_of_its_elements() {
+        let (a, e) = (tv("a"), tv("e"));
+        let constraints =
+            [upper_bound(&a, Ty::array(Ty::number())), subtype(&e, &a.elem().unwrap())];
+        assert_eq!(resolve(&constraints, &e).ty, Ty::number());
+        // An array of anything says nothing of them.
+        let constraints = [upper_bound(&a, Ty::array(Ty::Any)), subtype(&e, &a.elem().unwrap())];
+        assert_eq!(resolve(&constraints, &e).ty, Ty::Any);
+    }
+
+    #[test]
+    fn a_function_lower_bound_is_one_of_its_signature() {
+        let (f, r, p, q) = (tv("f"), tv("r"), tv("p"), tv("q"));
+        let sig = FunctionSignature { ret: Ty::number(), params: vec![Ty::Any, Ty::string()] };
+        let constraints = [
+            lower_bound(Ty::func(sig), &f),
+            subtype(&f.ret().unwrap(), &r),
+            subtype(&f.param(0).unwrap(), &p),
+            subtype(&f.param(1).unwrap(), &q),
+        ];
+        assert_eq!(resolve(&constraints, &r).ty, Ty::number());
+        assert_eq!(resolve(&constraints, &q).ty, Ty::string());
+        // A parameter of anything says nothing.
+        assert_eq!(resolve(&constraints, &p).ty, Ty::Any);
+    }
+
+    #[test]
+    fn nothing_known_is_no_conflict() {
+        let (a, b) = (tv("a"), tv("b"));
+        let solution = solve([subtype(&a, &b)].iter());
+        for flow_ty in [Ty::never(), Ty::number(), Ty::Any] {
+            let resolved = solution.resolve(&flow_ty, Some(&a));
+            assert_eq!(
+                (resolved.ty, resolved.conflict, resolved.inferred),
+                (flow_ty, false, false)
+            );
+        }
+    }
+
+    #[test]
     fn upper_bound_tie_break_does_not_depend_on_constraint_order() {
         let a = tv("a");
         let mut constraints = vec![upper_bound(&a, Ty::string()), upper_bound(&a, Ty::number())];

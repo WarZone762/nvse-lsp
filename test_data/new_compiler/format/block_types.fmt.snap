@@ -1,0 +1,124 @@
+---
+source: src/features/format/tests.rs
+input_file: test_data/new_compiler/format/block_types.gek
+---
+name block_types;
+
+// Every block type, once: the ones that are missing here have a body or a
+// comment further down
+
+MenuMode {}
+
+OnActorEquip::SomeItem {}
+
+OnActorUnequip::SomeItem {}
+
+OnAdd {}
+
+OnClose {}
+
+OnCombatEnd {}
+
+OnDestructionStageChange {}
+
+OnEquip {}
+
+OnFire {}
+
+OnGrab {}
+
+OnHit {}
+
+OnHitWith {}
+
+OnMagicEffectHit {}
+
+OnMurder {}
+
+OnNPCActivate {}
+
+OnPackageChange::SomePackage {}
+
+OnPackageDone::SomePackage {}
+
+OnPackageStart::SomePackage {}
+
+OnRelease {}
+
+OnReset {}
+
+OnSell {}
+
+OnStartCombat {}
+
+OnTrigger {}
+
+OnTriggerEnter {}
+
+OnTriggerLeave {}
+
+OnUnequip {}
+
+SayToDone {}
+
+ScriptEffectFinish {}
+
+ScriptEffectStart {}
+
+ScriptEffectUpdate {}
+
+Function {}
+
+Unused2 {}
+
+// Block type with body
+GameMode {
+    int x = 1;
+    int y = 2;
+    Message($(x + y));
+}
+
+// Block type with comment between keyword and block
+OnDeath // c
+{}
+
+// Block type with comment inside empty block
+OnLoad { // c
+}
+
+// Block type with comment before first stmt
+OnActivate {
+    // before stmt
+    x;
+}
+
+// Block type with comment after last stmt
+OnDrop {
+    x;
+    // after stmt
+}
+
+// Block type with comment between stmts
+OnOpen {
+    x; // inline
+    // standalone
+    y;
+}
+
+// Block type with a number for a parameter
+MenuMode::1012 {}
+
+// Block type with a name for a parameter
+OnHitWith::SomeWeapon {
+    x;
+}
+
+// Block type with comments around its parameter
+OnTrigger // c
+    ::player {}
+
+OnTriggerEnter:: // c
+    player {}
+
+OnTriggerLeave::player // c
+{}

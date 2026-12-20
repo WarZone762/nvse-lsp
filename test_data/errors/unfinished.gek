@@ -1,0 +1,11 @@
+name unfinished;
+
+int count;
+
+fn () {
+    if (count > 0) {
+        while (count) {
+            for ([int k, ref v] in GetItems()) {
+                match (k) {
+                    1 -> {
+                        x = {"a"::[1, 2, (count +

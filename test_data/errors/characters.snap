@@ -1,0 +1,146 @@
+---
+source: src/parser/tests.rs
+input_file: test_data/errors/characters.gek
+---
+1:2: Error: parsing error: 'name' has to be the first thing in a script, and a byte order mark is before it: xNVSE takes a text that starts with anything else for a script in the old syntax "name"
+2:1: Error: parsing error: expected a variable declaration, a block type (GameMode, MenuMode, ...) or 'fn' "\u{feff}"
+4:10: Error: parsing error: expected ';' " "
+4:11: Error: parsing error: expected expression "§"
+5:9: Error: parsing error: expected expression "`"
+5:10: Error: parsing error: expected ';' "a"
+5:11: Error: parsing error: expected ';' "`"
+5:11: Error: parsing error: expected expression "`"
+6:10: Error: parsing error: expected ';' " "
+6:11: Error: parsing error: expected expression "@"
+7:10: Error: parsing error: expected ';' " "
+7:11: Error: parsing error: expected expression "\\"
+8:9: Error: parsing error: expected expression "'"
+8:10: Error: parsing error: expected ';' "c"
+8:11: Error: parsing error: expected ';' "'"
+8:11: Error: parsing error: expected expression "'"
+
+SCRIPT@0..106
+    WHITESPACE@0..1 "\u{feff}"
+    NAME_KW@1..5 "name"
+    WHITESPACE@5..6 " "
+    NAME@6..9
+        IDENT@6..9 "bom"
+    SEMICOLON@9..10 ";"
+    WHITESPACE@10..11 "\n"
+    ERROR@11..12
+        ERROR@11..12 "\u{feff}"
+    WHITESPACE@12..13 "\n"
+    FN_DECL_ITEM@13..105
+        FN_KW@13..15 "fn"
+        WHITESPACE@15..16 " "
+        PARAM_LIST@16..18
+            LPAREN@16..17 "("
+            RPAREN@17..18 ")"
+        WHITESPACE@18..19 " "
+        BLOCK_STMT@19..105
+            LBRACK@19..20 "{"
+            WHITESPACE@20..25 "\n    "
+            EXPR_STMT@25..30
+                BIN_EXPR@25..30
+                    NAME_REF@25..26
+                        IDENT@25..26 "x"
+                    WHITESPACE@26..27 " "
+                    EQ@27..28 "="
+                    WHITESPACE@28..29 " "
+                    LITERAL@29..30
+                        NUMBER@29..30 "1"
+            WHITESPACE@30..31 " "
+            EXPR_STMT@31..32
+                ERROR@31..32
+                    ERROR@31..32 "§"
+            WHITESPACE@32..33 " "
+            EXPR_STMT@33..35
+                LITERAL@33..34
+                    NUMBER@33..34 "2"
+                SEMICOLON@34..35 ";"
+            WHITESPACE@35..40 "\n    "
+            EXPR_STMT@40..45
+                BIN_EXPR@40..45
+                    NAME_REF@40..41
+                        IDENT@40..41 "y"
+                    WHITESPACE@41..42 " "
+                    EQ@42..43 "="
+                    WHITESPACE@43..44 " "
+                    ERROR@44..45
+                        ERROR@44..45 "`"
+            EXPR_STMT@45..46
+                NAME_REF@45..46
+                    IDENT@45..46 "a"
+            EXPR_STMT@46..47
+                ERROR@46..47
+                    ERROR@46..47 "`"
+            EMPTY_EXPR@47..48
+                SEMICOLON@47..48 ";"
+            WHITESPACE@48..53 "\n    "
+            EXPR_STMT@53..58
+                BIN_EXPR@53..58
+                    NAME_REF@53..54
+                        IDENT@53..54 "z"
+                    WHITESPACE@54..55 " "
+                    EQ@55..56 "="
+                    WHITESPACE@56..57 " "
+                    NAME_REF@57..58
+                        IDENT@57..58 "a"
+            WHITESPACE@58..59 " "
+            EXPR_STMT@59..60
+                ERROR@59..60
+                    ERROR@59..60 "@"
+            WHITESPACE@60..61 " "
+            EXPR_STMT@61..63
+                NAME_REF@61..62
+                    IDENT@61..62 "b"
+                SEMICOLON@62..63 ";"
+            WHITESPACE@63..68 "\n    "
+            EXPR_STMT@68..73
+                BIN_EXPR@68..73
+                    NAME_REF@68..69
+                        IDENT@68..69 "w"
+                    WHITESPACE@69..70 " "
+                    EQ@70..71 "="
+                    WHITESPACE@71..72 " "
+                    LITERAL@72..73
+                        NUMBER@72..73 "1"
+            WHITESPACE@73..74 " "
+            EXPR_STMT@74..75
+                ERROR@74..75
+                    ERROR@74..75 "\\"
+            WHITESPACE@75..76 " "
+            EXPR_STMT@76..78
+                LITERAL@76..77
+                    NUMBER@76..77 "2"
+                SEMICOLON@77..78 ";"
+            WHITESPACE@78..83 "\n    "
+            EXPR_STMT@83..88
+                BIN_EXPR@83..88
+                    NAME_REF@83..84
+                        IDENT@83..84 "v"
+                    WHITESPACE@84..85 " "
+                    EQ@85..86 "="
+                    WHITESPACE@86..87 " "
+                    ERROR@87..88
+                        ERROR@87..88 "'"
+            EXPR_STMT@88..89
+                NAME_REF@88..89
+                    IDENT@88..89 "c"
+            EXPR_STMT@89..90
+                ERROR@89..90
+                    ERROR@89..90 "'"
+            EMPTY_EXPR@90..91
+                SEMICOLON@90..91 ";"
+            WHITESPACE@91..96 "\n    "
+            EXPR_STMT@96..103
+                CALL_EXPR@96..102
+                    NAME_REF@96..100
+                        IDENT@96..100 "done"
+                    ARG_LIST@100..102
+                        LPAREN@100..101 "("
+                        RPAREN@101..102 ")"
+                SEMICOLON@102..103 ";"
+            WHITESPACE@103..104 "\n"
+            RBRACK@104..105 "}"
+    WHITESPACE@105..106 "\n"

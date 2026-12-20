@@ -1,0 +1,77 @@
+name statements;
+
+fn () {
+    // === A statement without its end ===
+    x = 1
+    y = 2;
+    foo()
+    return 1
+    break
+    continue
+    int a = 1
+
+    // === Declarations ===
+    int ;
+    int = 1;
+    int 5;
+    int a b;
+    int a, ;
+    float f;
+    var v;
+
+    // === If ===
+    if x { }
+    if (x { }
+    if () { }
+    if (x) y = 1;
+    if (x) { } else y = 1;
+    if (x) { } else if { }
+    else { }
+
+    // === While ===
+    while { }
+    while (x)
+    while (x) { break }
+
+    // === For ===
+    for { }
+    for () { }
+    for (;;) { }
+    for (i = 0; i < 3; i++) { }
+    for (int i = 0; i < 3) { }
+    for (int i = 0, j = 0; i < 3; i++) { }
+    for (int i in) { }
+    for ([int k, int v, int w] in a) { }
+    for ([] in a) { }
+    for (in a) { }
+
+    // === Match ===
+    match { }
+    match (x) { }
+    match (x) { 1 }
+    match (x) { 1 -> }
+    match (x) { 1 -> y = 1; }
+    match (x) { -> { } }
+    match (x) { 1, 2 -> { } }
+    match (x) { _ -> { } _ -> { } }
+    match (x) { n: -> { } }
+    match (x) { a + 1 -> { } }
+    match (x) { int n -> { } }
+
+    // === Functions ===
+    fn { }
+    fn named { }
+    fn named(int) { }
+    fn named() -> 1;
+    fn named() { }
+
+    // === Tokens that are no statement ===
+    )
+    ]
+    ,
+    ->
+    ::
+    else
+
+    done();
+}

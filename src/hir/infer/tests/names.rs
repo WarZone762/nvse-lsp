@@ -210,3 +210,69 @@ fn a_script_is_not_called_on_a_reference() {
     // the call.
     assert_eq!(diagnostics(&script("rf.lib(\"s\");")), []);
 }
+
+#[test]
+fn nothing_is_assigned_to_a_script() {
+    let msg = |name: &str, whose: &str| {
+        format!(
+            "'{name}' is the name of {whose}, and nothing is assigned to a script: this compiles \
+             only where a global variable has the name"
+        )
+    };
+    let own = msg("a", "this script");
+
+    // Whatever is assigned, and however.
+    for stmts in [
+        "a = 1;",
+        "a = \"s\";",
+        "a = [1, 2];",
+        "ref v; a = v;",
+        "a = fn () {};",
+        "a += 1;",
+        "a -= 1;",
+        "a *= 2;",
+        "a++;",
+        "a--;",
+        "ref f = fn () { a = 1; };",
+        "while (x) { a = 1; }",
+    ] {
+        assert_eq!(said(stmts), [own.as_str()], "{stmts}");
+    }
+    assert_eq!(said_of("GameMode { a = 1; }"), [own.as_str()]);
+    assert_eq!(said("A = 1;"), [msg("A", "this script")]);
+    assert_eq!(covered("a = 1 + 2;"), ["a"]);
+    assert_eq!(covered("a++;"), ["a"]);
+    // What is assigned has its own errors, and the assignment has no value
+    // to say more of.
+    let bad_value = "Cannot convert from \"s\" to number";
+    assert_eq!(said("a = 1 - \"s\";"), [own.as_str(), bad_value]);
+    assert_eq!(said("string s = a = 1; int n = a++;"), [own.as_str(), own.as_str()]);
+
+    // A variable of the name is what the name is.
+    assert_eq!(said("int a; a = 1; a++;"), [""; 0]);
+    assert_eq!(said_of("fn (int a) { a = 1; }"), [""; 0]);
+    assert_eq!(said_of("int a; fn () { a = 1; }"), [""; 0]);
+    // The script is a form like any other where it is read.
+    assert_eq!(said("ref v = a; int same = a == v; a();"), [""; 0]);
+    // A name that nothing declares might be a global variable.
+    assert_eq!(said("other = 1; other++;"), [""; 0]);
+
+    // Another script is one as well. Either might have no form where the
+    // script is compiled, which leaves the name to a global variable: it is
+    // a warning.
+    let mut db = Database::new();
+    add_doc(&mut db, "b", "name b; fn () {}");
+    let other = (DiagnosticSeverity::Warning, msg("b", "a script"));
+    let said = published(&mut db, &in_fn("b = 1; b++; b(); ref v = b;"));
+    assert_eq!(said, [other.clone(), other]);
+    let said = published(&mut db, &in_fn("a = 1; a -= 1; a++;"));
+    assert_eq!(said, [(); 3].map(|()| (DiagnosticSeverity::Warning, own.clone())));
+
+    // A form of the name might be a global variable, which the name is then.
+    let mut db = Database::new();
+    let source = db.add_source("test", true);
+    db.add_form(source, "a".into(), Ty::form(FormType::GLOB));
+    db.add_form(source, "B".into(), Ty::form(FormType::GLOB));
+    add_doc(&mut db, "b", "name b; fn () {}");
+    assert_eq!(published(&mut db, &in_fn("a = 1; a++; b = 1; b++;")), []);
+}

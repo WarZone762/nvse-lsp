@@ -50,3 +50,107 @@ fn every_part_of_a_for_header_is_checked() {
         probes(&in_fn("int i; for (i = probe(1); probe(2); probe(3)) {} for (;; probe(4)) {}"));
     assert_eq!(probes.len(), 4);
 }
+
+#[test]
+fn a_break_and_a_continue_are_in_a_loop() {
+    let stmts = "while (x) { break; } for (int i = 0; i < 3; i++) { continue; } for (ref v in \
+                 list) { break; } for ([int k, _] in list) { continue; }";
+    assert_eq!(said(stmts), [""; 0]);
+    // However deep, and whatever else is around them.
+    let stmts = "while (x) { if (y) { continue; } else { { break; } } match (y) { 1 -> { break; } \
+                 _ -> { continue; } } }";
+    assert_eq!(said(stmts), [""; 0]);
+    let stmts = "while (x) { for (int i = 0; i < 3; i++) { if (i) { break; } } continue; }";
+    assert_eq!(said(stmts), [""; 0]);
+    assert_eq!(said_of("GameMode { while (x) { break; } }"), [""; 0]);
+
+    let no_break = "a 'break' needs a loop around it";
+    let no_continue = "a 'continue' needs a loop around it";
+    assert_eq!(said("break; continue;"), [no_break, no_continue]);
+    assert_eq!(said("if (x) { break; } else { continue; }"), [no_break, no_continue]);
+    assert_eq!(said("match (x) { 1 -> { break; } }"), [no_break]);
+    assert_eq!(said("while (x) {} break;"), [no_break]);
+    assert_eq!(said_of("GameMode { break; } MenuMode::1 { continue; }"), [no_break, no_continue]);
+    assert_eq!(covered("if (x) { break; }"), ["break"]);
+    assert_eq!(covered("CONTINUE ;"), ["CONTINUE"]);
+
+    // It is an error of the script alone.
+    let said = published(&mut Database::new(), &in_fn("break;"));
+    assert_eq!(said, [(DiagnosticSeverity::Error, no_break.to_string())]);
+}
+
+#[test]
+fn a_function_in_a_loop_is_in_none() {
+    let no_break = "a 'break' needs a loop around it in its own function";
+    let no_continue = "a 'continue' needs a loop around it in its own function";
+    assert_eq!(said("while (x) { f = fn () { break; }; }"), [no_break]);
+    assert_eq!(said("while (x) { fn f() { continue; }; }"), [no_continue]);
+    assert_eq!(said("for (ref v in list) { f = fn () { if (v) { break; } }; }"), [no_break]);
+    assert_eq!(said("while (g(fn () { break; })) {}"), [no_break]);
+    // What it has after the function is in the loop.
+    assert_eq!(said("while (x) { f = fn () { return; }; break; }"), [""; 0]);
+    // And a loop in a function is one.
+    assert_eq!(said("f = fn () { while (x) { break; } };"), [""; 0]);
+    assert_eq!(said("fn f() { while (x) { continue; } };"), [""; 0]);
+    assert_eq!(said("while (x) { f = fn () { while (y) { break; } }; }"), [""; 0]);
+    // A function with one line has no statement.
+    assert_eq!(said("while (x) { f = fn () -> 1; break; }"), [""; 0]);
+}
+
+#[test]
+fn a_loop_that_does_not_parse_is_not_missing() {
+    // The loop is still being typed, and its error is the one to fix.
+    assert_eq!(said("while (x)\n break;"), [""; 0]);
+    assert_eq!(said("for (int i = 0; i < 3; i++)\n continue;"), [""; 0]);
+    assert_eq!(said("while (x) { f = fn () { x = ; break; }; }"), [""; 0]);
+    assert_eq!(said("x = ; break;"), [""; 0]);
+    // Wherever in the function the error is.
+    assert_eq!(said("while (x)\n if (y) { break; }"), [""; 0]);
+    assert_eq!(said("if (y) { continue; } x = ;"), [""; 0]);
+    // An error of another function is none of this one.
+    let no_break = "a 'break' needs a loop around it";
+    assert_eq!(said("f = fn () { x = ; }; g = fn () { break; };"), [no_break]);
+    assert_eq!(said_of("GameMode { x = ; } MenuMode::1 { break; }"), [no_break]);
+    // And a warning is none at all.
+    assert_eq!(said("x = 0B101; break;"), [no_break]);
+}
+
+#[test]
+fn a_block_has_one_match() {
+    let second = "xNVSE compiles only one 'match' in a block: this one needs braces around it";
+    let arms = "{ 1 -> {} }";
+    let two = format!("match (x) {arms} match (y) {arms}");
+    assert_eq!(said(&two), [second]);
+    assert_eq!(covered(&format!("match (x) {arms} y = 1; MATCH (y) {arms}")), ["MATCH"]);
+    assert_eq!(said(&format!("{two} match (z) {arms}")), [second; 2]);
+    // Whatever block it is, and whatever arms they have.
+    assert_eq!(said(&format!("while (x) {{ {two} }}")), [second]);
+    assert_eq!(said(&format!("match (x) {{ n: n > 0 -> {{ {two} }} }}")), [second]);
+    assert_eq!(said(&format!("f = fn () {{ {two} }};")), [second]);
+    assert_eq!(said_of(&format!("GameMode {{ {two} }}")), [second]);
+    assert_eq!(said(&format!("match (x) {arms} match (y) {{ n: n > 1 -> {{}} }}")), [second]);
+
+    // A block in the block is another one.
+    let one = format!("match (x) {arms}");
+    for stmts in [
+        format!("{one} {{ {one} }}"),
+        format!("{one} if (x) {{ {one} }}"),
+        format!("if (x) {{ {one} }} {one}"),
+        format!("if (x) {{ {one} }} else {{ {one} }}"),
+        format!("if (x) {{ {one} }} if (y) {{ {one} }}"),
+        format!("while (x) {{ {one} }} {one}"),
+        format!("match (x) {{ 1 -> {{ {one} }} 2 -> {{ {one} }} }}"),
+        format!("match (x) {{ n: n > 0 -> {{ {one} }} }}"),
+        format!("{one} f = fn () {{ {one} }};"),
+    ] {
+        assert_eq!(said(&stmts), [""; 0], "{stmts}");
+    }
+    assert_eq!(said_of(&format!("GameMode {{ {one} }} MenuMode::1 {{ {one} }}")), [""; 0]);
+
+    // One that doesn't parse is not one to count.
+    assert_eq!(said(&format!("match (x)\n match (y) {arms}")), [""; 0]);
+    assert_eq!(said(&format!("match (x) {{ 1 -> }} match (y) {arms}")), [""; 0]);
+
+    let said = published(&mut Database::new(), &in_fn(&two));
+    assert_eq!(said, [(DiagnosticSeverity::Error, second.to_string())]);
+}

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, num::IntErrorKind};
 
 use db::{FileId, ItemError};
 
@@ -326,11 +326,7 @@ impl<'a> LowerCtx<'a> {
     }
 
     fn expr_postfix(&mut self, node: ast::PostfixExpr) -> PostfixExpr {
-        PostfixExpr {
-            operand: self.expr(node.operand()),
-            op: node.op().map(|x| PostfixOpKind::from_token(x.kind)).unwrap_or_default(),
-            node,
-        }
+        PostfixExpr { operand: self.expr(node.operand()), node }
     }
 
     fn expr_field(&mut self, node: ast::FieldExpr) -> FieldExpr {
@@ -478,7 +474,7 @@ impl<'a> LowerCtx<'a> {
         let token = node.literal()?;
         Some(match token.kind {
             TokenKind::NUMBER => Literal::Number(NumberLiteral {
-                value: number_value(self.token_text(&token))?.0,
+                value: number_value(self.token_text(&token)).ok()?.0,
                 node,
             }),
             TokenKind::NULL => Literal::Null(node),
@@ -531,23 +527,44 @@ impl<'a> LowerCtx<'a> {
 /// `1e5` is a number and so is `1f`. A binary number is as far as its own
 /// digits go, too, and is the digits after its `b` alone.
 ///
-/// A number without a digit of its base has no value, and neither has one
-/// that is too large for NVSE to read.
-pub fn number_value(text: &str) -> Option<(f32, bool)> {
+/// A number that NVSE can't read has no value, see [`NumberError`].
+pub fn number_value(text: &str) -> Result<(f64, bool), NumberError> {
+    // NVSE reads a number of another base into 64 bits with a sign.
+    let int = |digits: &str, radix| match i64::from_str_radix(digits, radix) {
+        Ok(x) => Ok(x as f64),
+        Err(x) if *x.kind() == IntErrorKind::PosOverflow => Err(NumberError::TooLarge),
+        Err(_) => Err(NumberError::NoDigit),
+    };
+
     let digits = text.get(2..).unwrap_or_default();
     let is_zero = text.starts_with('0');
     match text.as_bytes().get(1) {
-        Some(b'x') if is_zero => Some((i64::from_str_radix(digits, 16).ok()? as f32, true)),
-        Some(b'x') => Some((text[..1].parse().ok()?, false)),
+        Some(b'x') if is_zero => Ok((int(digits, 16)?, true)),
+        Some(b'x') => Ok((text[..1].parse().map_err(|_| NumberError::NoDigit)?, false)),
         Some(b'b') => {
             let len = digits.find(|c: char| !matches!(c, '0' | '1')).unwrap_or(digits.len());
-            let value = i64::from_str_radix(&digits[..len], 2).ok()? as f32;
-            Some((value, is_zero && len == digits.len()))
+            Ok((int(&digits[..len], 2)?, is_zero && len == digits.len()))
         }
-        _ => (1..=text.len())
-            .rev()
-            .find_map(|len| Some((text.get(..len)?.parse().ok()?, len == text.len()))),
+        _ => {
+            let read = |len| Some((text.get(..len)?.parse::<f64>().ok()?, len == text.len()));
+            match (1..=text.len()).rev().find_map(read) {
+                Some((value, _)) if value.is_infinite() => Err(NumberError::TooLarge),
+                Some(x) => Ok(x),
+                None => Err(NumberError::NoDigit),
+            }
+        }
     }
+}
+
+/// Why NVSE reads no value of a number. Its lexer throws an exception for
+/// either, which nothing catches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NumberError {
+    /// A number of another base has no digit of it after its `0x` or `b`.
+    NoDigit,
+    /// It is more than what the lexer reads it into holds: 64 bits with a
+    /// sign for a number of another base, and a `double` for a decimal one.
+    TooLarge,
 }
 
 #[cfg(test)]

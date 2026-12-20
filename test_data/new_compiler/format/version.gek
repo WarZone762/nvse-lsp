@@ -1,0 +1,29 @@
+name version;
+
+// === NVSE takes up to three numbers ===
+#version("nvse", 6, 3, 5)
+#version("NVSE", 6)
+
+// === A plugin takes one ===
+#version("JIP LN NVSE", 57)
+
+// === Spaced apart ===
+# version ( "nvse" , 6 , 3 )
+#VERSION("nvse",6)
+
+// === Comments around the parts ===
+#version( // open
+"nvse", // name
+6, // major
+3 // minor
+) // close
+
+int count;
+
+// === Between and after the other items ===
+#version("nvse", 6) #version("nvse", 6)
+fn () {
+    count = 1;
+}
+
+#version("nvse", 6)

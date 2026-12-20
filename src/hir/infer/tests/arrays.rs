@@ -174,3 +174,21 @@ fn pairs_only_fit_pairs() {
     assert_eq!(errors("ar_Map(1);").len(), 1);
     assert_eq!(errors("int x = 1::2;").len(), 1);
 }
+
+#[test]
+fn a_key_says_what_is_subscripted() {
+    let constraints = constraints(&in_fn("u[\"k\"]; v[0]; w[x];"));
+    let upper = |name: &str| {
+        let upper = constraints.iter().find_map(|x| match x {
+            Constraint::Upper(tv, ty) if *tv == TyVar::global(name) => Some(ty.clone()),
+            _ => None,
+        });
+        upper.unwrap_or_else(|| panic!("no upper bound of '{name}' in {constraints:?}"))
+    };
+    // A string has no character for a string, and an array of numbers no
+    // element for one.
+    assert_eq!(upper("u"), Ty::arrays(ArrayKinds::STRING_MAP, Ty::Any));
+    let numbered = Ty::arrays(ArrayKinds::ARRAY | ArrayKinds::MAP, Ty::Any);
+    assert_eq!(upper("v"), numbered.union(&Ty::string()));
+    assert_eq!(upper("w"), Ty::any_array().union(&Ty::string()));
+}

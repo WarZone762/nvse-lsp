@@ -9,6 +9,7 @@ use crate::{
         StmtId, StrShardId, VarDeclId,
     },
     hir::{self, Expr, HirNode, decl::DeclSource, ty::Symbol},
+    lexer::ends_line,
     syntax_node::Node,
     tree_builder,
 };
@@ -35,6 +36,7 @@ impl Doc<'_> {
             range: range(d.offset, d.len),
             severity: Some(d.severity),
             message: d.msg.clone().into(),
+            source: Some("nvse-lsp".into()),
             ..Default::default()
         });
         let redeclarations = self.script_db.redeclarations.iter().map(move |name| {
@@ -210,9 +212,10 @@ impl Doc<'_> {
 }
 
 /// Where the lines of a text start, which is what turns an offset into a
-/// position and back. An offset counts characters. The column of a position
-/// counts UTF-16 code units, as a client does unless it agrees to something
-/// else, and the server doesn't ask it to.
+/// position and back. A line ends as it does for the lexer and for a client:
+/// with a `\n`, a `\r\n` or a `\r` alone. An offset counts characters. The
+/// column of a position counts UTF-16 code units, as a client does unless it
+/// agrees to something else, and the server doesn't ask it to.
 #[derive(Debug)]
 pub struct LineIndex {
     starts: Vec<u32>,
@@ -226,12 +229,13 @@ impl LineIndex {
         let mut starts = vec![0];
         let mut wide = vec![];
         let mut len = 0;
-        for c in text.chars() {
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
             if c.len_utf16() == 2 {
                 wide.push(len);
             }
             len += 1;
-            if c == '\n' {
+            if ends_line(c, chars.peek().copied()) {
                 starts.push(len);
             }
         }
@@ -244,7 +248,8 @@ impl LineIndex {
     pub fn offset_at(&self, pos: Position) -> u32 {
         let line = pos.line as usize;
         let Some(&start) = self.starts.get(line) else { return self.len };
-        // Before the `\n` of the line, which the last line doesn't have.
+        // Before the character that ends the line, which the last line
+        // doesn't have.
         let end = self.starts.get(line + 1).map_or(self.len, |x| x - 1);
 
         // Every wide character of the line that is before the column takes
@@ -340,7 +345,12 @@ mod tests {
     };
 
     use super::{LineIndex, fold_drive};
-    use crate::{db::Database, test_support::add_doc};
+    use crate::{
+        db::Database,
+        game_data::FormType,
+        hir::ty::{Symbol, Ty},
+        test_support::add_doc,
+    };
 
     #[test]
     fn redeclarations_are_errors_at_the_new_name() {
@@ -358,6 +368,75 @@ mod tests {
 
         // The file still parses, which is what it takes to format it.
         assert!(db[file_id].meta.diagnostics.is_empty());
+    }
+
+    /// What the client is told of a script: where, how bad, what, and what
+    /// says so.
+    fn published(
+        db: &mut Database,
+        text: &str,
+    ) -> Vec<(Range, DiagnosticSeverity, String, Option<String>)> {
+        let file_id = add_doc(db, "a", text);
+        for _ in db.analyze_workspace() {}
+        let doc = db.doc(file_id);
+        let parts = |x: Diagnostic| {
+            let Message::String(message) = x.message else { panic!("{:?}", x.message) };
+            (x.range, x.severity.expect("no severity"), message, x.source)
+        };
+        doc.diagnostics().map(parts).collect()
+    }
+
+    #[test]
+    fn a_name_that_is_called_is_a_command_before_it_is_a_form() {
+        let mut db = Database::new();
+        db.load_functions();
+        let source = db.add_source("test", true);
+        db.add_form(source, "GetSelf".into(), Ty::form(FormType::IDLE));
+        let text = "name a;\nfn () { ref x = GetSelf(); x = GetSelf; }";
+        let file_id = add_doc(&mut db, "a", text);
+        for _ in db.analyze_workspace() {}
+
+        let doc = db.doc(file_id);
+        let symbol = |column| doc.symbol_at(Position::new(1, column)).map(|x| x.0);
+        assert_eq!(symbol(16), Some(Symbol::Command("GetSelf".into())));
+        assert_eq!(symbol(31), Some(Symbol::Form("GetSelf".into())));
+    }
+
+    #[test]
+    fn a_diagnostic_is_published_with_where_it_is_and_what_says_it() {
+        let at = |line, from, to| Range::new(Position::new(line, from), Position::new(line, to));
+        let (error, warning) = (DiagnosticSeverity::Error, DiagnosticSeverity::Warning);
+        let server = |of: &str| Some(format!("nvse-lsp{of}"));
+
+        // What the parser has, as bad as it says.
+        let text = "name a;\nfn () {\n  int x = 0b1a; ShowMessage(msg, 5.5);\n}";
+        let said = published(&mut Database::new(), text);
+        assert_eq!(said.len(), 2, "{said:?}");
+        let msg = "'0b1a' is the number 1: the compiler reads no more of it".to_string();
+        assert_eq!(said[0], (at(2, 10, 14), warning, msg, server("")));
+        let msg = "parsing error: the duration of a message is a whole number".to_string();
+        assert_eq!(said[1], (at(2, 33, 36), error, msg, server("")));
+
+        // A name that is declared again, and what a script can't have.
+        let said = published(&mut Database::new(), "name a;\nfn () { int count; string count; }");
+        let msg = "Variable with this name already exists in this scope".to_string();
+        assert_eq!(said, [(at(1, 26, 31), error, msg, server(""))]);
+        let said = published(&mut Database::new(), "name a;\nfn () {}\n  GameMode {}");
+        let msg = "Cannot have a function block and an event block in the same script";
+        assert_eq!(said, [(at(2, 2, 10), error, msg.to_string(), server(""))]);
+
+        // What the checker has, as far as what it rests on is to be trusted.
+        let mut db = Database::new();
+        db.load_functions();
+        let text = "name a;\nfn () {\n  string s = 12;\n  Print(34);\n  ar_Append(56, 2);\n}";
+        let said = published(&mut db, text);
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert_eq!((said[0].0, said[0].1, &said[0].3), (at(2, 13, 15), error, &server("")));
+        let bundled = server(" (bundled declaration)");
+        assert_eq!((said[1].0, said[1].1, &said[1].3), (at(3, 8, 10), warning, &bundled));
+        let overridden = server(" (override)");
+        assert_eq!((said[2].0, said[2].1, &said[2].3), (at(4, 12, 14), error, &overridden));
+        assert_eq!(said[0].2, "Cannot convert from 12 to string");
     }
 
     /// What the server says of a script that parses, and the line of each.
@@ -469,6 +548,30 @@ mod tests {
         assert_eq!(lines.offset_at(Position::new(0, 2)), 1);
         assert_eq!(lines.offset_at(Position::new(0, 5)), 3);
         assert_eq!(lines.offset_at(Position::new(1, 1)), 5);
+    }
+
+    #[test]
+    fn a_line_ends_as_it_does_for_a_client() {
+        // With a `\n`, a `\r\n` or a `\r` alone, each of which is one end.
+        let text = "a\rb\r\nc\n\rd\r";
+        let lines = LineIndex::new(text);
+
+        let starts = [0, 2, 5, 7, 8, 10];
+        for (line, start) in starts.into_iter().enumerate() {
+            assert_eq!(lines.pos_at(start), Position::new(line as u32, 0), "{start}");
+            assert_eq!(lines.offset_at(Position::new(line as u32, 0)), start, "{line}");
+        }
+        // The `\r` of a `\r\n` is on the line that it ends.
+        assert_eq!(lines.pos_at(3), Position::new(1, 1));
+        assert_eq!(lines.pos_at(4), Position::new(1, 2));
+        assert_eq!(lines.end(), Position::new(5, 0));
+        for offset in 0..=text.chars().count() as u32 {
+            assert_eq!(lines.offset_at(lines.pos_at(offset)), offset);
+        }
+
+        // A column past a line that a `\r` ends is the `\r`.
+        assert_eq!(lines.offset_at(Position::new(0, 9)), 1);
+        assert_eq!(lines.offset_at(Position::new(4, 9)), 9);
     }
 
     #[test]

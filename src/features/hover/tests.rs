@@ -57,6 +57,15 @@ fn the_name_of_a_match_arm_is_the_matched_value() {
 }
 
 #[test]
+fn what_is_in_a_map_is_hovered_like_anything_else() {
+    let map =
+        |pair: &str| hover(&format!("name a; fn () {{ string s; int n; array m = {{{pair}}}; }}"));
+    assert_eq!(map("§s :: n"), "string s");
+    assert_eq!(map("s :: §n"), "number n");
+    assert_eq!(map("\"k\" :: fn (int a) -> §a"), "number a");
+}
+
+#[test]
 fn bool_is_another_name_for_int() {
     assert_eq!(hover("name a; fn () { bool §b = 1; }"), "number b");
 }

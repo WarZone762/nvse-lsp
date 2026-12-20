@@ -1,6 +1,9 @@
 name match_stmt;
 
 fn () {
+	// xNVSE compiles one `match` in a block, so each one after the first is in
+	// a block of its own.
+
 	// Match on a number literal
 	int x = 2;
 	match (x) {
@@ -11,46 +14,58 @@ fn () {
 
 	// Match on a boolean literal
 	int flag = true;
-	match (flag) {
-		true -> { Message("yes"); }
-		false -> { Message("no"); }
+	{
+		match (flag) {
+			true -> { Message("yes"); }
+			false -> { Message("no"); }
+		}
 	}
 
 	// Match on a string literal
 	string s = "hello";
-	match (s) {
-		"hello" -> { Message("greeting"); }
-		"bye"   -> { Message("farewell"); }
+	{
+		match (s) {
+			"hello" -> { Message("greeting"); }
+			"bye"   -> { Message("farewell"); }
+		}
 	}
 
 	// Match on the value of a name or of another expression
 	int y = 3;
-	match (x) {
-		y -> { Message("y"); }
-		(y + 1) -> { Message("after y"); }
-		-1 -> { Message("negative"); }
+	{
+		match (x) {
+			y -> { Message("y"); }
+			(y + 1) -> { Message("after y"); }
+			-1 -> { Message("negative"); }
+		}
 	}
 
 	// Match with a binding: the matched value under a name, and a condition
-	match (x) {
-		n: n > 10 -> { Message($n); }
-		n: n < 0 -> { Message("negative"); }
+	{
+		match (x) {
+			n: n > 10 -> { Message($n); }
+			n: n < 0 -> { Message("negative"); }
+		}
 	}
 
 	// Match with a default arm
-	match (x) {
-		1 -> { Message("one"); }
-		_ -> { Message("anything"); }
+	{
+		match (x) {
+			1 -> { Message("one"); }
+			_ -> { Message("anything"); }
+		}
 	}
 
 	// Match with multiple statements in arm body
-	match (x) {
-		1 -> {
-			int tmp = x + 1;
-			Message($tmp);
-		}
-		_ -> {
-			Message("other");
+	{
+		match (x) {
+			1 -> {
+				int tmp = x + 1;
+				Message($tmp);
+			}
+			_ -> {
+				Message("other");
+			}
 		}
 	}
 }

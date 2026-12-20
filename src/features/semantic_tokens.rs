@@ -5,6 +5,7 @@ use crate::{
     ast::{self, AstNode},
     db::Lookup,
     hir::ty::Symbol,
+    lexer::lines,
     syntax_node::{NodeKind, TokenKind},
 };
 
@@ -43,10 +44,9 @@ impl Doc<'_> {
                 .and_then(|x| match self.resolve(self.syntax_to_hir(x)?)? {
                     Symbol::Local(file_id, x) => {
                         let doc = self.db.doc(file_id);
-                        Some(
-                            x.lookup(&doc.script_db).node.syntax().parent()?.kind
-                                == NodeKind::PARAM_LIST,
-                        )
+                        // The list has the declaration that the name is of.
+                        let decl = x.lookup(&doc.script_db).node.syntax().parent()?;
+                        Some(decl.parent()?.kind == NodeKind::PARAM_LIST)
                     }
                     _ => None,
                 })
@@ -63,7 +63,7 @@ impl Doc<'_> {
             };
             let Position { mut line, character: mut pos } = self.pos_at(t.offset);
 
-            for line_text in t.text(&self.text).split('\n') {
+            for line_text in lines(t.text(&self.text)) {
                 // The escapes of a string and what is between them, each a
                 // token. The columns count UTF-16 code units, and so do the
                 // lengths.
@@ -179,7 +179,9 @@ impl SemanticTokenBuilder {
 
 #[cfg(test)]
 mod tests {
-    use super::LEGEND;
+    use tower_lsp_server::gen_lsp_types::{Full, SemanticTokensProvider};
+
+    use super::{LEGEND, capabilities};
     use crate::{db::Database, test_support::add_doc};
 
     /// The tokens on a line of a script, each as its column, length and type.
@@ -228,6 +230,120 @@ mod tests {
             (14, 1, "string"),
             (15, 1, "punctuation"),
         ]);
+    }
+
+    #[test]
+    fn numbers_and_interpolations_have_their_own_types() {
+        let text = "name a; fn () {\nx = 0x1F + 1.5;\ns = \"a${b}c\";\n}";
+        assert_eq!(tokens(text, 1), [
+            (0, 1, "variable"),
+            (2, 1, "operator"),
+            (4, 4, "number"),
+            (9, 1, "operator"),
+            (11, 3, "number"),
+            (14, 1, "punctuation"),
+        ]);
+        assert_eq!(tokens(text, 2), [
+            (0, 1, "variable"),
+            (2, 1, "operator"),
+            (4, 1, "string"),
+            (5, 1, "string"),
+            (6, 2, "escapeSequence"),
+            (8, 1, "variable"),
+            (9, 1, "escapeSequence"),
+            (10, 1, "string"),
+            (11, 1, "string"),
+            (12, 1, "punctuation"),
+        ]);
+    }
+
+    #[test]
+    fn a_name_is_what_it_is_used_as() {
+        let text = "name a; fn () {\nint v = w + Foo(r.Bar(), r.baz);\n}";
+        let names =
+            tokens(text, 1).into_iter().filter(|x| !matches!(x.2, "operator" | "punctuation"));
+        assert_eq!(names.collect::<Vec<_>>(), [
+            (0, 3, "type"),
+            (4, 1, "variable"),
+            (8, 1, "variable"),
+            (12, 3, "function"),
+            (16, 1, "variable"),
+            (18, 3, "method"),
+            (25, 1, "variable"),
+            (27, 3, "property"),
+        ]);
+        // A brace is a token where it ends an interpolation, and nowhere
+        // else.
+        assert_eq!(tokens(text, 2), [(0, 1, "punctuation")]);
+    }
+
+    #[test]
+    fn a_parameter_is_one_wherever_it_is_named() {
+        let text = "name a;\nfn (int x, ref r) {\nint y = x + r.x;\nref f = fn (string s) -> s + \
+                    y + x;\nfor ([int k, _] in r) { r(k); }\n}";
+        let names = |line| {
+            let is_name = |x: &(u32, u32, &str)| {
+                matches!(x.2, "variable" | "parameter" | "property" | "function")
+            };
+            tokens(text, line).into_iter().filter(is_name).collect::<Vec<_>>()
+        };
+        assert_eq!(names(1), [(8, 1, "parameter"), (15, 1, "parameter")]);
+        // A variable of the function is none, and neither is one of another
+        // script that has the name of one.
+        assert_eq!(names(2), [
+            (4, 1, "variable"),
+            (8, 1, "parameter"),
+            (12, 1, "parameter"),
+            (14, 1, "property")
+        ]);
+        // A function in the function has its own, and those around it.
+        assert_eq!(names(3), [
+            (4, 1, "variable"),
+            (19, 1, "parameter"),
+            (25, 1, "parameter"),
+            (29, 1, "variable"),
+            (33, 1, "parameter"),
+        ]);
+        // One that is called is a function like anything that is.
+        assert_eq!(names(4), [
+            (10, 1, "variable"),
+            (19, 1, "parameter"),
+            (24, 1, "function"),
+            (26, 1, "variable")
+        ]);
+    }
+
+    #[test]
+    fn the_server_offers_the_tokens_of_a_whole_file() {
+        let SemanticTokensProvider::SemanticTokensOptions(options) = capabilities() else {
+            panic!("no options");
+        };
+        assert_eq!(options.full, Some(Full::Bool(true)));
+        let types = options.legend.token_types.iter().map(|x| x.as_str().to_string());
+        assert_eq!(
+            types.collect::<Vec<_>>(),
+            LEGEND.iter().map(|x| x.as_str()).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn a_token_of_more_than_one_line_is_one_on_each() {
+        // A block comment is the only one, and an error.
+        for end in ["\n", "\r\n", "\r"] {
+            let text = format!("name a; fn () {{{end}x = /* a{end}{end}  b */ 1;{end}}}");
+            assert_eq!(
+                tokens(&text, 1),
+                [(0, 1, "variable"), (2, 1, "operator"), (4, 4, "comment")],
+                "{end:?}"
+            );
+            // An empty line has nothing to mark.
+            assert_eq!(tokens(&text, 2), [], "{end:?}");
+            assert_eq!(
+                tokens(&text, 3),
+                [(0, 6, "comment"), (7, 1, "number"), (8, 1, "punctuation")],
+                "{end:?}"
+            );
+        }
     }
 
     #[test]

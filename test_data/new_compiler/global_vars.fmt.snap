@@ -1,0 +1,32 @@
+---
+source: src/features/format/tests.rs
+input_file: test_data/new_compiler/global_vars.gek
+---
+name global_vars;
+
+// Declarations of every primitive type at script scope (no initialiser)
+int gInt;
+double gDouble;
+float gFloat;
+ref gRef;
+string gString;
+array gArray;
+
+// Multiple names in a single declaration
+int gA, gB, gC;
+
+// `bool` is another name for `int`
+bool gFlag;
+
+// A word that is a keyword elsewhere is a name
+int export, version, GameMode;
+
+fn () {
+    // Reference and mutate script-scope vars
+    gInt = 10;
+    gString = "world";
+    gA = gB + gC;
+    gFlag = true;
+    export = version + GameMode;
+    Message($gA);
+}

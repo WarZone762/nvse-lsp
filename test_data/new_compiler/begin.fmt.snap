@@ -1,0 +1,7 @@
+---
+source: src/features/format/tests.rs
+input_file: test_data/new_compiler/begin.gek
+---
+name t1;
+
+MenuMode {}

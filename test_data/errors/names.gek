@@ -1,0 +1,8 @@
+name ;
+name 5;
+name a
+name b;
+
+fn () {
+    foo();
+}

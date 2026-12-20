@@ -1,0 +1,9 @@
+---
+source: src/features/format/tests.rs
+input_file: test_data/new_compiler/xnvse_tests/udfs/TestUDF.gek
+---
+name TestUDF;
+
+fn (ref rRef) {
+    return rRef;
+}

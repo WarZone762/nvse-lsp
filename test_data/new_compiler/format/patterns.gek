@@ -2,6 +2,8 @@ name patterns;
 
 fn () {
     // === Arms of a match ===
+    // xNVSE compiles one `match` in a block, so each one after the first is in
+    // a block of its own.
 
     // Value: integer
     match (x) {
@@ -13,42 +15,54 @@ fn () {
     }
 
     // Value: bool
-    match (flag) {
-        true -> {}
-        false -> {}
+    {
+        match (flag) {
+            true -> {}
+            false -> {}
+        }
     }
 
     // Value: string
-    match (s) {
-        "hello" -> {}
-        "bye" -> {}
-        "" -> {}
+    {
+        match (s) {
+            "hello" -> {}
+            "bye" -> {}
+            "" -> {}
+        }
     }
 
     // Value: a name, and an expression in parentheses
-    match (x) {
-        y -> {}
-        (y + 1) -> {}
-        (foo(y)) -> {}
+    {
+        match (x) {
+            y -> {}
+            (y + 1) -> {}
+            (foo(y)) -> {}
+        }
     }
 
     // Value: array and map
-    match (x) {
-        [1, 2] -> {}
-        {"a"::1} -> {}
+    {
+        match (x) {
+            [1, 2] -> {}
+            {"a"::1} -> {}
+        }
     }
 
     // Binding: the matched value under a name, and a condition
-    match (x) {
-        n: n > 10 -> {}
-        n: n < 0 || n == 5 -> {}
-        other: other in [1, 2, 3] -> {}
+    {
+        match (x) {
+            n: n > 10 -> {}
+            n: n < 0 || n == 5 -> {}
+            other: other in [1, 2, 3] -> {}
+        }
     }
 
     // Default
-    match (x) {
-        1 -> {}
-        _ -> {}
+    {
+        match (x) {
+            1 -> {}
+            _ -> {}
+        }
     }
 
     // === Variables of a foreach ===
@@ -91,17 +105,21 @@ fn () {
     , int v] in arr) {}
 
     // Comment in a binding (match)
-    match (x) {
-        n // c
-        : // c
-        n > 1 -> {}
+    {
+        match (x) {
+            n // c
+            : // c
+            n > 1 -> {}
+        }
     }
 
     // Comment in a default arm (match)
-    match (x) {
-        1 -> {}
-        _ // c
-        -> // c
-        {}
+    {
+        match (x) {
+            1 -> {}
+            _ // c
+            -> // c
+            {}
+        }
     }
 }

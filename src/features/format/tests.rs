@@ -1,3 +1,5 @@
+use std::fs;
+
 use tower_lsp_server::gen_lsp_types::FormattingOptions;
 
 use super::*;
@@ -6,6 +8,12 @@ use crate::{
     test_support::{Fixture, add_doc, fixtures},
     tree_builder::parse_str,
 };
+
+/// Whether a text has what the formatter leaves a file alone for. A warning
+/// is none of that: the tree of a file that has one is whole.
+fn has_errors(text: &str) -> bool {
+    parse_str(text).1.iter().any(|x| x.severity == DiagnosticSeverity::Error)
+}
 
 fn try_format(text: &str) -> Result<String, FormatError> {
     let mut db = Database::new();
@@ -79,7 +87,7 @@ fn respaced(text: &str, seed: u64) -> String {
 #[test]
 fn formatting_a_fixture_changes_only_its_whitespace_and_only_once() {
     for Fixture { name, text } in fixtures("gek") {
-        if !parse_str(&text).1.is_empty() {
+        if has_errors(&text) {
             assert_eq!(try_format(&text), Err(FormatError::SyntaxErrors), "{name}");
             continue;
         }
@@ -90,10 +98,34 @@ fn formatting_a_fixture_changes_only_its_whitespace_and_only_once() {
         for text in [text.clone()].into_iter().chain(texts) {
             let formatted = format(&text);
             assert!(same_tokens(&text, &formatted), "{name}: tokens changed:\n{formatted}");
-            assert_eq!(parse_str(&formatted).1.len(), 0, "{name}: syntax errors:\n{formatted}");
+            assert!(!has_errors(&formatted), "{name}: syntax errors:\n{formatted}");
             similar_asserts::assert_eq!(format(&formatted), formatted, "{name}: not idempotent");
         }
     }
+}
+
+/// The formatted text of every script of `test_data/new_compiler` is the one
+/// in the `.fmt.snap` file next to it, which is what says where the formatter
+/// puts each token: the test above takes any whitespace that it can take
+/// twice. `cargo insta review` goes through the texts that are something
+/// else.
+#[test]
+fn a_script_formats_into_the_text_next_to_it() {
+    insta::glob!("../../../test_data/new_compiler", "**/*.gek", |path| {
+        let text = fs::read_to_string(path).expect("failed to read the script");
+
+        let stem = path.file_stem().and_then(|x| x.to_str()).expect("invalid file name");
+        insta::with_settings!({
+            snapshot_path => path.parent().expect("a script is in a folder"),
+            prepend_module_to_snapshot => false,
+            // The one that `glob!` has for the file, which the path is
+            // in place of.
+            snapshot_suffix => "",
+            omit_expression => true,
+        }, {
+            insta::assert_snapshot!(format!("{stem}.fmt"), format(&text));
+        });
+    });
 }
 
 #[test]
@@ -339,6 +371,18 @@ fn files_with_syntax_errors_are_left_alone() {
 }
 
 #[test]
+fn what_parses_is_formatted_whatever_else_is_wrong_with_it() {
+    // The compiler takes none of these, and the tree of each is whole.
+    assert_eq!(body("break ;continue;"), "break;\ncontinue;");
+    assert_eq!(body("x  =  4294967296;"), "x = 4294967296;");
+    assert_eq!(body("int n; string  n;  n = fn () {};"), "int n;\nstring n;\nn = fn () {};");
+    assert_eq!(
+        body("match (x) { 1 -> {} }  match (y) { 2 -> {} }"),
+        "match (x) {\n    1 -> {}\n}\nmatch (y) {\n    2 -> {}\n}"
+    );
+}
+
+#[test]
 fn text_outside_ascii_stays() {
     let text = "name a; // привет\n\nfn () {\n    // ещё 🙂\n    Message(\"Привет\"); // c\n    \
                 foo();\n}\n";
@@ -351,6 +395,16 @@ fn line_endings_stay_the_file_s_own() {
         format("name a;\r\n\r\nfn () {\r\n// c\r\nfoo();\r\n\r\n\r\nbar();\r\n}\r\n"),
         "name a;\r\n\r\nfn () {\r\n    // c\r\n    foo();\r\n\r\n    bar();\r\n}\r\n"
     );
+    // A `\r` alone ends a line as well, for xNVSE and for a client.
+    assert_eq!(
+        format("name a;\r\rfn () {\r// c\rfoo(); // d\r\r\rbar();\r}\r"),
+        "name a;\r\rfn () {\r    // c\r    foo(); // d\r\r    bar();\r}\r"
+    );
+    // A file with more than one kind has the one that Windows has.
+    assert_eq!(format("name a;\nfn () {\r// c\r\n}"), "name a;\r\nfn () {\r\n    // c\r\n}\r\n");
+    assert_eq!(format("name a;\rfn () {\n// c\r}"), "name a;\nfn () {\n    // c\n}\n");
+    // And a file of one line has none to go by.
+    assert_eq!(format("name a; fn () {}"), "name a;\nfn () {}\n");
 }
 
 #[test]
@@ -381,6 +435,13 @@ fn the_edit_covers_the_whole_text() {
     // The emoji is two UTF-16 units.
     assert_eq!(edit.range, Range::new(Position::new(0, 0), Position::new(1, 17)));
     assert_eq!(edit.new_text, "name a;\r\nfn () {} // 🙂!\r\n");
+
+    // A client counts the lines that a `\r` alone ends, and keeps what an
+    // edit that ends on the first one leaves.
+    let file_id = add_doc(&mut db, "test", "name a;\rfn () {}   // c\r\r");
+    let edit = db.doc(file_id).format(&opts).unwrap().expect("an edit");
+    assert_eq!(edit.range, Range::new(Position::new(0, 0), Position::new(3, 0)));
+    assert_eq!(edit.new_text, "name a;\rfn () {} // c\r");
 }
 
 #[test]
@@ -426,4 +487,47 @@ fn a_ternary_is_spaced_around_its_question_mark_and_colon() {
 #[test]
 fn a_ternary_without_a_true_branch_keeps_its_marks_together() {
     assert_eq!(body("x = a  ?  :  b;"), "x = a ?: b;");
+}
+
+#[test]
+fn a_pair_outside_of_a_map_is_spaced_like_any_operator() {
+    assert_eq!(body("x = a::b;"), "x = a :: b;");
+    assert_eq!(body("x = a  ::  b+c;"), "x = a :: b + c;");
+    // And one in a map is not.
+    assert_eq!(body("x = {a :: b, \"k\" :: -1};"), "x = {a::b, \"k\"::-1};");
+}
+
+#[test]
+fn comments_end_with_their_text() {
+    assert_eq!(body("foo(); // c  \t\n// d \nbar();"), "foo(); // c\n// d\nbar();");
+    assert_eq!(body("//  e  \nfoo();"), "//  e\nfoo();");
+    assert_eq!(format("name a; // c \r\nfn () {} //\t\r\n"), "name a; // c\r\nfn () {} //\r\n");
+}
+
+#[test]
+fn interpolations_keep_what_is_between_them() {
+    assert_eq!(body("x = \"${ a }${ b }\";"), "x = \"${a}${b}\";");
+    assert_eq!(body("x = \"a${ b }${ c }d${ e } ${ f }\";"), "x = \"a${b}${c}d${e} ${f}\";");
+    assert_eq!(body("x = \"${ \"${ a }${ b }\" }\";"), "x = \"${\"${a}${b}\"}\";");
+}
+
+#[test]
+fn a_file_with_warnings_is_formatted() {
+    // The compiler takes each of these for something, and so does the
+    // formatter.
+    let text = "name a;\nGameMode {\nx=0B101;\nfor(int i=0;i<3;){}\nreturn 1;\n}\n";
+    assert!(!parse_str(text).1.is_empty() && !has_errors(text));
+    assert_eq!(
+        format(text),
+        "name a;\nGameMode {\n    x = 0B101;\n    for (int i = 0; i < 3;) {}\n    return 1;\n}\n"
+    );
+}
+
+#[test]
+fn an_error_says_why_a_file_is_not_formatted() {
+    assert_eq!(FormatError::SyntaxErrors.to_string(), "the file has syntax errors");
+    assert_eq!(
+        FormatError::TokensChanged.to_string(),
+        "formatting would change more than whitespace"
+    );
 }

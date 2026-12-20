@@ -248,3 +248,16 @@ fn overloads_stop_at_the_first_that_covers_the_arguments() {
     assert_eq!(probes[2].0, Ty::number().union(&Ty::bool_()));
     assert_eq!(probes[3].0, Ty::number().union(&Ty::bool_()).union(&Ty::ref_()));
 }
+
+#[test]
+fn an_argument_of_a_function_is_checked_against_its_own_parameter() {
+    let msg =
+        |from: &str, to: &str| (format!("Cannot convert from {from} to {to}"), DeclSource::User);
+    let decl = "ref f = fn (string s, int n) {};";
+    assert_eq!(errors(&format!("{decl} f(\"a\", 1); Call(f, \"a\", 1);")), []);
+    assert_eq!(errors(&format!("{decl} f(\"a\", \"b\");")), [msg("\"b\"", "number")]);
+    assert_eq!(errors(&format!("{decl} f(1, 2);")), [msg("1", "string")]);
+    // A command that calls has the function before them.
+    assert_eq!(errors(&format!("{decl} Call(f, \"a\", \"b\");")), [msg("\"b\"", "number")]);
+    assert_eq!(errors(&format!("{decl} Call(f, 1, 2);")), [msg("1", "string")]);
+}

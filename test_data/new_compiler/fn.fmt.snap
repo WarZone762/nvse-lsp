@@ -1,0 +1,7 @@
+---
+source: src/features/format/tests.rs
+input_file: test_data/new_compiler/fn.gek
+---
+name t2;
+
+fn () {}

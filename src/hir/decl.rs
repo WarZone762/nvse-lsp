@@ -488,7 +488,7 @@ fn named_ty(name: &str) -> Option<Ty> {
         "Actor" => Ty::forms(form_sets::ACTOR),
         "Reference" => Ty::forms(form_sets::REFERENCE),
         name => match name.parse::<u32>() {
-            Ok(x) => Ty::number_lit(x as f32),
+            Ok(x) => Ty::number_lit(f64::from(x)),
             Err(_) => Ty::form(*FT::VARIANTS.iter().find(|x| x.class_name() == name)?),
         },
     })

@@ -2,10 +2,12 @@ use std::{
     collections::{HashMap, HashSet},
     mem,
     rc::Rc,
+    sync::Arc,
 };
 
 use db::{Database, FileId, Global, NamePos, fold_name};
 use itertools::Itertools;
+use tower_lsp_server::gen_lsp_types::DiagnosticSeverity;
 
 use super::{
     constraint::{Constraint, ExprTy, TvRoot, TyVar},
@@ -19,7 +21,8 @@ use super::{
 use crate::{
     doc::Doc,
     game_data::{FormType, Returns, form_sets},
-    syntax_node::{BlockParam, Node},
+    syntax_node::{BlockParam, Node, NodeKind, Token, TokenKind},
+    validation::is_show_message,
 };
 
 pub fn infer(doc: &Doc<'_>) -> InferResult {
@@ -401,9 +404,36 @@ impl<'a> InferCtx<'a> {
     }
 
     fn block(&mut self, node: BlockId) {
-        for stmt in &node.lookup(self.script_db).stmts {
+        let block = node.lookup(self.script_db);
+        self.matches_of_block(block);
+        for stmt in &block.stmts {
             self.stmt(*stmt);
         }
+    }
+
+    /// The compiler keeps the value of a match in a variable that it declares
+    /// before the match, under a name that goes by how many matches are
+    /// around this one. Two in a block have the same, and the second is a
+    /// variable that exists. A block of its own is another scope.
+    fn matches_of_block(&mut self, block: &Block) {
+        let matches = block.stmts.iter().filter_map(|x| match x.lookup(self.script_db) {
+            Stmt::Match(x) if !self.has_syntax_error(x.node.syntax()) => x.node.match_kw(),
+            _ => None,
+        });
+        for match_kw in matches.skip(1).collect_vec() {
+            let msg = "xNVSE compiles only one 'match' in a block: this one needs braces around it";
+            self.report_span((match_kw.offset, match_kw.len), msg.to_string());
+        }
+    }
+
+    /// Whether the lexer, the parser or the validator objects to something in
+    /// a node, or to what is missing at its end. Then the node doesn't say
+    /// what it was meant to be, and what is wrong with it may be what is
+    /// still being typed.
+    fn has_syntax_error(&self, node: &Node) -> bool {
+        let errors = self.doc.meta.diagnostics.iter();
+        let mut errors = errors.filter(|x| x.severity == DiagnosticSeverity::Error);
+        errors.any(|x| (node.offset..=node.end()).contains(&x.offset))
     }
 
     /// Counts a statement or an expression that a pass over a loop comes to,
@@ -439,8 +469,8 @@ impl<'a> InferCtx<'a> {
             Stmt::While(x) => self.stmt_while(x),
             Stmt::VarDecl(x) => self.stmt_var_decl(x),
             Stmt::Return(x) => self.stmt_return(x),
-            Stmt::Break(_) => self.loop_jump(|x| &mut x.breaks),
-            Stmt::Continue(_) => self.loop_jump(|x| &mut x.continues),
+            Stmt::Break(x) => self.loop_jump(x.node.syntax(), |x| &mut x.breaks),
+            Stmt::Continue(x) => self.loop_jump(x.node.syntax(), |x| &mut x.continues),
             Stmt::Block(x) => self.block(*x),
             Stmt::Expr(x) => {
                 self.expr(x.expr);
@@ -467,7 +497,10 @@ impl<'a> InferCtx<'a> {
         self.sink(&expr_ty, ret);
     }
 
-    fn loop_jump(&mut self, exits: impl Fn(&mut Loop) -> &mut Option<Env>) {
+    fn loop_jump(&mut self, node: &Node, exits: impl Fn(&mut Loop) -> &mut Option<Env>) {
+        if self.loops.is_empty() {
+            self.no_loop(node);
+        }
         let env = mem::take(&mut self.env);
 
         if let Some(state) = self.loops.last_mut() {
@@ -481,6 +514,49 @@ impl<'a> InferCtx<'a> {
         }
 
         self.env = Env { dead: true, ..env };
+    }
+
+    /// A `break` and a `continue` are for a loop of the function that they
+    /// are in: the compiler takes a function in a loop to be in none.
+    fn no_loop(&mut self, node: &Node) {
+        let is_exit =
+            |x: &&Arc<Token>| matches!(x.kind, TokenKind::BREAK_KW | TokenKind::CONTINUE_KW);
+        let Some(keyword) = node.children.iter().filter_map(|x| x.token()).find(is_exit) else {
+            return;
+        };
+
+        // The function that it is in, or the block, or the script when the
+        // parser has neither for it.
+        let is_body = |x: &Node| {
+            matches!(
+                x.kind,
+                NodeKind::LAMBDA_EXPR | NodeKind::FN_DECL_ITEM | NodeKind::BLOCK_TYPE_ITEM
+            )
+        };
+        let Some(mut body) = node.parent() else { return };
+        while !is_body(&body)
+            && let Some(parent) = body.parent()
+        {
+            body = parent;
+        }
+        // What doesn't parse may be a loop that is still being typed.
+        if self.has_syntax_error(&body) {
+            return;
+        }
+
+        let is_loop = |x: &Node| {
+            matches!(x.kind, NodeKind::WHILE_STMT | NodeKind::FOR_STMT | NodeKind::FOR_RANGE_STMT)
+        };
+        let mut in_outer_loop = false;
+        let mut around = body.parent();
+        while let Some(parent) = around {
+            in_outer_loop |= is_loop(&parent);
+            around = parent.parent();
+        }
+        let name = keyword.text(&self.doc.text);
+        let whose = if in_outer_loop { " in its own function" } else { "" };
+        let msg = format!("a '{name}' needs a loop around it{whose}");
+        self.report_span((keyword.offset, keyword.len), msg);
     }
 
     fn stable_loop(&mut self, mut iteration: impl FnMut(&mut Self) -> Env) {
@@ -1421,6 +1497,33 @@ impl<'a> InferCtx<'a> {
         self.env = env;
     }
 
+    /// A number without a `.` is a whole one, which is 32 bits to the type
+    /// checker of the compiler. One with a `.` is as large as a `double`.
+    ///
+    /// The parser of the compiler alone reads the parameter of a block and
+    /// the duration of a `ShowMessage` statement, which are as large as they
+    /// get.
+    fn whole_number(&mut self, node: &NumberLiteral) {
+        let Some(token) = node.node.literal() else { return };
+        if token.text(&self.doc.text).contains('.') || node.value <= f64::from(u32::MAX) {
+            return;
+        }
+
+        let Some(parent) = node.node.syntax().parent() else { return };
+        let is_read_by_parser = match parent.kind {
+            NodeKind::BLOCK_TYPE_ITEM => true,
+            NodeKind::ARG_LIST => {
+                let stmt = parent.parent().and_then(|call| call.parent());
+                stmt.is_some_and(|x| is_show_message(&x, &self.doc.text))
+            }
+            _ => false,
+        };
+        if !is_read_by_parser {
+            let msg = format!("a number without a '.' can't be more than {}", u32::MAX);
+            self.report_span((token.offset, token.len), msg);
+        }
+    }
+
     fn report(&mut self, node: ExprId, msg: String, source: DeclSource) {
         if let Some(syntax) = node.node(self.script_db).map(|x| x.syntax().clone()) {
             self.report_at(&syntax, msg, source, false);
@@ -1435,6 +1538,15 @@ impl<'a> InferCtx<'a> {
     fn report_at(&mut self, syntax: &Node, msg: String, source: DeclSource, is_warning: bool) {
         if self.quiet == 0 {
             let (offset, len) = (syntax.offset, syntax.end() - syntax.offset);
+            self.diagnostics.push(TypeDiagnostic { msg, offset, len, source, is_warning });
+        }
+    }
+
+    /// Reports what the compiler has against a part of the script that is no
+    /// node, and that rests on nothing but the script.
+    fn report_span(&mut self, (offset, len): (u32, u32), msg: String) {
+        if self.quiet == 0 {
+            let (source, is_warning) = (DeclSource::User, false);
             self.diagnostics.push(TypeDiagnostic { msg, offset, len, source, is_warning });
         }
     }
@@ -1540,7 +1652,10 @@ impl<'a> InferCtx<'a> {
             Expr::LitArr(x) => self.expr_lit_arr(x, node),
             Expr::LitMap(x) => self.expr_lit_map(x, node),
             Expr::Literal(x) => ExprTy::from(match x {
-                Literal::Number(x) => Ty::number_lit(x.value),
+                Literal::Number(x) => {
+                    self.whole_number(x);
+                    Ty::number_lit(x.value)
+                }
                 Literal::Bool(x) => Ty::bool_lit(x.value),
                 // A number where a number goes and no reference where a
                 // reference goes, so it says nothing about either.
@@ -1565,6 +1680,14 @@ impl<'a> InferCtx<'a> {
     }
 
     fn expr_bin(&mut self, node: &BinExpr, id: ExprId) -> ExprTy {
+        if is_assignment(node.op) && self.assigned_script(node.lhs) {
+            // What the name is then is not what it is here, and the value
+            // has what else is wrong with it.
+            self.expr(node.rhs);
+            self.expr(node.lhs);
+            return ExprTy::from(Ty::never());
+        }
+
         match node.op {
             BinOpKind::Eq => {
                 let rhs = self.expr(node.rhs);
@@ -1725,13 +1848,20 @@ impl<'a> InferCtx<'a> {
                 if ty.is_never() { number_or_string } else { ty }
             }
             BinOpKind::Asterisk => {
-                self.upper_bound(lhs, number_or_string.clone());
-                self.upper_bound(rhs, number.clone());
-                self.check_operand(node.lhs, lhs, &number_or_string);
-                self.check_operand(node.rhs, rhs, &number);
-                if lhs.ty.is_subset(&Ty::string()) {
+                // A string times a number is the string that many times,
+                // with the number on either side. Two strings are nothing,
+                // and an operand that is nothing is no string either.
+                let is_string = |x: &ExprTy| !x.ty.is_never() && x.ty.is_subset(&Ty::string());
+                let rhs_target = if is_string(lhs) { &number } else { &number_or_string };
+                let lhs_target =
+                    if is_string(rhs) && !is_string(lhs) { &number } else { &number_or_string };
+                self.upper_bound(lhs, lhs_target.clone());
+                self.upper_bound(rhs, rhs_target.clone());
+                self.check_operand(node.lhs, lhs, lhs_target);
+                self.check_operand(node.rhs, rhs, rhs_target);
+                if is_string(lhs) || is_string(rhs) {
                     Ty::string()
-                } else if lhs.ty.overlaps(&Ty::string()) {
+                } else if lhs.ty.overlaps(&Ty::string()) || rhs.ty.overlaps(&Ty::string()) {
                     number_or_string
                 } else {
                     number
@@ -1778,6 +1908,38 @@ impl<'a> InferCtx<'a> {
                 self.upper_bound(&base, Ty::arrays(ArrayKinds::for_key(&key), Ty::Any));
             }
         }
+    }
+
+    /// Warns of the name of a script that something is assigned to, and
+    /// returns whether the target of an assignment is one. The compiler looks
+    /// a name that no variable has up among the forms, and nothing is assigned
+    /// to a form but a global variable. With the script in the load order the
+    /// assignment doesn't compile, whatever is assigned.
+    ///
+    /// It does compile where the script has no form yet and a global variable
+    /// has the name, which is not known here: a script has no form when it is
+    /// compiled for the first time, or is none of the load order. So this is
+    /// a warning, and none at all where a form is known to have the name.
+    fn assigned_script(&mut self, target: ExprId) -> bool {
+        let Expr::NameRef(name_ref) = target.lookup(self.script_db) else { return false };
+        let db = self.doc.db;
+        let file_id = match db.global(&name_ref.name, NamePos::Value) {
+            Some(Global::Script(file_id, _)) if name_ref.decl.is_none() => file_id,
+            _ => return false,
+        };
+        if db.forms.contains_key(&fold_name(&name_ref.name)) {
+            return false;
+        }
+
+        let whose = if file_id == self.file_id { "this script" } else { "a script" };
+        let msg = format!(
+            "'{}' is the name of {whose}, and nothing is assigned to a script: this compiles only \
+             where a global variable has the name",
+            name_ref.name
+        );
+        self.warn(name_ref.node.syntax(), msg);
+
+        true
     }
 
     /// Reports an `=` that has a function for either side, and returns
@@ -1856,12 +2018,19 @@ impl<'a> InferCtx<'a> {
     }
 
     /// `++` and `--` in either position. They store a number in their operand,
-    /// which is no longer the value the flow knew it by.
+    /// which is no longer the value the flow knew it by. The compiler takes
+    /// a `ref` for the operand as well, which stays one.
     fn increment(&mut self, node: ExprId, operand: &ExprTy) -> ExprTy {
-        self.upper_bound(operand, Ty::number());
-        self.check_operand(node, operand, &Ty::number());
+        if self.assigned_script(node) {
+            return ExprTy::from(Ty::never());
+        }
 
-        let expr_ty = ExprTy::from(Ty::number());
+        let target = Ty::number().union(&Ty::ref_());
+        self.upper_bound(operand, target.clone());
+        self.check_operand(node, operand, &target);
+
+        let is_ref = !operand.ty.is_never() && operand.ty.is_subset(&Ty::ref_());
+        let expr_ty = ExprTy::from(if is_ref { Ty::ref_() } else { Ty::number() });
         if let Some(name) = self.expr_local(node) {
             self.store(name, &expr_ty);
         }
@@ -2603,10 +2772,12 @@ fn is_assignment(op: BinOpKind) -> bool {
     )
 }
 
+/// The operator that an assignment goes by for its operands. Only `+=` takes
+/// what is no number, which is a string: a string times a number is one, and
+/// `*=` still has no rule for it.
 fn compound_op(op: BinOpKind) -> BinOpKind {
     match op {
         BinOpKind::PlusEq => BinOpKind::Plus,
-        BinOpKind::AsteriskEq => BinOpKind::Asterisk,
         _ => BinOpKind::Minus,
     }
 }

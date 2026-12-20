@@ -1,0 +1,9 @@
+---
+source: src/features/format/tests.rs
+input_file: test_data/new_compiler/expr_stmt.gek
+---
+name t3;
+
+fn () {
+    1;
+}

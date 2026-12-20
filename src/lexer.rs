@@ -398,8 +398,40 @@ impl Iterator for Lexer<'_> {
     }
 }
 
+/// Whether a character is of the end of a line. xNVSE ends a line at a `\n`
+/// and at a `\r`, and so does a client.
 fn is_line_end(c: char) -> bool {
     c == '\n' || c == '\r'
+}
+
+/// Whether a character ends a line, which is for the one after it to say: a
+/// `\n` does, and a `\r` that no `\n` follows. The `\r` of a `\r\n` is a part
+/// of that end, and no end of its own.
+pub fn ends_line(c: char, next: Option<char>) -> bool {
+    c == '\n' || (c == '\r' && next != Some('\n'))
+}
+
+/// The lines of a text, without what ends them. A text that ends with the
+/// end of a line has an empty one after it.
+pub fn lines(text: &str) -> impl Iterator<Item = &str> {
+    gen move {
+        let mut start = 0;
+        let mut chars = text.char_indices().peekable();
+        while let Some((i, c)) = chars.next() {
+            if ends_line(c, chars.peek().map(|x| x.1)) {
+                // The `\r` of a `\r\n` is before the `\n`.
+                let end = if c == '\n' && text[start..i].ends_with('\r') { i - 1 } else { i };
+                yield &text[start..end];
+                start = i + 1;
+            }
+        }
+        yield &text[start..];
+    }
+}
+
+/// How many lines end in a text.
+pub fn line_ends(text: &str) -> usize {
+    lines(text).count() - 1
 }
 
 /// What some editors start a file with.

@@ -90,3 +90,51 @@ fn precedence_matches_nvse() {
     assert_eq!(errors("int n; string s = n > 0 ? \"a\" : \"b\";"), []);
     assert_eq!(errors("array a; if (*a == 0) {} int n = -1 + 2; string s = $n + \"\";"), []);
 }
+
+#[test]
+fn a_diagnostic_is_where_the_value_is() {
+    let text = in_fn("string s = 12345; int n = \"abc\" + \"d\";");
+    let mut db = Database::new();
+    db.load_functions();
+    let file_id = add_doc(&mut db, "test", &text);
+    for _ in db.analyze_workspace() {}
+
+    let at = db[file_id].type_diagnostics.iter().map(|x| {
+        let (start, end) = (x.offset as usize, (x.offset + x.len) as usize);
+        &text[start..end]
+    });
+    assert_eq!(at.collect_vec(), ["12345", "\"abc\" + \"d\""]);
+
+    // An argument of a function is the one that is wrong.
+    let at = |stmts: &str| {
+        let text = in_fn(&format!("ref f = fn (string s, int n) {{}}; {stmts}"));
+        let mut db = Database::new();
+        db.load_functions();
+        let file_id = add_doc(&mut db, "test", &text);
+        for _ in db.analyze_workspace() {}
+        let covered = db[file_id]
+            .type_diagnostics
+            .iter()
+            .map(|x| text[x.offset as usize..(x.offset + x.len) as usize].to_string());
+        covered.collect_vec()
+    };
+    assert_eq!(at("f(\"a\", \"b\");"), ["\"b\""]);
+    assert_eq!(at("Call(f, \"a\", \"b\");"), ["\"b\""]);
+    assert_eq!(at("Call(f, 1, 2);"), ["1"]);
+}
+
+#[test]
+fn a_sum_with_what_has_no_value_says_nothing_of_the_sum() {
+    let said = errors("int x = 5[0] + 1; string s = \"a\" + 5[0];");
+    assert!(!said.iter().any(|x| x.0.starts_with("Invalid operand types")), "{said:?}");
+    // A product with it is a number, and no string to say more of.
+    let subscript =
+        [("Cannot convert from number to string | array".to_string(), DeclSource::User)];
+    for stmts in ["int a; int n = 2 * a[0];", "int a; int n = a[0] * 2;"] {
+        assert_eq!(errors(stmts), subscript, "{stmts}");
+    }
+    // Nor of a comparison.
+    let said =
+        errors("int a = 5[0] == 1; int b = \"a\" != 5[0]; int c = 5[0] < 1; int d = 1 >= 5[0];");
+    assert!(!said.iter().any(|x| x.0.starts_with("Invalid operand types")), "{said:?}");
+}

@@ -1,0 +1,44 @@
+---
+source: src/features/format/tests.rs
+input_file: test_data/new_compiler/fn_named.gek
+---
+name fn_named;
+
+// Named fns are statements of the script's own fn, which has no name
+fn () {
+    // Named fn with no parameters
+    fn noParams() {
+        print("no params");
+    };
+
+    // Named fn with a single typed parameter
+    fn oneParam(int x) {
+        return x;
+    };
+
+    // Named fn with parameters of every primitive type
+    fn allTypes(int a, double b, float c, ref d, string e, array f) {
+        return a;
+    };
+
+    // Calls of named fns
+    noParams();
+    oneParam(42);
+
+    // Named fn whose body uses its own parameters in expressions
+    fn compute(int base, int power) {
+        int result = base ^ power;
+        return result;
+    };
+
+    // Named fn with early returns via if/else
+    fn limit(int val, int lo, int hi) {
+        if (val < lo) {
+            return lo;
+        }
+        if (val > hi) {
+            return hi;
+        }
+        return val;
+    };
+}

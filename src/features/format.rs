@@ -7,7 +7,7 @@ use tower_lsp_server::gen_lsp_types::{
 use crate::{
     ast::AstNode,
     doc::Doc,
-    lexer::Lexer,
+    lexer::{Lexer, line_ends},
     syntax_node::{Node, NodeKind, NodeOrToken, Token, TokenKind},
 };
 
@@ -70,6 +70,19 @@ fn written(kind: TokenKind, text: &str) -> &str {
     if kind == TokenKind::COMMENT { text.trim_end() } else { text }
 }
 
+/// What ends the lines of a text, which is what ends the lines of the
+/// formatted one. A text that has more than one kind goes by `\r\n` first,
+/// and one without a line end gets a `\n`.
+fn eol(text: &str) -> &'static str {
+    if text.contains("\r\n") {
+        "\r\n"
+    } else if text.contains('\n') || !text.contains('\r') {
+        "\n"
+    } else {
+        "\r"
+    }
+}
+
 /// Whether two tokens read as other tokens with nothing between them, like
 /// the two `-` of `- -x`.
 fn fuses(a: &str, b: &str) -> bool {
@@ -124,7 +137,7 @@ impl<'a> Formatter<'a> {
             } else {
                 "\t".into()
             },
-            eol: if text.contains("\r\n") { "\r\n" } else { "\n" },
+            eol: eol(text),
             out: String::with_capacity(text.len()),
             line_indent: 0,
             blocks: vec![],
@@ -186,7 +199,7 @@ impl<'a> Formatter<'a> {
     fn token(&mut self, token: &Token, parent: NodeKind, first: bool) {
         let text = token.text(self.text);
         if token.kind == TokenKind::WHITESPACE {
-            self.newlines += text.matches('\n').count();
+            self.newlines += line_ends(text);
             return;
         }
 

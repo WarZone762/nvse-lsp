@@ -1,0 +1,5 @@
+---
+source: src/features/format/tests.rs
+input_file: test_data/new_compiler/script.gek
+---
+name t0;

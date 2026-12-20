@@ -1,0 +1,23 @@
+---
+source: src/features/format/tests.rs
+input_file: test_data/new_compiler/comment_line.gek
+---
+name foo;
+// 1
+
+// 2
+// 3
+
+// 4
+
+// 5
+fn () {
+    // 6
+
+    // 7
+
+    // 8
+}
+// 9
+
+// 10

@@ -1,0 +1,220 @@
+---
+source: src/parser/tests.rs
+input_file: test_data/new_compiler/format/version.gek
+---
+SCRIPT@0..485
+    NAME_KW@0..4 "name"
+    WHITESPACE@4..5 " "
+    NAME@5..12
+        IDENT@5..12 "version"
+    SEMICOLON@12..13 ";"
+    WHITESPACE@13..15 "\n\n"
+    COMMENT@15..56 "// === NVSE takes up to three numbers ==="
+    WHITESPACE@56..57 "\n"
+    VERSION_DIRECTIVE@57..82
+        NUM_SIGN@57..58 "#"
+        VERSION_KW@58..65 "version"
+        LPAREN@65..66 "("
+        STR_EXPR@66..72
+            QUOTE_DOUBLE@66..67 "\""
+            STR_SHARD_LITERAL@67..71
+                STR_SHARD@67..71 "nvse"
+            QUOTE_DOUBLE@71..72 "\""
+        COMMA@72..73 ","
+        WHITESPACE@73..74 " "
+        LITERAL@74..75
+            NUMBER@74..75 "6"
+        COMMA@75..76 ","
+        WHITESPACE@76..77 " "
+        LITERAL@77..78
+            NUMBER@77..78 "3"
+        COMMA@78..79 ","
+        WHITESPACE@79..80 " "
+        LITERAL@80..81
+            NUMBER@80..81 "5"
+        RPAREN@81..82 ")"
+    WHITESPACE@82..83 "\n"
+    VERSION_DIRECTIVE@83..102
+        NUM_SIGN@83..84 "#"
+        VERSION_KW@84..91 "version"
+        LPAREN@91..92 "("
+        STR_EXPR@92..98
+            QUOTE_DOUBLE@92..93 "\""
+            STR_SHARD_LITERAL@93..97
+                STR_SHARD@93..97 "NVSE"
+            QUOTE_DOUBLE@97..98 "\""
+        COMMA@98..99 ","
+        WHITESPACE@99..100 " "
+        LITERAL@100..101
+            NUMBER@100..101 "6"
+        RPAREN@101..102 ")"
+    WHITESPACE@102..104 "\n\n"
+    COMMENT@104..133 "// === A plugin takes one ==="
+    WHITESPACE@133..134 "\n"
+    VERSION_DIRECTIVE@134..161
+        NUM_SIGN@134..135 "#"
+        VERSION_KW@135..142 "version"
+        LPAREN@142..143 "("
+        STR_EXPR@143..156
+            QUOTE_DOUBLE@143..144 "\""
+            STR_SHARD_LITERAL@144..155
+                STR_SHARD@144..155 "JIP LN NVSE"
+            QUOTE_DOUBLE@155..156 "\""
+        COMMA@156..157 ","
+        WHITESPACE@157..158 " "
+        LITERAL@158..160
+            NUMBER@158..160 "57"
+        RPAREN@160..161 ")"
+    WHITESPACE@161..163 "\n\n"
+    COMMENT@163..186 "// === Spaced apart ==="
+    WHITESPACE@186..187 "\n"
+    VERSION_DIRECTIVE@187..215
+        NUM_SIGN@187..188 "#"
+        WHITESPACE@188..189 " "
+        VERSION_KW@189..196 "version"
+        WHITESPACE@196..197 " "
+        LPAREN@197..198 "("
+        WHITESPACE@198..199 " "
+        STR_EXPR@199..205
+            QUOTE_DOUBLE@199..200 "\""
+            STR_SHARD_LITERAL@200..204
+                STR_SHARD@200..204 "nvse"
+            QUOTE_DOUBLE@204..205 "\""
+        WHITESPACE@205..206 " "
+        COMMA@206..207 ","
+        WHITESPACE@207..208 " "
+        LITERAL@208..209
+            NUMBER@208..209 "6"
+        WHITESPACE@209..210 " "
+        COMMA@210..211 ","
+        WHITESPACE@211..212 " "
+        LITERAL@212..213
+            NUMBER@212..213 "3"
+        WHITESPACE@213..214 " "
+        RPAREN@214..215 ")"
+    WHITESPACE@215..216 "\n"
+    VERSION_DIRECTIVE@216..234
+        NUM_SIGN@216..217 "#"
+        VERSION_KW@217..224 "VERSION"
+        LPAREN@224..225 "("
+        STR_EXPR@225..231
+            QUOTE_DOUBLE@225..226 "\""
+            STR_SHARD_LITERAL@226..230
+                STR_SHARD@226..230 "nvse"
+            QUOTE_DOUBLE@230..231 "\""
+        COMMA@231..232 ","
+        LITERAL@232..233
+            NUMBER@232..233 "6"
+        RPAREN@233..234 ")"
+    WHITESPACE@234..236 "\n\n"
+    COMMENT@236..272 "// === Comments around the parts ==="
+    WHITESPACE@272..273 "\n"
+    VERSION_DIRECTIVE@273..331
+        NUM_SIGN@273..274 "#"
+        VERSION_KW@274..281 "version"
+        LPAREN@281..282 "("
+        WHITESPACE@282..283 " "
+        COMMENT@283..290 "// open"
+        WHITESPACE@290..291 "\n"
+        STR_EXPR@291..297
+            QUOTE_DOUBLE@291..292 "\""
+            STR_SHARD_LITERAL@292..296
+                STR_SHARD@292..296 "nvse"
+            QUOTE_DOUBLE@296..297 "\""
+        COMMA@297..298 ","
+        WHITESPACE@298..299 " "
+        COMMENT@299..306 "// name"
+        WHITESPACE@306..307 "\n"
+        LITERAL@307..308
+            NUMBER@307..308 "6"
+        COMMA@308..309 ","
+        WHITESPACE@309..310 " "
+        COMMENT@310..318 "// major"
+        WHITESPACE@318..319 "\n"
+        LITERAL@319..320
+            NUMBER@319..320 "3"
+        WHITESPACE@320..321 " "
+        COMMENT@321..329 "// minor"
+        WHITESPACE@329..330 "\n"
+        RPAREN@330..331 ")"
+    WHITESPACE@331..332 " "
+    COMMENT@332..340 "// close"
+    WHITESPACE@340..342 "\n\n"
+    VAR_DECL_STMT@342..352
+        VAR_DECL@342..351
+            INT_TY@342..345 "int"
+            WHITESPACE@345..346 " "
+            NAME@346..351
+                IDENT@346..351 "count"
+        SEMICOLON@351..352 ";"
+    WHITESPACE@352..354 "\n\n"
+    COMMENT@354..398 "// === Between and after the other items ==="
+    WHITESPACE@398..399 "\n"
+    VERSION_DIRECTIVE@399..418
+        NUM_SIGN@399..400 "#"
+        VERSION_KW@400..407 "version"
+        LPAREN@407..408 "("
+        STR_EXPR@408..414
+            QUOTE_DOUBLE@408..409 "\""
+            STR_SHARD_LITERAL@409..413
+                STR_SHARD@409..413 "nvse"
+            QUOTE_DOUBLE@413..414 "\""
+        COMMA@414..415 ","
+        WHITESPACE@415..416 " "
+        LITERAL@416..417
+            NUMBER@416..417 "6"
+        RPAREN@417..418 ")"
+    WHITESPACE@418..419 " "
+    VERSION_DIRECTIVE@419..438
+        NUM_SIGN@419..420 "#"
+        VERSION_KW@420..427 "version"
+        LPAREN@427..428 "("
+        STR_EXPR@428..434
+            QUOTE_DOUBLE@428..429 "\""
+            STR_SHARD_LITERAL@429..433
+                STR_SHARD@429..433 "nvse"
+            QUOTE_DOUBLE@433..434 "\""
+        COMMA@434..435 ","
+        WHITESPACE@435..436 " "
+        LITERAL@436..437
+            NUMBER@436..437 "6"
+        RPAREN@437..438 ")"
+    WHITESPACE@438..439 "\n"
+    FN_DECL_ITEM@439..463
+        FN_KW@439..441 "fn"
+        WHITESPACE@441..442 " "
+        PARAM_LIST@442..444
+            LPAREN@442..443 "("
+            RPAREN@443..444 ")"
+        WHITESPACE@444..445 " "
+        BLOCK_STMT@445..463
+            LBRACK@445..446 "{"
+            WHITESPACE@446..451 "\n    "
+            EXPR_STMT@451..461
+                BIN_EXPR@451..460
+                    NAME_REF@451..456
+                        IDENT@451..456 "count"
+                    WHITESPACE@456..457 " "
+                    EQ@457..458 "="
+                    WHITESPACE@458..459 " "
+                    LITERAL@459..460
+                        NUMBER@459..460 "1"
+                SEMICOLON@460..461 ";"
+            WHITESPACE@461..462 "\n"
+            RBRACK@462..463 "}"
+    WHITESPACE@463..465 "\n\n"
+    VERSION_DIRECTIVE@465..484
+        NUM_SIGN@465..466 "#"
+        VERSION_KW@466..473 "version"
+        LPAREN@473..474 "("
+        STR_EXPR@474..480
+            QUOTE_DOUBLE@474..475 "\""
+            STR_SHARD_LITERAL@475..479
+                STR_SHARD@475..479 "nvse"
+            QUOTE_DOUBLE@479..480 "\""
+        COMMA@480..481 ","
+        WHITESPACE@481..482 " "
+        LITERAL@482..483
+            NUMBER@482..483 "6"
+        RPAREN@483..484 ")"
+    WHITESPACE@484..485 "\n"

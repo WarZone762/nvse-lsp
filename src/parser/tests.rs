@@ -6,7 +6,7 @@ use super::Parser;
 use crate::{
     ast::AstNode,
     doc::LineIndex,
-    syntax_node::{Node, NodeKind, NodeOrToken, TokenKind},
+    syntax_node::{BLOCK_TYPES, Node, NodeKind, NodeOrToken, TokenKind},
     test_support::{in_fn, nested_scripts},
     tree_builder::{Diagnostic, generate_ast, parse_str},
 };
@@ -44,6 +44,52 @@ fn a_script_parses_into_the_tree_next_to_it() {
     });
 }
 
+/// What the parser makes of every script of `test_data/errors`, none of
+/// which parses, is in the `.snap` file next to it: its errors, each with
+/// its line and column and with what it covers, and its tree after them.
+/// The tree is what every feature has of a file that is being typed, so
+/// what an error takes with it shows here.
+#[test]
+fn a_broken_script_parses_into_the_errors_and_the_tree_next_to_it() {
+    insta::glob!("../../test_data/errors", "**/*.gek", |path| {
+        let text = fs::read_to_string(path).expect("failed to read the script");
+        let (script, diagnostics) = parse_str(&text);
+        let is_error = |x: &Diagnostic| x.severity == DiagnosticSeverity::Error;
+        assert!(diagnostics.iter().any(is_error), "{path:?} parses");
+
+        let tokens = script.syntax().leaves().map(|x| x.text(&text)).collect::<String>();
+        assert_eq!(tokens, text, "{path:?}");
+
+        let lines = LineIndex::new(&text);
+        let mut snapshot = String::new();
+        for x in &diagnostics {
+            let pos = lines.pos_at(x.offset);
+            let covered = text.chars().skip(x.offset as usize).take(x.len as usize);
+            snapshot.push_str(&format!(
+                "{}:{}: {:?}: {} {:?}\n",
+                pos.line + 1,
+                pos.character + 1,
+                x.severity,
+                x.msg,
+                covered.collect::<String>()
+            ));
+        }
+        snapshot.push('\n');
+        snapshot.push_str(&script.syntax().tree_string(&text));
+        snapshot.push('\n');
+
+        let name = path.file_stem().and_then(|x| x.to_str()).expect("invalid file name");
+        insta::with_settings!({
+            snapshot_path => path.parent().expect("a script is in a folder"),
+            prepend_module_to_snapshot => false,
+            snapshot_suffix => "",
+            omit_expression => true,
+        }, {
+            insta::assert_snapshot!(name, snapshot);
+        });
+    });
+}
+
 fn find(node: &Node, kind: NodeKind) -> Option<&Node> {
     if node.kind == kind {
         return Some(node);
@@ -75,9 +121,9 @@ fn a_tree_is_only_so_deep() {
     for text in nested_scripts(10 * Parser::MAX_DEPTH) {
         let start = &text[..40];
         let (script, diagnostics) = parse_str(&text);
-        // A rule opens a few nodes between two checks, and what is cut
-        // off is in a node as well.
-        assert!(depth(script.syntax()) <= Parser::MAX_DEPTH + 4, "{start}");
+        // A rule opens a node or two between two checks, and what is cut
+        // off is in a node as well: two more is as deep as any rule gets.
+        assert!(depth(script.syntax()) <= Parser::MAX_DEPTH + 2, "{start}");
         assert_eq!(diagnostics.len(), 1, "{start}: {diagnostics:?}");
         assert!(diagnostics[0].msg.contains("nested deeper"), "{start}: {diagnostics:?}");
 
@@ -88,7 +134,7 @@ fn a_tree_is_only_so_deep() {
     for text in nested_errors(10 * Parser::MAX_DEPTH) {
         let start = &text[..40];
         let (script, diagnostics) = parse_str(&text);
-        assert!(depth(script.syntax()) <= Parser::MAX_DEPTH + 4, "{start}");
+        assert!(depth(script.syntax()) <= Parser::MAX_DEPTH + 2, "{start}");
         assert!(diagnostics.iter().any(|x| x.msg.contains("nested deeper")), "{start}");
 
         let tokens = script.syntax().leaves().map(|x| x.text(&text)).collect::<String>();
@@ -348,6 +394,78 @@ fn blocks_have_the_parameter_of_their_type() {
 }
 
 #[test]
+fn every_block_type_takes_what_the_compiler_does() {
+    // What xNVSE's compiler says to each of them without a parameter, with
+    // a number and with a name.
+    let none = [
+        "GameMode",
+        "OnClose",
+        "OnCombatEnd",
+        "OnFire",
+        "OnGrab",
+        "OnLoad",
+        "OnNPCActivate",
+        "OnOpen",
+        "OnRelease",
+        "OnReset",
+        "ScriptEffectFinish",
+        "ScriptEffectStart",
+        "ScriptEffectUpdate",
+        "Unused2",
+    ];
+    let number = ["Function", "MenuMode", "OnDestructionStageChange"];
+    let optional = [
+        "OnActivate",
+        "OnAdd",
+        "OnDeath",
+        "OnDrop",
+        "OnEquip",
+        "OnHit",
+        "OnHitWith",
+        "OnMagicEffectHit",
+        "OnMurder",
+        "OnSell",
+        "OnStartCombat",
+        "OnTrigger",
+        "OnTriggerEnter",
+        "OnTriggerLeave",
+        "OnUnequip",
+        "SayToDone",
+    ];
+    let required =
+        ["OnActorEquip", "OnActorUnequip", "OnPackageChange", "OnPackageDone", "OnPackageStart"];
+    assert_eq!(none.len() + number.len() + optional.len() + required.len(), BLOCK_TYPES.len());
+
+    let errors = |block: &str, param: &str| item_errors(&format!("{block}{param} {{}}"));
+    for block in none {
+        let no_parameter = format!("'{block}' takes no parameter");
+        assert_eq!(errors(block, ""), [""; 0], "{block}");
+        assert_eq!(errors(block, "::1"), [no_parameter.as_str()], "{block}");
+        assert_eq!(errors(block, "::player"), [no_parameter.as_str()], "{block}");
+    }
+    for block in number {
+        assert_eq!(errors(block, ""), [""; 0], "{block}");
+        assert_eq!(errors(block, "::1"), [""; 0], "{block}");
+        assert_eq!(errors(block, "::player"), ["expected a number"], "{block}");
+    }
+    for block in optional {
+        assert_eq!(errors(block, ""), [""; 0], "{block}");
+        assert_eq!(errors(block, "::1"), ["expected a name"], "{block}");
+        assert_eq!(errors(block, "::player"), [""; 0], "{block}");
+    }
+    for block in required {
+        assert_eq!(errors(block, ""), [format!("'{block}' needs a parameter")], "{block}");
+        assert_eq!(errors(block, "::1"), ["expected a name"], "{block}");
+        assert_eq!(errors(block, "::player"), [""; 0], "{block}");
+    }
+
+    // `null` is the number 0.
+    assert_eq!(errors("MenuMode", "::null"), [""; 0]);
+    assert_eq!(errors("OnActivate", "::null"), ["expected a name"]);
+    assert_eq!(errors("GameMode", "::null"), ["'GameMode' takes no parameter"]);
+}
+
+#[test]
 fn match_arms_are_values_bindings_and_a_default() {
     let arms =
         "1 -> {} -1 -> {} \"a\" -> {} y -> {} (y + 1) -> {} [1, 2] -> {} n: n > 3 -> {} _ -> {}";
@@ -358,6 +476,11 @@ fn match_arms_are_values_bindings_and_a_default() {
     assert_eq!(stmt_errors("match (x) { y + 1 -> {} 2 -> {} }"), [rest]);
     assert_eq!(stmt_errors("match (x) { f(y) -> {} y.z -> {} }"), [rest, rest]);
     assert_eq!(covered("name a; fn () { match (x) { y + 1 -> {} } }"), ["+"]);
+    // Whatever goes on with an expression after a name does that.
+    for more in ["++", "--", "[0]", " ? 1 : 2", " ?: 2", ".z", "(1)", " :: 1", " in [1]", " = 1"] {
+        assert_eq!(stmt_errors(&format!("match (x) {{ y{more} -> {{}} 2 -> {{}} }}")), [rest]);
+        assert_eq!(stmt_errors(&format!("match (x) {{ (y{more}) -> {{}} }}")), [""; 0], "{more}");
+    }
 
     assert_eq!(stmt_errors("match (x) { int n -> {} }"), ["expected expression"]);
     assert_eq!(stmt_errors("match (x) { _ -> {} 1 -> {} _ -> {} }"), [
@@ -382,6 +505,18 @@ fn literals_have_a_comma_between_two_items() {
     assert_eq!(stmt_errors("x = [1, 2,]; y = {1::2,}; z = a in [1,];"), [after; 3]);
     assert_eq!(stmt_errors("foo(1, 2,); fn f(int a, int b,) {};"), [""; 0]);
     assert_eq!(stmt_errors("foo(a b);"), ["expected ','"]);
+    // The item after a comma that is missing is whatever starts an
+    // expression, and the list goes on with it.
+    let items =
+        ["b", "1", "null", "!b", "~b", "$b", "#b", "\"s\"", "{1::2}", "fn () {}", "fn () -> 1"];
+    for item in items.into_iter().chain(["GameMode", "version"]) {
+        assert_eq!(stmt_errors(&format!("foo(a {item}, c); bar();")), ["expected ','"], "{item}");
+        assert_eq!(stmt_errors(&format!("x = [a {item}, c]; bar();")), ["expected ','"], "{item}");
+    }
+    assert_eq!(stmt_errors("fn f(int a int b, int c) {};"), ["expected ','"]);
+    // What starts none ends the list.
+    assert_eq!(stmt_errors("foo(a ; bar();"), ["expected ')'"]);
+    assert_eq!(stmt_errors("x = [a ; bar();"), ["expected ']'"]);
 
     assert_eq!(stmt_errors("x = {1, 2};"), ["expected '::'"; 2]);
 }
@@ -536,7 +671,8 @@ fn what_the_compiler_crashes_on_is_a_warning() {
     assert_eq!(crashes("for (int i = 0; i < 3; i++) {} for (int v in a) {}"), [""; 0]);
 
     assert_eq!(crashes("match (x) { _ -> {} }"), ["match"]);
-    assert_eq!(crashes("match (x) { 1 -> {} _ -> {} } match (y) { 1 -> {} }"), [""; 0]);
+    assert_eq!(crashes("match (x) { 1 -> {} _ -> {} }"), [""; 0]);
+    assert_eq!(crashes("match (y) { 1 -> {} }"), [""; 0]);
 
     assert_eq!(crashes("ShowMessage(msg, x); showmessage(msg, y, z, 5);"), ["x", "y"]);
     // It is a call like any other where it doesn't start a statement.
@@ -547,10 +683,53 @@ fn what_the_compiler_crashes_on_is_a_warning() {
     assert_eq!(crashes("x = 0b; x = 0bF0 + 0x; x = 3b;"), ["0b", "0bF0", "0x", "3b"]);
     assert_eq!(crashes("x = 0b1 + 0x1 + 0b01;"), [""; 0]);
 
+    // A number of another base is read into 64 bits, one of which is its
+    // sign, and a decimal one into a `double`.
+    let ones = |n: usize| "1".repeat(n);
+    let stmts = format!("x = 0x8000000000000000 + 0xFFFFFFFFFFFFFFFFFFFF + 0b{};", ones(64));
+    assert_eq!(crashes(&stmts).len(), 3);
+    assert_eq!(crashes(&format!("x = 3b{} + 0b{}a;", ones(64), ones(70))).len(), 2);
+    let nines = "9".repeat(400);
+    assert_eq!(crashes("x = 1e309 + 1e999;"), ["1e309", "1e999"]);
+    assert_eq!(crashes(&format!("x = {nines} + {nines}.5;")).len(), 2);
+    // Wherever it is.
+    assert_eq!(script_crashes("name a; #version(\"nvse\", 0x8000000000000000) fn () {}").len(), 1);
+    assert_eq!(script_crashes("name a; MenuMode::0x8000000000000000 {}").len(), 1);
+    // The zeros before a number are none of its bits.
+    assert_eq!(crashes(&format!("x = 0x{}1 + {}1;", "0".repeat(60), "0".repeat(400))), [""; 0]);
+    assert_eq!(crashes("x = 1.5e308 + 0.5;"), [""; 0]);
+
     assert_eq!(crashes("b = x in []; b = x not in [ ];"), ["[]", "[ ]"]);
     // A list in parentheses is an array, which nothing is in when it is
     // empty.
     assert_eq!(crashes("b = x in ([]); b = x in [1]; b = x == [];"), [""; 0]);
+}
+
+#[test]
+fn a_number_that_crashes_the_compiler_says_why() {
+    let why = |stmts: &str| {
+        let (_, diagnostics) = parse_str(&in_fn(stmts));
+        let said = diagnostics.into_iter().map(|x| {
+            assert_eq!(x.severity, DiagnosticSeverity::Warning, "{}", x.msg);
+            let why = x.msg.strip_prefix("xNVSE's compiler crashes on ");
+            why.unwrap_or_else(|| panic!("{}", x.msg)).to_string()
+        });
+        said.collect::<Vec<_>>()
+    };
+    let ones = "1".repeat(64);
+
+    // It has no digit of its base to read.
+    assert_eq!(why("x = 0x;"), ["a number without a hex digit after '0x'"]);
+    assert_eq!(why("x = 0b + 0bF0;"), ["a number without a binary digit after '0b'"; 2]);
+    assert_eq!(why("x = 3b;"), ["a number without a binary digit after '3b'"]);
+    // Or more of them than there is room for.
+    assert_eq!(why("x = 0x8000000000000000;"), ["a hex number of 64 bits or more"]);
+    assert_eq!(why("x = 0xFFFFFFFFFFFFFFFFFFFF;"), ["a hex number of 64 bits or more"]);
+    assert_eq!(
+        why(&format!("x = 0b{ones} + 3b{ones};")),
+        ["a binary number of 64 bits or more"; 2]
+    );
+    assert_eq!(why("x = 1e309;"), ["a number that is more than a 'double' holds"]);
 }
 
 #[test]
@@ -673,6 +852,9 @@ fn a_show_message_statement_has_its_own_arguments() {
     let call = "a statement that starts with 'ShowMessage' is a call of it, and nothing else";
     let stmts = "ShowMessage = 2; ShowMessage; ShowMessage(msg) + 1; ShowMessage(msg).x;";
     assert_eq!(stmt_errors(stmts), [call; 4]);
+    // Not even a call of what it has.
+    assert_eq!(stmt_errors("ShowMessage.Show(msg); ShowMessage[0](msg);")[0], call);
+    assert_eq!(stmt_errors("ShowMessage.Show(msg);"), [call]);
     // And anything else can have it.
     let stmts = "int ShowMessage = 1; x = ShowMessage; (ShowMessage(1 + 2, \"a\",)); \
                  player.ShowMessage(1.5);";
@@ -720,6 +902,55 @@ fn a_token_that_nothing_waits_for_is_skipped() {
 }
 
 #[test]
+fn what_closes_nothing_that_is_open_is_skipped() {
+    // A list that is closed isn't waiting for a `]` or a `)` anymore.
+    assert_eq!(stmt_errors("x = [1]; y = ]; bar();"), ["expected expression"]);
+    assert_eq!(stmt_errors("x = (1); y = ); bar();"), ["expected expression"]);
+    assert_eq!(stmt_errors("x = [[1], 2]; y = ]; bar();"), ["expected expression"]);
+    assert_eq!(covered("name a; fn () { x = [1]; y = ]; bar(); }"), ["]"]);
+
+    // And neither is a block: a variable of the script is in none.
+    let initializer = "a variable of the script can't have an initializer";
+    for before in ["", "GameMode {} ", "GameMode { if (c) { x = {1::2}; } } "] {
+        let items = format!("{before}int x = }}; fn () {{}}");
+        assert_eq!(item_errors(&items), [initializer, "expected expression"], "{before}");
+        assert_eq!(covered(&format!("name a; {items}")), ["=", "}"], "{before}");
+        let (script, _) = parse_str(&format!("name a; {items}"));
+        assert!(find(script.syntax(), NodeKind::FN_DECL_ITEM).is_some(), "{before}");
+    }
+}
+
+#[test]
+fn an_error_leaves_the_arrow_of_a_match_arm() {
+    for arm in ["1 + -> { y = 1; }", "n: -> { y = 1; }", "(1 + ) -> { y = 1; }"] {
+        let stmts = format!("match (x) {{ {arm} _ -> {{}} }} bar();");
+        assert_eq!(stmt_errors(&stmts), ["expected expression"], "{arm}");
+
+        let (script, _) = parse_str(&in_fn(&stmts));
+        let arms = find(script.syntax(), NodeKind::MATCH_STMT).expect("no match");
+        let arms = arms.children.iter().filter_map(|x| x.node());
+        let arms = arms.filter(|x| x.kind == NodeKind::MATCH_ARM).collect::<Vec<_>>();
+        assert_eq!(arms.len(), 2, "{arm}");
+        assert!(find(arms[0], NodeKind::BLOCK_STMT).is_some(), "{arm}");
+    }
+}
+
+#[test]
+fn an_error_leaves_the_string_after_it() {
+    // The string is the next argument, the next item and the next
+    // statement.
+    assert_eq!(stmt_errors("foo(a. \"s\"); bar();"), ["expected an identifier", "expected ','"]);
+    assert_eq!(stmt_errors("x = [a. \"s\"]; bar();"), ["expected an identifier", "expected ','"]);
+    assert_eq!(stmt_errors("int \"s\"; bar();"), ["expected an identifier", "expected ';'"]);
+    for stmts in ["foo(a. \"s\"); bar();", "x = [a. \"s\"]; bar();", "int \"s\"; bar();"] {
+        let (script, _) = parse_str(&in_fn(stmts));
+        let string = find(script.syntax(), NodeKind::STR_EXPR).expect("no string");
+        assert_eq!(string.children.len(), 3, "{stmts}");
+        assert!(find(script.syntax(), NodeKind::CALL_EXPR).is_some(), "{stmts}");
+    }
+}
+
+#[test]
 fn a_declaration_without_its_type_keeps_its_name() {
     assert_eq!(item_errors("fn (a, int b) {}"), ["expected a type"]);
     assert_eq!(covered("name a; fn (a, int b) {}"), ["a"]);
@@ -739,11 +970,46 @@ fn a_block_without_its_brace_has_no_statements() {
 }
 
 #[test]
+fn a_match_without_its_brace_has_no_arms() {
+    use NodeKind::{EXPR_STMT, IF_STMT, MATCH_STMT};
+
+    // The statements after it are the ones of the block that it is in,
+    // which ends with its own `}`.
+    let cases: [(&str, &[NodeKind]); 3] = [
+        ("match (x)\n foo();\n bar();", &[MATCH_STMT, EXPR_STMT, EXPR_STMT]),
+        ("match (x)\n if (c) { foo(); }\n bar();", &[MATCH_STMT, IF_STMT, EXPR_STMT]),
+        ("match (x)", &[MATCH_STMT]),
+    ];
+    for (stmts, kinds) in cases {
+        assert_eq!(stmt_errors(stmts), ["expected '{'"], "{stmts}");
+
+        let text = in_fn(stmts);
+        let (script, _) = parse_str(&text);
+        let block = find(script.syntax(), NodeKind::BLOCK_STMT).expect("no block");
+        let stmt_kinds = block.children.iter().filter_map(|x| x.node()).map(|x| x.kind);
+        assert_eq!(stmt_kinds.collect::<Vec<_>>(), kinds, "{stmts}");
+        let end = block.last_token().map(|x| (x.kind, x.end() as usize));
+        assert_eq!(end, Some((TokenKind::RBRACK, text.len())), "{stmts}");
+    }
+}
+
+#[test]
 fn what_is_no_item_is_one_error() {
     assert_eq!(item_errors("some garbage here; fn () {}"), [NO_ITEM]);
     // With the block that it has.
     assert_eq!(item_errors("garbage { int x; fn () {} } fn () {}"), [NO_ITEM]);
     assert_eq!(item_errors("fn () {} } fn () {}"), [NO_ITEM]);
+
+    // And with no more than that: the item after the block is one.
+    let blocks = ["{ int x; }", "{ { int x; } fn () {} }", "{ x = \"${a}\"; }", "{ } }"];
+    for block in blocks {
+        let text = format!("name a; garbage {block} GameMode {{ foo(); }}");
+        let (script, diagnostics) = parse_str(&text);
+        assert_eq!(diagnostics.len(), 1, "{block}: {diagnostics:?}");
+        let item = find(script.syntax(), NodeKind::BLOCK_TYPE_ITEM).expect("no item");
+        assert!(find(item, NodeKind::CALL_EXPR).is_some(), "{block}");
+        assert!(find(script.syntax(), NodeKind::FN_DECL_ITEM).is_none(), "{block}");
+    }
 }
 
 #[test]
@@ -812,6 +1078,74 @@ fn an_interpolation_without_its_expression_ends_at_its_brace() {
         assert_eq!(stmt_kinds.collect::<Vec<_>>(), kinds, "{stmts}");
         let end = block.last_token().map(|x| (x.kind, x.end() as usize));
         assert_eq!(end, Some((TokenKind::RBRACK, text.len())), "{stmts}");
+    }
+}
+
+#[test]
+fn an_interpolation_ends_at_the_brace_that_closes_all_in_it() {
+    // A `{` is an error of its own, and its `}` is none of the
+    // interpolation's.
+    let brace = "an interpolation can't have a '{', it ends at the next '}'";
+    let cases = [
+        ("\"${a {b} c}\"", "{b} c"),
+        ("\"${a {b; c} d}\"", "{b; c} d"),
+        ("\"${a {{b} c} d} e\"", "{{b} c} d"),
+        ("\"${a {b} {c}}\"", "{b} {c}"),
+    ];
+    for (string, skipped) in cases {
+        let text = in_fn(&format!("x = {string}; y = 1;"));
+        let (script, _) = parse_str(&text);
+        let errors = stmt_errors(&format!("x = {string}; y = 1;"));
+        assert_eq!(errors[0], "expected '}'", "{string}");
+        assert!(errors[1..].iter().all(|x| x == brace), "{string}: {errors:?}");
+
+        let node = find(script.syntax(), NodeKind::STR_EXPR).expect("no string");
+        assert_eq!(&text[node.offset as usize..node.end() as usize], string);
+        let error = find(node, NodeKind::ERROR).expect("no error node");
+        assert_eq!(error.leaves().map(|x| x.text(&text)).collect::<String>(), skipped);
+        // The statement after it is one.
+        let block = find(script.syntax(), NodeKind::BLOCK_STMT).expect("no block");
+        assert_eq!(block.children.iter().filter_map(|x| x.node()).count(), 2, "{string}");
+    }
+}
+
+#[test]
+fn an_interpolation_before_a_semicolon_has_no_brace() {
+    use NodeKind::{EXPR_STMT, IF_STMT};
+
+    // The `}` is the one of the block then, and what is before it is a
+    // statement.
+    let stmts = "if (c) { x = \"${a b; }\ny = 1;";
+    assert_eq!(stmt_errors(stmts), ["expected '}'", "expected '\"'", "expected ';'"]);
+
+    let text = in_fn(stmts);
+    let (script, _) = parse_str(&text);
+    let block = find(script.syntax(), NodeKind::BLOCK_STMT).expect("no block");
+    let kinds =
+        |x: &Node| x.children.iter().filter_map(|x| x.node()).map(|x| x.kind).collect::<Vec<_>>();
+    assert_eq!(kinds(block), [IF_STMT, EXPR_STMT]);
+    let inner = find(find(block, IF_STMT).expect("no if"), NodeKind::BLOCK_STMT).expect("no block");
+    assert_eq!(kinds(inner), [EXPR_STMT, EXPR_STMT]);
+    let end = block.last_token().map(|x| (x.kind, x.end() as usize));
+    assert_eq!(end, Some((TokenKind::RBRACK, text.len())));
+}
+
+#[test]
+fn an_interpolation_is_open_for_its_brace() {
+    // Where no block is: the `}` isn't skipped for the expression that is
+    // missing before it.
+    let initializer = "a variable of the script can't have an initializer";
+    for string in ["\"${a + }\"", "\"${ }\"", "\"b${a. } c\""] {
+        let text = format!("name a; string s = {string}; fn () {{}}");
+        let (script, diagnostics) = parse_str(&text);
+        assert_eq!(diagnostics.len(), 2, "{string}: {diagnostics:?}");
+        assert!(diagnostics[0].msg.ends_with(initializer), "{string}: {diagnostics:?}");
+
+        let node = find(script.syntax(), NodeKind::STR_EXPR).expect("no string");
+        assert_eq!(&text[node.offset as usize..node.end() as usize], string);
+        let shard = find(node, NodeKind::STR_SHARD_EXPR).expect("no interpolation");
+        assert_eq!(shard.last_token().map(|x| x.kind), Some(TokenKind::RBRACK), "{string}");
+        assert!(find(script.syntax(), NodeKind::FN_DECL_ITEM).is_some(), "{string}");
     }
 }
 
@@ -921,4 +1255,113 @@ fn ternaries_can_leave_out_their_true_branch() {
     assert_eq!(grouped("a ?: b"), "(a?:b)");
     assert_eq!(grouped("a ?: b ?: c"), "((a?:b)?:c)");
     assert_eq!(grouped("x = a || b ?: c || d"), "(x=((a||b)?:(c||d)))");
+}
+
+#[test]
+fn a_slice_binds_looser_than_a_ternary() {
+    assert_eq!(grouped("a : b ? c : d"), "(a:(b?c:d))");
+    assert_eq!(grouped("a ? b : c : d"), "((a?b:c):d)");
+    assert_eq!(grouped("a : b : c"), "((a:b):c)");
+    assert_eq!(grouped("a || b : c || d"), "((a||b):(c||d))");
+    assert_eq!(grouped("x = a : b"), "(x=(a:b))");
+    assert_eq!(grouped("x[a + 1 : b]"), "x[((a+1):b)]");
+}
+
+#[test]
+fn logical_operators_bind_looser_than_comparisons() {
+    assert_eq!(grouped("a || b && c"), "(a||(b&&c))");
+    assert_eq!(grouped("a && b || c"), "((a&&b)||c)");
+    assert_eq!(grouped("a || b || c"), "((a||b)||c)");
+    assert_eq!(grouped("a && b && c"), "((a&&b)&&c)");
+    assert_eq!(grouped("a && b == c"), "(a&&(b==c))");
+    assert_eq!(grouped("a != b && c"), "((a!=b)&&c)");
+    assert_eq!(grouped("a || b != c"), "(a||(b!=c))");
+}
+
+#[test]
+fn equality_binds_looser_than_order() {
+    assert_eq!(grouped("a == b < c"), "(a==(b<c))");
+    assert_eq!(grouped("a < b == c"), "((a<b)==c)");
+    assert_eq!(grouped("a != b <= c"), "(a!=(b<=c))");
+    assert_eq!(grouped("a > b != c"), "((a>b)!=c)");
+    assert_eq!(grouped("a == b >= c"), "(a==(b>=c))");
+    assert_eq!(grouped("a == b != c"), "((a==b)!=c)");
+    assert_eq!(grouped("a < b <= c > d >= e"), "((((a<b)<=c)>d)>=e)");
+}
+
+#[test]
+fn bitwise_operators_bind_between_comparisons_and_shifts() {
+    assert_eq!(grouped("a < b | c"), "(a<(b|c))");
+    assert_eq!(grouped("a | b < c"), "((a|b)<c)");
+    assert_eq!(grouped("a == b & c"), "(a==(b&c))");
+    // `&` is the tighter one of the two.
+    assert_eq!(grouped("a | b & c"), "(a|(b&c))");
+    assert_eq!(grouped("a & b | c"), "((a&b)|c)");
+    assert_eq!(grouped("a | b | c"), "((a|b)|c)");
+    assert_eq!(grouped("a & b & c"), "((a&b)&c)");
+    assert_eq!(grouped("a & b << c"), "(a&(b<<c))");
+    assert_eq!(grouped("a >> b & c"), "((a>>b)&c)");
+    assert_eq!(grouped("a | b >> c"), "(a|(b>>c))");
+    assert_eq!(grouped("a << b | c"), "((a<<b)|c)");
+}
+
+#[test]
+fn shifts_bind_looser_than_sums_and_sums_than_products() {
+    assert_eq!(grouped("a << b + c"), "(a<<(b+c))");
+    assert_eq!(grouped("a + b << c"), "((a+b)<<c)");
+    assert_eq!(grouped("a >> b - c"), "(a>>(b-c))");
+    assert_eq!(grouped("a - b >> c"), "((a-b)>>c)");
+    assert_eq!(grouped("a << b >> c"), "((a<<b)>>c)");
+
+    assert_eq!(grouped("a + b * c"), "(a+(b*c))");
+    assert_eq!(grouped("a * b + c"), "((a*b)+c)");
+    assert_eq!(grouped("a - b / c"), "(a-(b/c))");
+    assert_eq!(grouped("a % b - c"), "((a%b)-c)");
+    assert_eq!(grouped("a + b ^ c"), "(a+(b^c))");
+    assert_eq!(grouped("a ^ b + c"), "((a^b)+c)");
+    assert_eq!(grouped("a + b - c + d"), "(((a+b)-c)+d)");
+    // A power is a product like the other ones, and groups to the left.
+    assert_eq!(grouped("a * b / c % d ^ e"), "((((a*b)/c)%d)^e)");
+    assert_eq!(grouped("a ^ b ^ c"), "((a^b)^c)");
+    assert_eq!(grouped("a ^ b * c"), "((a^b)*c)");
+}
+
+#[test]
+fn every_level_is_between_the_ones_next_to_it() {
+    assert_eq!(
+        grouped("x = a : b ? c : d || e && f == g < h | i & j << k + l * m :: -n"),
+        "(x=(a:(b?c:(d||(e&&(f==(g<(h|(i&(j<<(k+(l*(m::(-n))))))))))))))"
+    );
+    assert_eq!(
+        grouped("-a :: b * c + d << e & f | g < h == i && j || k ? l : m"),
+        "((((((((((((-a)::b)*c)+d)<<e)&f)|g)<h)==i)&&j)||k)?l:m)"
+    );
+}
+
+#[test]
+fn operators_before_an_operand_bind_tighter_than_the_ones_between_two() {
+    assert_eq!(grouped("-a * b"), "((-a)*b)");
+    assert_eq!(grouped("a * -b"), "(a*(-b))");
+    assert_eq!(grouped("!a && !b"), "((!a)&&(!b))");
+    assert_eq!(grouped("~a | ~b"), "((~a)|(~b))");
+    assert_eq!(grouped("$a + #b"), "(($a)+(#b))");
+    assert_eq!(grouped("a - -b"), "(a-(-b))");
+    assert_eq!(grouped("a & &b"), "(a&(&b))");
+    assert_eq!(grouped("a * *b"), "(a*(*b))");
+    assert_eq!(grouped("- - a"), "(-(-a))");
+    assert_eq!(grouped("!-~a"), "(!(-(~a)))");
+    // And looser than what goes after one.
+    assert_eq!(grouped("-a[0]"), "(-a[0])");
+    assert_eq!(grouped("-a.b(c)"), "(-a.b(c))");
+    assert_eq!(grouped("-a++"), "(-a++)");
+    assert_eq!(grouped("$a[0] + b"), "(($a[0])+b)");
+}
+
+#[test]
+fn every_assignment_groups_to_the_right() {
+    for op in ["=", "+=", "-=", "*=", "/=", "%=", "^=", "|=", "&="] {
+        assert_eq!(grouped(&format!("a {op} b {op} c")), format!("(a{op}(b{op}c))"), "{op}");
+        assert_eq!(grouped(&format!("a {op} b : c")), format!("(a{op}(b:c))"), "{op}");
+        assert_eq!(grouped(&format!("a {op} b || c")), format!("(a{op}(b||c))"), "{op}");
+    }
 }

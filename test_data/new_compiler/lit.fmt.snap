@@ -1,0 +1,17 @@
+---
+source: src/features/format/tests.rs
+input_file: test_data/new_compiler/lit.gek
+---
+name t4;
+
+fn () {
+    "123";
+    "\n123\\";
+    1;
+    1.1;
+    true;
+    false;
+
+    foo;
+    bar1;
+}

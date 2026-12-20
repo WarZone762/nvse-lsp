@@ -1,0 +1,47 @@
+---
+source: src/features/format/tests.rs
+input_file: test_data/new_compiler/format/comments_between_items.gek
+---
+name comments_between_items;
+
+// Comment immediately after script header (no blank line before first item)
+int a;
+
+// Comment with blank line on each side
+
+int b;
+
+// Multiple comment lines before item
+// line one
+// line two
+GameMode {}
+
+// Two comments before item
+// the second one
+MenuMode {}
+
+OnActivate {}
+// Comment immediately after item (no blank line)
+OnAdd {}
+
+OnClose {}
+
+// Comment with blank line after item
+OnCombatEnd {}
+
+// Comment between two block types
+OnDrop {}
+
+// between OnDrop and OnDeath
+
+OnDeath {}
+
+// Comment between a variable and a block type
+int c;
+
+// before block type
+OnEquip {}
+
+// Comment at end of script, no trailing newline
+OnFire {}
+// end comment

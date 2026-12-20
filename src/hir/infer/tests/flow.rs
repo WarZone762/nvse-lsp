@@ -112,3 +112,72 @@ fn calls_keep_what_only_this_function_assigns() {
     assert_eq!(probes[2].0, lambda());
     assert_eq!(probes[4].0, Ty::ref_());
 }
+
+#[test]
+fn calls_forget_what_a_named_function_assigns() {
+    // One that a statement declares.
+    let in_function = probes(&in_fn(
+        "ref l = fn () -> 1; ref x = l; fn g() { x = GetFoo(); } probe(x); probe(x);",
+    ));
+    assert_eq!(in_function[0].0, lambda());
+    assert_eq!(in_function[1].0, Ty::ref_());
+
+    // And one of the script, for every block of it.
+    let in_script = probes(
+        "name a; ref v; fn f() { v = GetFoo(); } GameMode { ref l = fn () -> 1; v = l; probe(v); \
+         probe(v); }",
+    );
+    assert_eq!(in_script[0].0, lambda());
+    assert_eq!(in_script[1].0, Ty::ref_());
+}
+
+#[test]
+fn calls_keep_what_other_functions_only_read() {
+    for read in ["if (x == l) {}", "if (!x) {}", "ref y = x;", "probe(x ? 1 : 2);", "x + 1;"] {
+        let probes = probes(&in_fn(&format!(
+            "ref l = fn () -> 1; ref x = l; ref f = fn () {{ {read} }}; probe(x); probe(x);"
+        )));
+        assert_eq!(probes[probes.len() - 2].0, lambda(), "{read}");
+        assert_eq!(probes[probes.len() - 1].0, lambda(), "{read}");
+    }
+}
+
+#[test]
+fn counting_up_and_down_assigns() {
+    for stmt in ["n++;", "n--;", "++n;", "--n;", "n += 1;", "n *= 2;"] {
+        let probes =
+            probes(&in_fn(&format!("int n = 5; ref f = fn () {{ {stmt} }}; probe(n); probe(n);")));
+        assert_eq!(probes[0].0, Ty::number_lit(5.0), "{stmt}");
+        // The first `probe` might have called `f`.
+        assert_eq!(probes[1].0, Ty::number(), "{stmt}");
+    }
+    // The variable is a number after it, and no longer the one it was.
+    for stmt in ["n++;", "--n;"] {
+        let probes = probes(&in_fn(&format!("int n = 5; probe(n); {stmt} probe(n);")));
+        assert_eq!(probes[0].0, Ty::number_lit(5.0), "{stmt}");
+        assert_eq!(probes[1].0, Ty::number(), "{stmt}");
+    }
+}
+
+#[test]
+fn a_branch_that_is_left_joins_nothing() {
+    let after_break = probes(&in_fn(
+        "ref l = fn () -> 1; ref x = l; while (c) { if (d) { x = GetFoo(); break; } probe(x); }",
+    ));
+    assert_eq!(after_break[0].0, lambda());
+    let after_continue = probes(&in_fn(
+        "ref l = fn () -> 1; ref x; while (c) { if (d) { continue; } else { x = l; } probe(x); }",
+    ));
+    assert_eq!(after_continue[0].0, lambda());
+}
+
+#[test]
+fn a_join_keeps_what_one_branch_alone_says() {
+    // A value is as far to be trusted as the least of what it might be,
+    // whichever branch that is from.
+    for branches in ["if (c) { x = y; }", "if (c) { } else { x = y; }"] {
+        let said = errors(&format!("ref x = GetSelf(); ref y; {branches} int i = x;"));
+        assert_eq!(said, [("Cannot convert from ref to number".into(), DeclSource::Bundled)]);
+    }
+    assert_eq!(errors("ref x; ref y; if (c) { x = y; } int i = x;")[0].1, DeclSource::User);
+}

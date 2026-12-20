@@ -116,19 +116,22 @@ pub fn stmt_match(p: &mut Parser) {
     p.expect(TokenKind::LPAREN);
     expr(p);
     p.expect(TokenKind::RPAREN);
-    p.expect(TokenKind::LBRACK);
-    if p.at(TokenKind::RBRACK) {
-        p.err("expected a match arm");
-    }
-    let mut has_default = false;
-    while p.more() && !p.at(TokenKind::RBRACK) {
-        let (pos, events) = (p.pos, p.events.len());
-        match_arm(p, &mut has_default);
-        if p.pos == pos {
-            skip(p, events);
+    // Without its `{`, what follows is no arm: more likely the arms are
+    // still to be typed, and the statements after them are there already.
+    if p.expect(TokenKind::LBRACK) {
+        if p.at(TokenKind::RBRACK) {
+            p.err("expected a match arm");
         }
+        let mut has_default = false;
+        while p.more() && !p.at(TokenKind::RBRACK) {
+            let (pos, events) = (p.pos, p.events.len());
+            match_arm(p, &mut has_default);
+            if p.pos == pos {
+                skip(p, events);
+            }
+        }
+        p.expect(TokenKind::RBRACK);
     }
-    p.expect(TokenKind::RBRACK);
 
     m.complete(p, NodeKind::MATCH_STMT);
 }

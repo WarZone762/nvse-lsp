@@ -1,0 +1,31 @@
+---
+source: src/parser/tests.rs
+input_file: test_data/errors/no_name.gek
+---
+1:1: Error: parsing error: expected 'name' "f"
+1:1: Error: parsing error: expected an identifier "f"
+1:1: Error: parsing error: expected ';' "f"
+
+SCRIPT@0..21
+    ERROR@0..0
+    FN_DECL_ITEM@0..20
+        FN_KW@0..2 "fn"
+        WHITESPACE@2..3 " "
+        PARAM_LIST@3..5
+            LPAREN@3..4 "("
+            RPAREN@4..5 ")"
+        WHITESPACE@5..6 " "
+        BLOCK_STMT@6..20
+            LBRACK@6..7 "{"
+            WHITESPACE@7..12 "\n    "
+            EXPR_STMT@12..18
+                CALL_EXPR@12..17
+                    NAME_REF@12..15
+                        IDENT@12..15 "foo"
+                    ARG_LIST@15..17
+                        LPAREN@15..16 "("
+                        RPAREN@16..17 ")"
+                SEMICOLON@17..18 ";"
+            WHITESPACE@18..19 "\n"
+            RBRACK@19..20 "}"
+    WHITESPACE@20..21 "\n"

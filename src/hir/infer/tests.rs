@@ -20,6 +20,7 @@ mod literals;
 mod loops;
 mod names;
 mod narrowing;
+mod operators;
 mod returns;
 mod statements;
 
@@ -107,4 +108,29 @@ fn warnings(text: &str) -> Vec<String> {
         assert_eq!(x.0, DiagnosticSeverity::Warning, "{}", x.1);
     };
     published(&mut db, text).into_iter().inspect(is_warning).map(|x| x.1).collect()
+}
+
+/// The text that each diagnostic of the checker is at, and what it says, for
+/// a script that knows no command.
+fn located(text: &str) -> Vec<(String, String)> {
+    let mut db = Database::new();
+    let file_id = add_doc(&mut db, "test", text);
+    for _ in db.analyze_workspace() {}
+    let at = |x: &TypeDiagnostic| text[x.offset as usize..(x.offset + x.len) as usize].to_string();
+    db[file_id].type_diagnostics.iter().map(|x| (at(x), x.msg.clone())).collect()
+}
+
+/// What the checker says of the items of a script that knows no command.
+fn said_of(items: &str) -> Vec<String> {
+    located(&format!("name a; {items}")).into_iter().map(|x| x.1).collect()
+}
+
+/// [`said_of`] the statements of a function.
+fn said(stmts: &str) -> Vec<String> {
+    said_of(&format!("fn () {{ {stmts} }}"))
+}
+
+/// The text that each diagnostic for the statements of a function is at.
+fn covered(stmts: &str) -> Vec<String> {
+    located(&in_fn(stmts)).into_iter().map(|x| x.0).collect()
 }

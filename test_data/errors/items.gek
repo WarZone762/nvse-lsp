@@ -1,0 +1,52 @@
+name items;
+
+// === A variable of the script ===
+int a = 1;
+int ;
+int b
+ref c, ;
+
+// === What is no item ===
+x = 1;
+foo();
+if (a) { fn () { } }
+} 
+;
+
+// === Versions ===
+#version
+#version()
+#version("nvse")
+#version(nvse, 6)
+#version("nvse", 6, 3, 5, 7)
+#version("nvse", 6.5)
+#version("nvse" 6)
+#version("nv${a}se", 6)
+#versions("nvse", 6)
+# ("nvse", 6)
+
+// === Blocks ===
+GameMode
+GameMode::1 { }
+GameMode:: { }
+MenuMode:1012 { }
+MenuMode::player { }
+MenuMode::1.5 { }
+MenuMode::(1012) { }
+MenuMode 1012 { }
+OnActivate::1 { }
+OnActorEquip { }
+OnHitWith::"weapon" { }
+NoSuchMode { }
+Begin GameMode { }
+
+// === Functions ===
+fn named() { }
+fn { }
+fn (int) { }
+fn (a, int b) { }
+fn (int a = 1) { }
+fn () -> 1;
+fn ()
+
+GameMode { done(); }

@@ -98,7 +98,7 @@ impl Ty {
         Self::lit(Lit::Bool(value))
     }
 
-    pub fn number_lit(value: f32) -> Self {
+    pub fn number_lit(value: f64) -> Self {
         Self::lit(Lit::Number(value.to_bits()))
     }
 
@@ -333,8 +333,8 @@ impl fmt::Display for Ty {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lit {
     Bool(bool),
-    /// The bits of the value, since `f32` isn't `Eq`.
-    Number(u32),
+    /// The bits of the value, since `f64` isn't `Eq`.
+    Number(u64),
     Str(Caseless),
 }
 
@@ -353,7 +353,13 @@ impl fmt::Display for Lit {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Bool(x) => write!(f, "{x}"),
-            Self::Number(x) => write!(f, "{}", f32::from_bits(*x)),
+            Self::Number(x) => {
+                let value = f64::from_bits(*x);
+                // Every digit of a number that takes hundreds of them says
+                // less than its exponent does.
+                let is_long = value != 0.0 && !(1e-7..1e21).contains(&value.abs());
+                if is_long { write!(f, "{value:e}") } else { write!(f, "{value}") }
+            }
             Self::Str(x) => write!(f, "\"{x}\""),
         }
     }
@@ -988,6 +994,18 @@ mod tests {
     fn literals_display_as_values() {
         assert_eq!(Ty::string_lit("a").to_string(), "\"a\"");
         assert_eq!(Ty::number_lit(1.5).to_string(), "1.5");
+        // A number is a `double`, and has every digit of one.
+        assert_eq!(Ty::number_lit(16777217.0).to_string(), "16777217");
+        assert_eq!(Ty::number_lit(4294967295.0).to_string(), "4294967295");
+        assert_eq!(Ty::number_lit(0.1).to_string(), "0.1");
+        assert_ne!(Ty::number_lit(16777217.0), Ty::number_lit(16777216.0));
+        // One that is too long to read has an exponent.
+        assert_eq!(Ty::number_lit(1e20).to_string(), "100000000000000000000");
+        assert_eq!(Ty::number_lit(1e21).to_string(), "1e21");
+        assert_eq!(Ty::number_lit(1.5e300).to_string(), "1.5e300");
+        assert_eq!(Ty::number_lit(0.0000001).to_string(), "0.0000001");
+        assert_eq!(Ty::number_lit(0.00000001).to_string(), "1e-8");
+        assert_eq!(Ty::number_lit(0.0).to_string(), "0");
         assert_eq!(Ty::bool_lit(true).to_string(), "true");
         assert_eq!(Ty::string_lit("a").union(&Ty::void()).to_string(), "\"a\"?");
     }
@@ -998,6 +1016,97 @@ mod tests {
             .iter()
             .fold(Ty::never(), |acc, x| acc.union(&Ty::string_lit(x)));
         assert_eq!(ty.to_string(), "string");
+    }
+
+    #[test]
+    fn a_union_is_shortened_when_it_is_longer_than_the_most_parts() {
+        let lits =
+            |n: usize| (1..=n).fold(Ty::never(), |acc, x| acc.union(&Ty::number_lit(x as f64)));
+        assert_eq!(MAX_UNION_PARTS, 4);
+        assert_eq!(lits(4).to_string(), "1 | 2 | 3 | 4");
+        assert_eq!(lits(5).to_string(), "number");
+
+        // Forms stay as they are while the primitives are enough.
+        let forms =
+            |forms: &[FormType], ty: Ty| forms.iter().fold(ty, |acc, x| acc.union(&Ty::form(*x)));
+        let three = [FormType::WEAP, FormType::ARMO, FormType::AMMO];
+        assert_eq!(forms(&three, lits(2)).to_string(), "number | AMMO | ARMO | WEAP");
+        let four = [FormType::WEAP, FormType::ARMO, FormType::AMMO, FormType::MISC];
+        assert_eq!(forms(&four, lits(2)).to_string(), "number | InventoryItem");
+    }
+
+    #[test]
+    fn nothing_displays_as_never() {
+        assert_eq!(Ty::never().to_string(), "never");
+        assert_eq!(Ty::number().intersect(&Ty::string()).to_string(), "never");
+    }
+
+    #[test]
+    fn literals_of_a_primitive_widen_to_it_once() {
+        let two = Ty::string_lit("a").union(&Ty::string_lit("b"));
+        assert_eq!(two.widened(), Ty::string());
+        let three = two.union(&Ty::string_lit("c"));
+        assert_eq!(three.widened(), Ty::string());
+        let ty = Ty::number_lit(1.0).union(&Ty::number_lit(2.0)).union(&Ty::string());
+        assert_eq!(ty.widened(), Ty::number().union(&Ty::string()));
+    }
+
+    #[test]
+    fn nothing_is_proven_against_a_target_that_is_nothing() {
+        for kind in [Target::Value, Target::Variable] {
+            assert!(Ty::number().reaches(&Ty::never(), kind));
+            assert!(Ty::ref_().reaches(&Ty::never(), kind));
+            assert!(Ty::string().reaches(&Ty::Any, kind));
+        }
+    }
+
+    #[test]
+    fn pairs_intersect_where_they_overlap() {
+        let pair = Ty::pair(Ty::number(), Ty::Any);
+        let both = pair.intersect(&Ty::pair(Ty::number(), Ty::string()));
+        assert_eq!(both, Ty::pair(Ty::number(), Ty::string()));
+        assert_eq!(pair.intersect(&Ty::pair(Ty::string(), Ty::string())), Ty::never());
+    }
+
+    #[test]
+    fn a_function_is_one_of_the_scripts() {
+        let lambda = Ty::func(FunctionSignature { ret: Ty::number(), params: vec![] });
+        let other = Ty::func(FunctionSignature { ret: Ty::string(), params: vec![] });
+        // Without a script there is no function, and so nothing at all.
+        assert_eq!(lambda.intersect(&Ty::form(FormType::WEAP)), Ty::never());
+        assert_eq!(lambda.intersect(&Ty::number()), Ty::never());
+
+        // A function is all of itself, and none of another one.
+        assert_eq!(lambda.diff(&lambda), Ty::never());
+        assert_eq!(lambda.diff(&other), lambda);
+        // One function is not every script.
+        assert_eq!(Ty::ref_().diff(&lambda), Ty::ref_());
+    }
+
+    #[test]
+    fn an_array_is_left_by_one_of_other_elements() {
+        let strings = Ty::array(Ty::string());
+        assert_eq!(strings.diff(&Ty::array(Ty::number())), strings);
+        assert_eq!(strings.diff(&Ty::array(Ty::string())), Ty::never());
+        assert_eq!(strings.diff(&Ty::any_array()), Ty::never());
+        assert_eq!(
+            Ty::any_array().diff(&Ty::array(Ty::Any)),
+            Ty::arrays(ArrayKinds::MAP | ArrayKinds::STRING_MAP, Ty::Any)
+        );
+    }
+
+    #[test]
+    fn a_name_hashes_as_it_compares() {
+        use std::hash::BuildHasher;
+
+        let state = std::hash::RandomState::new();
+        let hash = |names: &[&str]| {
+            state.hash_one(names.iter().map(|x| Caseless::from(*x)).collect::<Vec<_>>())
+        };
+        assert_eq!(hash(&["Foo", "bar"]), hash(&["fOO", "BAR"]));
+        // A name ends where it does, whatever is after it.
+        assert_ne!(hash(&["ab", "c"]), hash(&["a", "bc"]));
+        assert_ne!(hash(&["a"]), hash(&["b"]));
     }
 
     #[test]

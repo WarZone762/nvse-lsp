@@ -1,0 +1,538 @@
+---
+source: src/parser/tests.rs
+input_file: test_data/errors/items.gek
+---
+4:7: Error: parsing error: a variable of the script can't have an initializer "="
+5:4: Error: parsing error: expected an identifier " "
+6:6: Error: parsing error: expected ';' "\n"
+7:7: Error: parsing error: expected an identifier " "
+10:1: Error: parsing error: expected a variable declaration, a block type (GameMode, MenuMode, ...) or 'fn' "x"
+17:9: Error: parsing error: expected '(' "\n"
+17:9: Error: parsing error: expected the name of a plugin, in quotes "\n"
+17:9: Error: parsing error: expected ',' "\n"
+17:9: Error: parsing error: expected a version number "\n"
+17:9: Error: parsing error: expected ')' "\n"
+18:10: Error: parsing error: expected the name of a plugin, in quotes ")"
+18:10: Error: parsing error: expected ',' ")"
+18:10: Error: parsing error: expected a version number ")"
+19:16: Error: parsing error: expected ',' ")"
+19:16: Error: parsing error: expected a version number ")"
+20:10: Error: parsing error: expected the name of a plugin, in quotes "n"
+20:10: Error: parsing error: expected ',' "n"
+20:10: Error: parsing error: expected a version number "n"
+20:10: Error: parsing error: expected ')' "n"
+20:10: Error: parsing error: expected a variable declaration, a block type (GameMode, MenuMode, ...) or 'fn' "nvse"
+21:25: Error: parsing error: expected ')' ","
+21:25: Error: parsing error: expected a variable declaration, a block type (GameMode, MenuMode, ...) or 'fn' ","
+23:16: Error: parsing error: expected ',' " "
+24:10: Error: parsing error: the name of a plugin can't have an interpolation "\"nv${a}se\""
+25:2: Error: parsing error: expected 'version' "versions"
+26:2: Error: parsing error: expected 'version' " "
+29:9: Error: parsing error: expected '{' "\n"
+30:11: Error: parsing error: 'GameMode' takes no parameter "1"
+31:11: Error: parsing error: expected a number or a name " "
+32:9: Error: parsing error: expected '::' before the parameter of a block ":"
+33:11: Error: parsing error: expected a number "player"
+34:11: Error: parsing error: expected a whole number "1.5"
+35:11: Error: parsing error: expected a number or a name "("
+35:12: Error: parsing error: expected '{' "1"
+35:12: Error: parsing error: expected a variable declaration, a block type (GameMode, MenuMode, ...) or 'fn' "1012"
+36:9: Error: parsing error: expected '{' " "
+36:10: Error: parsing error: expected a variable declaration, a block type (GameMode, MenuMode, ...) or 'fn' "1012"
+37:13: Error: parsing error: expected a name "1"
+38:1: Error: parsing error: 'OnActorEquip' needs a parameter "OnActorEquip"
+39:12: Error: parsing error: expected a number or a name "\""
+39:12: Error: parsing error: expected '{' "\""
+39:12: Error: parsing error: expected a variable declaration, a block type (GameMode, MenuMode, ...) or 'fn' "\""
+44:4: Error: parsing error: a function outside of a block can't have a name "named"
+45:3: Error: parsing error: expected '(' " "
+46:8: Error: parsing error: expected an identifier ")"
+47:5: Error: parsing error: expected a type "a"
+48:11: Error: parsing error: a parameter can't have a default value "="
+49:6: Error: parsing error: expected '{' " "
+49:7: Error: parsing error: expected a variable declaration, a block type (GameMode, MenuMode, ...) or 'fn' "->"
+50:6: Error: parsing error: expected '{' "\n"
+
+SCRIPT@0..736
+    NAME_KW@0..4 "name"
+    WHITESPACE@4..5 " "
+    NAME@5..10
+        IDENT@5..10 "items"
+    SEMICOLON@10..11 ";"
+    WHITESPACE@11..13 "\n\n"
+    COMMENT@13..48 "// === A variable of the script ==="
+    WHITESPACE@48..49 "\n"
+    VAR_DECL_STMT@49..59
+        VAR_DECL@49..58
+            INT_TY@49..52 "int"
+            WHITESPACE@52..53 " "
+            NAME@53..54
+                IDENT@53..54 "a"
+            WHITESPACE@54..55 " "
+            EQ@55..56 "="
+            WHITESPACE@56..57 " "
+            LITERAL@57..58
+                NUMBER@57..58 "1"
+        SEMICOLON@58..59 ";"
+    WHITESPACE@59..60 "\n"
+    VAR_DECL_STMT@60..65
+        VAR_DECL@60..64
+            INT_TY@60..63 "int"
+            WHITESPACE@63..64 " "
+            ERROR@64..64
+        SEMICOLON@64..65 ";"
+    WHITESPACE@65..66 "\n"
+    VAR_DECL_STMT@66..71
+        VAR_DECL@66..71
+            INT_TY@66..69 "int"
+            WHITESPACE@69..70 " "
+            NAME@70..71
+                IDENT@70..71 "b"
+    WHITESPACE@71..72 "\n"
+    VAR_DECL_STMT@72..80
+        VAR_DECL@72..79
+            REF_TY@72..75 "ref"
+            WHITESPACE@75..76 " "
+            NAME@76..77
+                IDENT@76..77 "c"
+            COMMA@77..78 ","
+            WHITESPACE@78..79 " "
+            ERROR@79..79
+        SEMICOLON@79..80 ";"
+    WHITESPACE@80..82 "\n\n"
+    COMMENT@82..108 "// === What is no item ==="
+    WHITESPACE@108..109 "\n"
+    ERROR@109..148
+        IDENT@109..110 "x"
+        WHITESPACE@110..111 " "
+        EQ@111..112 "="
+        WHITESPACE@112..113 " "
+        NUMBER@113..114 "1"
+        SEMICOLON@114..115 ";"
+        WHITESPACE@115..116 "\n"
+        IDENT@116..119 "foo"
+        LPAREN@119..120 "("
+        RPAREN@120..121 ")"
+        SEMICOLON@121..122 ";"
+        WHITESPACE@122..123 "\n"
+        IF_KW@123..125 "if"
+        WHITESPACE@125..126 " "
+        LPAREN@126..127 "("
+        IDENT@127..128 "a"
+        RPAREN@128..129 ")"
+        WHITESPACE@129..130 " "
+        LBRACK@130..131 "{"
+        WHITESPACE@131..132 " "
+        FN_KW@132..134 "fn"
+        WHITESPACE@134..135 " "
+        LPAREN@135..136 "("
+        RPAREN@136..137 ")"
+        WHITESPACE@137..138 " "
+        LBRACK@138..139 "{"
+        WHITESPACE@139..140 " "
+        RBRACK@140..141 "}"
+        WHITESPACE@141..142 " "
+        RBRACK@142..143 "}"
+        WHITESPACE@143..144 "\n"
+        RBRACK@144..145 "}"
+        WHITESPACE@145..147 " \n"
+        SEMICOLON@147..148 ";"
+    WHITESPACE@148..150 "\n\n"
+    COMMENT@150..169 "// === Versions ==="
+    WHITESPACE@169..170 "\n"
+    VERSION_DIRECTIVE@170..178
+        NUM_SIGN@170..171 "#"
+        VERSION_KW@171..178 "version"
+    WHITESPACE@178..179 "\n"
+    VERSION_DIRECTIVE@179..189
+        NUM_SIGN@179..180 "#"
+        VERSION_KW@180..187 "version"
+        LPAREN@187..188 "("
+        RPAREN@188..189 ")"
+    WHITESPACE@189..190 "\n"
+    VERSION_DIRECTIVE@190..206
+        NUM_SIGN@190..191 "#"
+        VERSION_KW@191..198 "version"
+        LPAREN@198..199 "("
+        STR_EXPR@199..205
+            QUOTE_DOUBLE@199..200 "\""
+            STR_SHARD_LITERAL@200..204
+                STR_SHARD@200..204 "nvse"
+            QUOTE_DOUBLE@204..205 "\""
+        RPAREN@205..206 ")"
+    WHITESPACE@206..207 "\n"
+    VERSION_DIRECTIVE@207..216
+        NUM_SIGN@207..208 "#"
+        VERSION_KW@208..215 "version"
+        LPAREN@215..216 "("
+    ERROR@216..224
+        IDENT@216..220 "nvse"
+        COMMA@220..221 ","
+        WHITESPACE@221..222 " "
+        NUMBER@222..223 "6"
+        RPAREN@223..224 ")"
+    WHITESPACE@224..225 "\n"
+    VERSION_DIRECTIVE@225..249
+        NUM_SIGN@225..226 "#"
+        VERSION_KW@226..233 "version"
+        LPAREN@233..234 "("
+        STR_EXPR@234..240
+            QUOTE_DOUBLE@234..235 "\""
+            STR_SHARD_LITERAL@235..239
+                STR_SHARD@235..239 "nvse"
+            QUOTE_DOUBLE@239..240 "\""
+        COMMA@240..241 ","
+        WHITESPACE@241..242 " "
+        LITERAL@242..243
+            NUMBER@242..243 "6"
+        COMMA@243..244 ","
+        WHITESPACE@244..245 " "
+        LITERAL@245..246
+            NUMBER@245..246 "3"
+        COMMA@246..247 ","
+        WHITESPACE@247..248 " "
+        LITERAL@248..249
+            NUMBER@248..249 "5"
+    ERROR@249..253
+        COMMA@249..250 ","
+        WHITESPACE@250..251 " "
+        NUMBER@251..252 "7"
+        RPAREN@252..253 ")"
+    WHITESPACE@253..254 "\n"
+    VERSION_DIRECTIVE@254..275
+        NUM_SIGN@254..255 "#"
+        VERSION_KW@255..262 "version"
+        LPAREN@262..263 "("
+        STR_EXPR@263..269
+            QUOTE_DOUBLE@263..264 "\""
+            STR_SHARD_LITERAL@264..268
+                STR_SHARD@264..268 "nvse"
+            QUOTE_DOUBLE@268..269 "\""
+        COMMA@269..270 ","
+        WHITESPACE@270..271 " "
+        LITERAL@271..274
+            NUMBER@271..274 "6.5"
+        RPAREN@274..275 ")"
+    WHITESPACE@275..276 "\n"
+    VERSION_DIRECTIVE@276..294
+        NUM_SIGN@276..277 "#"
+        VERSION_KW@277..284 "version"
+        LPAREN@284..285 "("
+        STR_EXPR@285..291
+            QUOTE_DOUBLE@285..286 "\""
+            STR_SHARD_LITERAL@286..290
+                STR_SHARD@286..290 "nvse"
+            QUOTE_DOUBLE@290..291 "\""
+        WHITESPACE@291..292 " "
+        LITERAL@292..293
+            NUMBER@292..293 "6"
+        RPAREN@293..294 ")"
+    WHITESPACE@294..295 "\n"
+    VERSION_DIRECTIVE@295..318
+        NUM_SIGN@295..296 "#"
+        VERSION_KW@296..303 "version"
+        LPAREN@303..304 "("
+        STR_EXPR@304..314
+            QUOTE_DOUBLE@304..305 "\""
+            STR_SHARD_LITERAL@305..307
+                STR_SHARD@305..307 "nv"
+            STR_SHARD_EXPR@307..311
+                DOLLAR_LBRACK@307..309 "${"
+                NAME_REF@309..310
+                    IDENT@309..310 "a"
+                RBRACK@310..311 "}"
+            STR_SHARD_LITERAL@311..313
+                STR_SHARD@311..313 "se"
+            QUOTE_DOUBLE@313..314 "\""
+        COMMA@314..315 ","
+        WHITESPACE@315..316 " "
+        LITERAL@316..317
+            NUMBER@316..317 "6"
+        RPAREN@317..318 ")"
+    WHITESPACE@318..319 "\n"
+    VERSION_DIRECTIVE@319..339
+        NUM_SIGN@319..320 "#"
+        IDENT@320..328 "versions"
+        LPAREN@328..329 "("
+        STR_EXPR@329..335
+            QUOTE_DOUBLE@329..330 "\""
+            STR_SHARD_LITERAL@330..334
+                STR_SHARD@330..334 "nvse"
+            QUOTE_DOUBLE@334..335 "\""
+        COMMA@335..336 ","
+        WHITESPACE@336..337 " "
+        LITERAL@337..338
+            NUMBER@337..338 "6"
+        RPAREN@338..339 ")"
+    WHITESPACE@339..340 "\n"
+    VERSION_DIRECTIVE@340..353
+        NUM_SIGN@340..341 "#"
+        WHITESPACE@341..342 " "
+        LPAREN@342..343 "("
+        STR_EXPR@343..349
+            QUOTE_DOUBLE@343..344 "\""
+            STR_SHARD_LITERAL@344..348
+                STR_SHARD@344..348 "nvse"
+            QUOTE_DOUBLE@348..349 "\""
+        COMMA@349..350 ","
+        WHITESPACE@350..351 " "
+        LITERAL@351..352
+            NUMBER@351..352 "6"
+        RPAREN@352..353 ")"
+    WHITESPACE@353..355 "\n\n"
+    COMMENT@355..372 "// === Blocks ==="
+    WHITESPACE@372..373 "\n"
+    BLOCK_TYPE_ITEM@373..382
+        BLOCK_TYPE@373..381 "GameMode"
+        WHITESPACE@381..382 "\n"
+        BLOCK_STMT@382..382
+    BLOCK_TYPE_ITEM@382..397
+        BLOCK_TYPE@382..390 "GameMode"
+        COLON_2@390..392 "::"
+        LITERAL@392..393
+            NUMBER@392..393 "1"
+        WHITESPACE@393..394 " "
+        BLOCK_STMT@394..397
+            LBRACK@394..395 "{"
+            WHITESPACE@395..396 " "
+            RBRACK@396..397 "}"
+    WHITESPACE@397..398 "\n"
+    BLOCK_TYPE_ITEM@398..412
+        BLOCK_TYPE@398..406 "GameMode"
+        COLON_2@406..408 "::"
+        WHITESPACE@408..409 " "
+        ERROR@409..409
+        BLOCK_STMT@409..412
+            LBRACK@409..410 "{"
+            WHITESPACE@410..411 " "
+            RBRACK@411..412 "}"
+    WHITESPACE@412..413 "\n"
+    BLOCK_TYPE_ITEM@413..430
+        BLOCK_TYPE@413..421 "MenuMode"
+        COLON@421..422 ":"
+        LITERAL@422..426
+            NUMBER@422..426 "1012"
+        WHITESPACE@426..427 " "
+        BLOCK_STMT@427..430
+            LBRACK@427..428 "{"
+            WHITESPACE@428..429 " "
+            RBRACK@429..430 "}"
+    WHITESPACE@430..431 "\n"
+    BLOCK_TYPE_ITEM@431..451
+        BLOCK_TYPE@431..439 "MenuMode"
+        COLON_2@439..441 "::"
+        NAME_REF@441..447
+            IDENT@441..447 "player"
+        WHITESPACE@447..448 " "
+        BLOCK_STMT@448..451
+            LBRACK@448..449 "{"
+            WHITESPACE@449..450 " "
+            RBRACK@450..451 "}"
+    WHITESPACE@451..452 "\n"
+    BLOCK_TYPE_ITEM@452..469
+        BLOCK_TYPE@452..460 "MenuMode"
+        COLON_2@460..462 "::"
+        LITERAL@462..465
+            NUMBER@462..465 "1.5"
+        WHITESPACE@465..466 " "
+        BLOCK_STMT@466..469
+            LBRACK@466..467 "{"
+            WHITESPACE@467..468 " "
+            RBRACK@468..469 "}"
+    WHITESPACE@469..470 "\n"
+    BLOCK_TYPE_ITEM@470..481
+        BLOCK_TYPE@470..478 "MenuMode"
+        COLON_2@478..480 "::"
+        ERROR@480..481
+            LPAREN@480..481 "("
+        BLOCK_STMT@481..481
+    ERROR@481..490
+        NUMBER@481..485 "1012"
+        RPAREN@485..486 ")"
+        WHITESPACE@486..487 " "
+        LBRACK@487..488 "{"
+        WHITESPACE@488..489 " "
+        RBRACK@489..490 "}"
+    WHITESPACE@490..491 "\n"
+    BLOCK_TYPE_ITEM@491..500
+        BLOCK_TYPE@491..499 "MenuMode"
+        WHITESPACE@499..500 " "
+        BLOCK_STMT@500..500
+    ERROR@500..508
+        NUMBER@500..504 "1012"
+        WHITESPACE@504..505 " "
+        LBRACK@505..506 "{"
+        WHITESPACE@506..507 " "
+        RBRACK@507..508 "}"
+    WHITESPACE@508..509 "\n"
+    BLOCK_TYPE_ITEM@509..526
+        BLOCK_TYPE@509..519 "OnActivate"
+        COLON_2@519..521 "::"
+        LITERAL@521..522
+            NUMBER@521..522 "1"
+        WHITESPACE@522..523 " "
+        BLOCK_STMT@523..526
+            LBRACK@523..524 "{"
+            WHITESPACE@524..525 " "
+            RBRACK@525..526 "}"
+    WHITESPACE@526..527 "\n"
+    BLOCK_TYPE_ITEM@527..543
+        BLOCK_TYPE@527..539 "OnActorEquip"
+        WHITESPACE@539..540 " "
+        BLOCK_STMT@540..543
+            LBRACK@540..541 "{"
+            WHITESPACE@541..542 " "
+            RBRACK@542..543 "}"
+    WHITESPACE@543..544 "\n"
+    BLOCK_TYPE_ITEM@544..555
+        BLOCK_TYPE@544..553 "OnHitWith"
+        COLON_2@553..555 "::"
+        ERROR@555..555
+        BLOCK_STMT@555..555
+    ERROR@555..588
+        QUOTE_DOUBLE@555..556 "\""
+        STR_SHARD@556..562 "weapon"
+        QUOTE_DOUBLE@562..563 "\""
+        WHITESPACE@563..564 " "
+        LBRACK@564..565 "{"
+        WHITESPACE@565..566 " "
+        RBRACK@566..567 "}"
+        WHITESPACE@567..568 "\n"
+        IDENT@568..578 "NoSuchMode"
+        WHITESPACE@578..579 " "
+        LBRACK@579..580 "{"
+        WHITESPACE@580..581 " "
+        RBRACK@581..582 "}"
+        WHITESPACE@582..583 "\n"
+        IDENT@583..588 "Begin"
+    WHITESPACE@588..589 " "
+    BLOCK_TYPE_ITEM@589..601
+        BLOCK_TYPE@589..597 "GameMode"
+        WHITESPACE@597..598 " "
+        BLOCK_STMT@598..601
+            LBRACK@598..599 "{"
+            WHITESPACE@599..600 " "
+            RBRACK@600..601 "}"
+    WHITESPACE@601..603 "\n\n"
+    COMMENT@603..623 "// === Functions ==="
+    WHITESPACE@623..624 "\n"
+    FN_DECL_ITEM@624..638
+        FN_KW@624..626 "fn"
+        WHITESPACE@626..627 " "
+        IDENT@627..632 "named"
+        PARAM_LIST@632..634
+            LPAREN@632..633 "("
+            RPAREN@633..634 ")"
+        WHITESPACE@634..635 " "
+        BLOCK_STMT@635..638
+            LBRACK@635..636 "{"
+            WHITESPACE@636..637 " "
+            RBRACK@637..638 "}"
+    WHITESPACE@638..639 "\n"
+    FN_DECL_ITEM@639..645
+        FN_KW@639..641 "fn"
+        WHITESPACE@641..642 " "
+        PARAM_LIST@642..642
+        BLOCK_STMT@642..645
+            LBRACK@642..643 "{"
+            WHITESPACE@643..644 " "
+            RBRACK@644..645 "}"
+    WHITESPACE@645..646 "\n"
+    FN_DECL_ITEM@646..658
+        FN_KW@646..648 "fn"
+        WHITESPACE@648..649 " "
+        PARAM_LIST@649..654
+            LPAREN@649..650 "("
+            VAR_DECL@650..653
+                INT_TY@650..653 "int"
+                ERROR@653..653
+            RPAREN@653..654 ")"
+        WHITESPACE@654..655 " "
+        BLOCK_STMT@655..658
+            LBRACK@655..656 "{"
+            WHITESPACE@656..657 " "
+            RBRACK@657..658 "}"
+    WHITESPACE@658..659 "\n"
+    FN_DECL_ITEM@659..676
+        FN_KW@659..661 "fn"
+        WHITESPACE@661..662 " "
+        PARAM_LIST@662..672
+            LPAREN@662..663 "("
+            VAR_DECL@663..664
+                NAME@663..664
+                    IDENT@663..664 "a"
+            COMMA@664..665 ","
+            WHITESPACE@665..666 " "
+            VAR_DECL@666..671
+                INT_TY@666..669 "int"
+                WHITESPACE@669..670 " "
+                NAME@670..671
+                    IDENT@670..671 "b"
+            RPAREN@671..672 ")"
+        WHITESPACE@672..673 " "
+        BLOCK_STMT@673..676
+            LBRACK@673..674 "{"
+            WHITESPACE@674..675 " "
+            RBRACK@675..676 "}"
+    WHITESPACE@676..677 "\n"
+    FN_DECL_ITEM@677..695
+        FN_KW@677..679 "fn"
+        WHITESPACE@679..680 " "
+        PARAM_LIST@680..691
+            LPAREN@680..681 "("
+            VAR_DECL@681..690
+                INT_TY@681..684 "int"
+                WHITESPACE@684..685 " "
+                NAME@685..686
+                    IDENT@685..686 "a"
+                WHITESPACE@686..687 " "
+                EQ@687..688 "="
+                WHITESPACE@688..689 " "
+                LITERAL@689..690
+                    NUMBER@689..690 "1"
+            RPAREN@690..691 ")"
+        WHITESPACE@691..692 " "
+        BLOCK_STMT@692..695
+            LBRACK@692..693 "{"
+            WHITESPACE@693..694 " "
+            RBRACK@694..695 "}"
+    WHITESPACE@695..696 "\n"
+    FN_DECL_ITEM@696..702
+        FN_KW@696..698 "fn"
+        WHITESPACE@698..699 " "
+        PARAM_LIST@699..701
+            LPAREN@699..700 "("
+            RPAREN@700..701 ")"
+        WHITESPACE@701..702 " "
+        BLOCK_STMT@702..702
+    ERROR@702..707
+        RARROW@702..704 "->"
+        WHITESPACE@704..705 " "
+        NUMBER@705..706 "1"
+        SEMICOLON@706..707 ";"
+    WHITESPACE@707..708 "\n"
+    FN_DECL_ITEM@708..715
+        FN_KW@708..710 "fn"
+        WHITESPACE@710..711 " "
+        PARAM_LIST@711..713
+            LPAREN@711..712 "("
+            RPAREN@712..713 ")"
+        WHITESPACE@713..715 "\n\n"
+        BLOCK_STMT@715..715
+    BLOCK_TYPE_ITEM@715..735
+        BLOCK_TYPE@715..723 "GameMode"
+        WHITESPACE@723..724 " "
+        BLOCK_STMT@724..735
+            LBRACK@724..725 "{"
+            WHITESPACE@725..726 " "
+            EXPR_STMT@726..733
+                CALL_EXPR@726..732
+                    NAME_REF@726..730
+                        IDENT@726..730 "done"
+                    ARG_LIST@730..732
+                        LPAREN@730..731 "("
+                        RPAREN@731..732 ")"
+                SEMICOLON@732..733 ";"
+            WHITESPACE@733..734 " "
+            RBRACK@734..735 "}"
+    WHITESPACE@735..736 "\n"

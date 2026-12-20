@@ -1,0 +1,48 @@
+---
+source: src/features/format/tests.rs
+input_file: test_data/new_compiler/format/expr_string.gek
+---
+name expr_string;
+
+fn () {
+    // Plain strings
+    string s1 = "";
+    string s2 = "hello";
+    string s3 = "hello world";
+
+    // String with special chars
+    string s4 = "line1\nline2";
+
+    // Single interpolation
+    string s5 = "hello ${name_}";
+
+    // Interpolation at start
+    string s6 = "${greeting} world";
+
+    // Interpolation at end
+    string s7 = "hello ${name_}";
+
+    // Multiple interpolations
+    string s8 = "${a} + ${b} = ${c}";
+
+    // Interpolation with expression
+    string s9 = "value: ${x + 1}";
+
+    // Interpolation with call
+    string s10 = "result: ${foo(x)}";
+
+    // Interpolation with field access
+    string s11 = "name: ${obj.name_}";
+
+    // Interpolation with unary
+    string s12 = "count: ${#arr}";
+
+    // Nested string (string inside interpolation)
+    string s13 = "prefix ${foo("inner")} suffix";
+
+    // Interpolation in call arg
+    foo("result: ${x}");
+
+    // Escapes
+    string e1 = "a\nb\\c\"d";
+}

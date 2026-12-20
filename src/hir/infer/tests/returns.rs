@@ -293,3 +293,56 @@ fn a_variable_gives_a_returned_value_its_type() {
     assert_eq!(hint("if (c) { return 1; } return \"a\";"), "");
     assert_eq!(hint("if (c) { return GetSelf(); } return 0;"), "");
 }
+
+#[test]
+fn an_operator_returns_what_it_makes() {
+    for op in ["-", "/", "%", "^", "|", "&", "<<", ">>"] {
+        assert_eq!(returned_after("s", &format!("c {op} 2")), ["a number after a string"], "{op}");
+        assert_eq!(returned_after("1", &format!("c {op} 2")), NONE, "{op}");
+    }
+    for op in ["-", "~", "#"] {
+        assert_eq!(returned_after("s", &format!("{op}c")), ["a number after a string"], "{op}");
+    }
+    assert_eq!(returned_after("s", "!c"), ["a boolean after a string"]);
+    assert_eq!(returned_after("1", "$c"), ["a string after a number"]);
+    assert_eq!(returned_after("1", "&t"), ["an array after a number"]);
+
+    // An assignment is the variable that it is to.
+    assert_eq!(returned_after("1", "rf = GetSelf()"), ["a form after a number"]);
+    assert_eq!(returned_after("1", "t = [1]"), ["an array after a number"]);
+    assert_eq!(returned_after("1", "s += \"a\""), ["a string after a number"]);
+    assert_eq!(returned_after("s", "c += 1"), ["a number after a string"]);
+}
+
+#[test]
+fn a_subscript_returns_by_what_is_subscripted() {
+    let element = "an element of an array";
+    // Whatever the key is, where nothing says what it is. An element is
+    // what nothing else is, and is itself a value of any type.
+    assert_eq!(returned_after("t[u]", "1"), [format!("a number after {element}")]);
+    assert_eq!(returned_after("[1, 2][u]", "s"), [format!("a string after {element}")]);
+    assert_eq!(returned_after("t[0]", "1"), [format!("a number after {element}")]);
+    assert_eq!(returned_after("1::2", "t[u]"), [format!("{element} after a pair")]);
+    assert_eq!(returned_after("1", "t[u]"), NONE);
+    // A string that is no variable has strings for characters.
+    assert_eq!(returned_after("1", "\"abc\"[u]"), ["a string after a number"]);
+    assert_eq!(returned_after("\"a\"", "\"abc\"[u]"), NONE);
+    // Nothing is known of a name that nothing declares.
+    assert_eq!(returned_after("1", "u[0]"), NONE);
+    assert_eq!(returned_after("u[0]", "1"), NONE);
+}
+
+#[test]
+fn a_command_that_calls_returns_what_it_calls() {
+    let anything = ["what is anything to the compiler after a number"];
+    // A name that nothing declares is no function of the script.
+    assert_eq!(returned_after("1", "Call(u, 1)"), anything);
+    for command in ["CallAfterSeconds", "CallAfterFrames", "CallForSeconds"] {
+        assert_eq!(returned_after("1", &format!("{command}(1, rf)")), anything);
+        assert_eq!(returned_after("1", &format!("{command}(1, u)")), anything);
+        let stmts = format!(
+            "ref g = fn () {{ return s; }}; if (c) {{ return 1; }} return {command}(1, g);"
+        );
+        assert_eq!(returned(&stmts), [("a string after a number".into(), DeclSource::User)]);
+    }
+}

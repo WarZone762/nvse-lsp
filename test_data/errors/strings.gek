@@ -1,0 +1,45 @@
+name strings;
+
+fn () {
+    // === A string that ends with its line ===
+    x = "open;
+    y = 1;
+    foo("open, 2);
+    y = 2;
+    x = "a" + "open;
+    y = 3;
+
+    // === Interpolations ===
+    x = "${}";
+    x = "a${ }b";
+    x = "${a +}";
+    x = "${a.}";
+    x = "${a b}";
+    x = "${a b} c ${d}";
+    x = "${f(}";
+    x = "${(a}";
+    x = "${[1}";
+    x = "${a";
+    y = 4;
+    x = "${a + ";
+    y = 5;
+    x = "${"${a";
+    y = 6;
+    x = "${a {b} c}";
+    x = "${ {1::2}[1] }";
+    x = "${fn () { return 1; }}";
+
+    // === Escapes ===
+    x = "a\qb";
+    x = "\";
+    y = 8;
+    x = "\${a}";
+    x = "\\${a b}";
+
+    // === Comments ===
+    /* block */ y = 9;
+    x = 1 /* in an expression */ + 2;
+    /* open
+    y = 10;
+    done();
+}
