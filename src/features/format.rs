@@ -1,14 +1,11 @@
 use std::fmt;
 
-use tower_lsp_server::gen_lsp_types::{
-    DiagnosticSeverity, FormattingOptions, Position, Range, TextEdit,
-};
-
 use crate::{
     ast::AstNode,
     doc::Doc,
     lexer::{Lexer, line_ends},
     syntax_node::{Node, NodeKind, NodeOrToken, Token, TokenKind},
+    tree_builder::Severity,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,26 +27,26 @@ impl fmt::Display for FormatError {
     }
 }
 
+/// What a line is indented with, once for every block that it is in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Indent {
+    Spaces(u32),
+    Tab,
+}
+
 impl Doc<'_> {
-    /// The edit that formats the file, which a formatted file has none of.
-    pub fn format(&self, opts: &FormattingOptions) -> Result<Option<TextEdit>, FormatError> {
-        if self.meta.diagnostics.iter().any(|x| x.severity == DiagnosticSeverity::Error) {
+    /// The formatted text of the file, which a formatted file has none of.
+    pub fn format(&self, indent: Indent) -> Result<Option<String>, FormatError> {
+        if self.meta.diagnostics.iter().any(|x| x.severity == Severity::Error) {
             return Err(FormatError::SyntaxErrors);
         }
 
-        let formatted = Formatter::new(&self.text, opts).format(self.hir.node.syntax());
+        let formatted = Formatter::new(&self.text, indent).format(self.hir.node.syntax());
         if !same_tokens(&self.text, &formatted) {
             return Err(FormatError::TokensChanged);
         }
-        if formatted == *self.text {
-            return Ok(None);
-        }
 
-        // The edit replaces the whole text, so its end has to be exact: a
-        // client would keep what a shorter range leaves.
-        let range = Range::new(Position::new(0, 0), self.lines.end());
-
-        Ok(Some(TextEdit { range, new_text: formatted }))
+        Ok((formatted != *self.text).then_some(formatted))
     }
 }
 
@@ -129,13 +126,12 @@ enum Gap {
 }
 
 impl<'a> Formatter<'a> {
-    fn new(text: &'a str, opts: &FormattingOptions) -> Self {
+    fn new(text: &'a str, indent: Indent) -> Self {
         Self {
             text,
-            indent_unit: if opts.insert_spaces {
-                " ".repeat(opts.tab_size as usize)
-            } else {
-                "\t".into()
+            indent_unit: match indent {
+                Indent::Spaces(width) => " ".repeat(width as usize),
+                Indent::Tab => "\t".into(),
             },
             eol: eol(text),
             out: String::with_capacity(text.len()),

@@ -7,7 +7,6 @@ use std::{
 
 use db::{Database, FileId, Global, NamePos, fold_name};
 use itertools::Itertools;
-use tower_lsp_server::gen_lsp_types::DiagnosticSeverity;
 
 use super::{
     constraint::{Constraint, ExprTy, TvRoot, TyVar},
@@ -22,6 +21,7 @@ use crate::{
     doc::Doc,
     game_data::{FormType, Returns, form_sets},
     syntax_node::{BlockParam, Node, NodeKind, Token, TokenKind},
+    tree_builder::Severity,
     validation::is_show_message,
 };
 
@@ -432,7 +432,7 @@ impl<'a> InferCtx<'a> {
     /// still being typed.
     fn has_syntax_error(&self, node: &Node) -> bool {
         let errors = self.doc.meta.diagnostics.iter();
-        let mut errors = errors.filter(|x| x.severity == DiagnosticSeverity::Error);
+        let mut errors = errors.filter(|x| x.severity == Severity::Error);
         errors.any(|x| (node.offset..=node.end()).contains(&x.offset))
     }
 

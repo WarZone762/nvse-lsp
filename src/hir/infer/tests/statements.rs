@@ -76,7 +76,7 @@ fn a_break_and_a_continue_are_in_a_loop() {
 
     // It is an error of the script alone.
     let said = published(&mut Database::new(), &in_fn("break;"));
-    assert_eq!(said, [(DiagnosticSeverity::Error, no_break.to_string())]);
+    assert_eq!(said, [(Severity::Error, no_break.to_string())]);
 }
 
 #[test]
@@ -152,5 +152,5 @@ fn a_block_has_one_match() {
     assert_eq!(said(&format!("match (x) {{ 1 -> }} match (y) {arms}")), [""; 0]);
 
     let said = published(&mut Database::new(), &in_fn(&two));
-    assert_eq!(said, [(DiagnosticSeverity::Error, second.to_string())]);
+    assert_eq!(said, [(Severity::Error, second.to_string())]);
 }

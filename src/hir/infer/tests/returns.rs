@@ -87,7 +87,7 @@ fn a_ref_variable_returns_as_a_form_and_no_form_as_one() {
     let text = in_fn("int c; if (c) { return 1; } return player;");
     let said = published(&mut db, &text);
     assert_eq!(said.len(), 1, "{said:?}");
-    assert_eq!(said[0].0, DiagnosticSeverity::Error);
+    assert_eq!(said[0].0, Severity::Error);
     assert!(said[0].1.starts_with("A 'return' can't have a form where"), "{said:?}");
 }
 

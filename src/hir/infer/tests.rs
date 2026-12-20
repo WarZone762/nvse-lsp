@@ -1,10 +1,11 @@
 //! The tests of the type checker, in a file for each thing that it checks.
 //! What more than one of them sets a script up with is here.
 
-use tower_lsp_server::gen_lsp_types::{DiagnosticSeverity, Message};
-
 use super::*;
-use crate::test_support::{add_doc, in_fn};
+use crate::{
+    test_support::{add_doc, in_fn},
+    tree_builder::Severity,
+};
 
 mod arrays;
 mod bounds;
@@ -87,16 +88,11 @@ fn errors(stmts: &str) -> Vec<(String, DeclSource)> {
 
 /// What the client is told of the statements of a function, with the
 /// severity of each.
-fn published(db: &mut Database, text: &str) -> Vec<(DiagnosticSeverity, String)> {
+fn published(db: &mut Database, text: &str) -> Vec<(Severity, String)> {
     let file_id = add_doc(db, "test", text);
     for _ in db.analyze_workspace() {}
     let doc = db.doc(file_id);
-    doc.diagnostics()
-        .map(|x| {
-            let Message::String(msg) = x.message else { panic!("{:?}", x.message) };
-            (x.severity.unwrap(), msg)
-        })
-        .collect()
+    doc.diagnostics().map(|x| (x.severity, x.msg.to_string())).collect()
 }
 
 /// What the client is told of a script that knows the commands, which is
@@ -104,8 +100,8 @@ fn published(db: &mut Database, text: &str) -> Vec<(DiagnosticSeverity, String)>
 fn warnings(text: &str) -> Vec<String> {
     let mut db = Database::new();
     db.load_functions();
-    let is_warning = |x: &(DiagnosticSeverity, String)| {
-        assert_eq!(x.0, DiagnosticSeverity::Warning, "{}", x.1);
+    let is_warning = |x: &(Severity, String)| {
+        assert_eq!(x.0, Severity::Warning, "{}", x.1);
     };
     published(&mut db, text).into_iter().inspect(is_warning).map(|x| x.1).collect()
 }

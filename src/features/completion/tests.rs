@@ -712,7 +712,7 @@ fn the_server_has_nothing_against_a_snippet() {
             for _ in db.analyze_workspace() {}
 
             let doc = db.doc(file_id);
-            let messages = doc.diagnostics().map(|x| format!("{:?}", x.message)).collect_vec();
+            let messages = doc.diagnostics().map(|x| x.msg).collect_vec();
             assert_eq!(messages, [""; 0], "{text}");
             clean.insert(&keyword.label);
         }

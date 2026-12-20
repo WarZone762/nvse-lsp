@@ -6,14 +6,13 @@
 use std::sync::Arc;
 
 use itertools::Itertools;
-use tower_lsp_server::gen_lsp_types::DiagnosticSeverity;
 
 use crate::{
     ast::{self, AstNode},
     hir::lower::{NumberError, number_value},
     lexer::BYTE_ORDER_MARK,
     syntax_node::{BlockParam, Node, NodeKind, Token, TokenKind},
-    tree_builder::Diagnostic,
+    tree_builder::{Diagnostic, Severity},
 };
 
 /// What the compiler objects to in a script, on top of the `errors` that the
@@ -85,7 +84,7 @@ impl Validator<'_> {
     fn error(&mut self, (offset, len): Span, msg: &str) {
         self.diagnostics.push(Diagnostic {
             msg: format!("parsing error: {msg}"),
-            severity: DiagnosticSeverity::Error,
+            severity: Severity::Error,
             offset,
             len,
         });
@@ -97,7 +96,7 @@ impl Validator<'_> {
     fn crash(&mut self, (offset, len): Span, what: &str) {
         self.diagnostics.push(Diagnostic {
             msg: format!("xNVSE's compiler crashes on {what}"),
-            severity: DiagnosticSeverity::Warning,
+            severity: Severity::Warning,
             offset,
             len,
         });
@@ -106,12 +105,7 @@ impl Validator<'_> {
     /// A warning for what the compiler takes, as something else than it
     /// reads as.
     fn warning(&mut self, (offset, len): Span, msg: String) {
-        self.diagnostics.push(Diagnostic {
-            msg,
-            severity: DiagnosticSeverity::Warning,
-            offset,
-            len,
-        });
+        self.diagnostics.push(Diagnostic { msg, severity: Severity::Warning, offset, len });
     }
 
     /// xNVSE gives a script to this compiler when its text starts with

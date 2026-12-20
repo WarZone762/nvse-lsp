@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -21,8 +21,11 @@ use tower_lsp_server::{
 use crate::{
     ast::AstNode,
     db::{Database, FileId},
-    doc::Doc,
-    features::*,
+    doc::{self, Doc},
+    features::{format::Indent, *},
+    hir::decl::DeclSource,
+    tree_builder::Severity,
+    workspace,
 };
 
 #[derive(Debug)]
@@ -59,36 +62,22 @@ impl Backend {
 
     pub async fn load_folders(&self, paths: &[PathBuf]) {
         let mut db = self.db.write().await;
-        // A folder can be inside another one, and its files are in both.
-        let files = paths
-            .iter()
-            .flat_map(walkdir::WalkDir::new)
-            .filter_map(|x| x.ok())
-            .filter(|x| x.path().is_file() && has_extension(x.path(), &SCRIPT_EXTENSIONS))
-            .unique_by(|x| x.path().to_owned())
-            .collect_vec();
+        let files = workspace::script_files(paths);
 
         let total = files.len();
         let start = time::Instant::now();
         let progress =
             self.progress("loadWorkspace", "Loading Workspace", format!("0 / {total}")).await;
 
-        for (i, e) in files.iter().enumerate() {
-            let path = e.path();
-
+        for (i, path) in files.iter().enumerate() {
             progress
                 .report(format!("{}: {i} / {total}", path.display()), (i * 100 / total) as u32)
                 .await;
 
             match fs::read_to_string(path) {
                 Ok(text) => {
-                    if is_script(path, &text) {
-                        db.add_doc(TextDocumentItem {
-                            uri: Uri::from_file_path(path).unwrap(),
-                            language_id: "NVSEScript".into(),
-                            version: 0,
-                            text,
-                        });
+                    if workspace::is_script(path, &text) {
+                        db.add_doc(workspace::text_document(path, text));
                     }
                 }
                 Err(err) => {
@@ -201,9 +190,7 @@ impl Backend {
     }
 
     pub async fn publish_diagnostics(&self, doc: &Doc<'_>) {
-        self.client
-            .publish_diagnostics(doc.meta.uri.clone(), doc.diagnostics().collect(), None)
-            .await;
+        self.client.publish_diagnostics(doc.meta.uri.clone(), lsp_diagnostics(doc), None).await;
     }
 
     pub fn find_file(db: &Database, uri: &Uri) -> Result<FileId> {
@@ -284,7 +271,7 @@ impl LanguageServer for Backend {
         let doc = db.doc(Self::find_file(&db, &params.text_document.uri)?);
 
         // The text only changes when the client applies the edit and says so.
-        let res = doc.format(&params.options);
+        let res = format_edit(&doc, &params.options);
         drop(db);
 
         match res {
@@ -392,41 +379,48 @@ fn workspace_folders(params: &InitializeParams) -> Vec<PathBuf> {
     files.filter_map(|x| x.to_file_path().ok()).collect()
 }
 
+/// What the server has against a document, as a client takes it: each
+/// diagnostic with what says so.
+fn lsp_diagnostics(doc: &Doc<'_>) -> Vec<Diagnostic> {
+    let lsp = |d: doc::Diagnostic| Diagnostic {
+        range: Range::new(doc.pos_at(d.offset), doc.pos_at(d.offset + d.len)),
+        severity: Some(match d.severity {
+            Severity::Error => DiagnosticSeverity::Error,
+            Severity::Warning => DiagnosticSeverity::Warning,
+        }),
+        message: d.msg.to_string().into(),
+        source: Some(
+            match d.source {
+                DeclSource::User => "nvse-lsp",
+                DeclSource::Bundled => "nvse-lsp (bundled declaration)",
+                DeclSource::Override => "nvse-lsp (override)",
+            }
+            .into(),
+        ),
+        ..Default::default()
+    };
+    doc.diagnostics().map(lsp).collect()
+}
+
+/// The edit that formats a document, which a formatted document has none of.
+fn format_edit(
+    doc: &Doc<'_>,
+    opts: &FormattingOptions,
+) -> std::result::Result<Option<TextEdit>, format::FormatError> {
+    let indent = if opts.insert_spaces { Indent::Spaces(opts.tab_size) } else { Indent::Tab };
+    let formatted = doc.format(indent)?;
+    // The edit replaces the whole text, so its end has to be exact: a
+    // client would keep what a shorter range leaves.
+    let range = Range::new(Position::new(0, 0), doc.lines.end());
+
+    Ok(formatted.map(|new_text| TextEdit { range, new_text }))
+}
+
 /// How long a client has to make room for a progress. One that takes longer
 /// is gone or doesn't answer at all, and nothing else ends the wait for it:
 /// the server finishes what it is doing before it exits, also when the
 /// client tells it to or closes its input.
 const PROGRESS_CREATE_TIMEOUT: Duration = Duration::from_secs(1);
-
-/// The extensions of the files that scripts are kept in.
-const SCRIPT_EXTENSIONS: [&str; 3] = ["gek", "geck", "txt"];
-
-fn has_extension(path: &Path, extensions: &[&str]) -> bool {
-    let extension = path.extension().and_then(|x| x.to_str());
-    extension.is_some_and(|x| extensions.iter().any(|y| x.eq_ignore_ascii_case(y)))
-}
-
-/// Whether a file that scripts are kept in has a script in the new syntax.
-/// xNVSE gives a script to the new compiler when its text starts with `name`,
-/// in any case and with nothing before it, which no script in the old syntax
-/// does. A `.txt` file can be anything, like a readme that starts with
-/// `Name: My Mod`, so it also has to go on as a script does: with a word and
-/// a `;`.
-fn is_script(path: &Path, text: &str) -> bool {
-    let Some((name, after_name)) = text.split_at_checked(4) else { return false };
-    if !name.eq_ignore_ascii_case("name") {
-        return false;
-    }
-    if !has_extension(path, &["txt"]) {
-        return true;
-    }
-
-    let word = after_name.trim_start();
-    let after_word = word.trim_start_matches(|x: char| x.is_alphanumeric() || x == '_');
-    word.len() < after_name.len()
-        && after_word.len() < word.len()
-        && after_word.trim_start().starts_with(';')
-}
 
 /// The progress of something the server does, if the client shows it.
 #[derive(Debug)]
@@ -469,14 +463,15 @@ impl AstNotificationParams {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     use tower_lsp_server::gen_lsp_types::{
-        InitializeParams, Uri, WorkspaceFolder, WorkspaceFolders, WorkspaceFoldersInitializeParams,
+        Diagnostic, DiagnosticSeverity, FormattingOptions, InitializeParams, Message, Position,
+        Range, Uri, WorkspaceFolder, WorkspaceFolders, WorkspaceFoldersInitializeParams,
     };
 
-    use super::{SCRIPT_EXTENSIONS, is_script, workspace_folders};
-    use crate::test_support::{Fixture, fixtures};
+    use super::{format_edit, lsp_diagnostics, workspace_folders};
+    use crate::{db::Database, test_support::add_doc};
 
     #[test]
     #[expect(deprecated)]
@@ -515,45 +510,89 @@ mod tests {
         assert_eq!(workspace_folders(&params(Some("vscode-vfs://github/a/b"), None)), paths(&[]));
     }
 
-    #[test]
-    fn a_script_starts_with_name() {
-        for text in ["name a;\nfn () {}", "Name a;", "NAME a", "name"] {
-            assert!(is_script(Path::new("a.gek"), text), "{text:?}");
-            assert!(is_script(Path::new("a.GECK"), text), "{text:?}");
-        }
-
-        // The game gives every one of these to the old compiler.
-        let old = "scn a\nbegin GameMode\nend";
-        for text in ["", "nam", old, "ScriptName a", "// A header.\nname a;", "\nname a;"] {
-            assert!(!is_script(Path::new("a.gek"), text), "{text:?}");
-            assert!(!is_script(Path::new("a.txt"), text), "{text:?}");
-        }
-        assert!(!is_script(Path::new("a.gek"), "\u{feff}name a;"));
+    /// What the client is told of a script: where, how bad, what, and what
+    /// says so.
+    fn published(
+        db: &mut Database,
+        text: &str,
+    ) -> Vec<(Range, DiagnosticSeverity, String, Option<String>)> {
+        let file_id = add_doc(db, "a", text);
+        for _ in db.analyze_workspace() {}
+        let doc = db.doc(file_id);
+        let parts = |x: Diagnostic| {
+            let Message::String(message) = x.message else { panic!("{:?}", x.message) };
+            (x.range, x.severity.expect("no severity"), message, x.source)
+        };
+        lsp_diagnostics(&doc).into_iter().map(parts).collect()
     }
 
     #[test]
-    fn a_script_in_the_old_syntax_is_no_script() {
-        // Whatever the file is that it is kept in.
-        for Fixture { name, text } in fixtures("txt") {
-            for extension in SCRIPT_EXTENSIONS {
-                let path = Path::new(&name).with_extension(extension);
-                assert!(!is_script(&path, &text), "{}", path.display());
-            }
-        }
+    fn a_diagnostic_is_published_with_where_it_is_and_what_says_it() {
+        let at = |line, from, to| Range::new(Position::new(line, from), Position::new(line, to));
+        let (error, warning) = (DiagnosticSeverity::Error, DiagnosticSeverity::Warning);
+        let server = |of: &str| Some(format!("nvse-lsp{of}"));
+
+        // What the parser has, as bad as it says.
+        let text = "name a;\nfn () {\n  int x = 0b1a; ShowMessage(msg, 5.5);\n}";
+        let said = published(&mut Database::new(), text);
+        assert_eq!(said.len(), 2, "{said:?}");
+        let msg = "'0b1a' is the number 1: the compiler reads no more of it".to_string();
+        assert_eq!(said[0], (at(2, 10, 14), warning, msg, server("")));
+        let msg = "parsing error: the duration of a message is a whole number".to_string();
+        assert_eq!(said[1], (at(2, 33, 36), error, msg, server("")));
+
+        // A name that is declared again, and what a script can't have.
+        let said = published(&mut Database::new(), "name a;\nfn () { int count; string count; }");
+        let msg = "Variable with this name already exists in this scope".to_string();
+        assert_eq!(said, [(at(1, 26, 31), error, msg, server(""))]);
+        let said = published(&mut Database::new(), "name a;\nfn () {}\n  GameMode {}");
+        let msg = "Cannot have a function block and an event block in the same script";
+        assert_eq!(said, [(at(2, 2, 10), error, msg.to_string(), server(""))]);
+
+        // What the checker has, as far as what it rests on is to be trusted.
+        let mut db = Database::new();
+        db.load_functions();
+        let text = "name a;\nfn () {\n  string s = 12;\n  Print(34);\n  ar_Append(56, 2);\n}";
+        let said = published(&mut db, text);
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert_eq!((said[0].0, said[0].1, &said[0].3), (at(2, 13, 15), error, &server("")));
+        let bundled = server(" (bundled declaration)");
+        assert_eq!((said[1].0, said[1].1, &said[1].3), (at(3, 8, 10), warning, &bundled));
+        let overridden = server(" (override)");
+        assert_eq!((said[2].0, said[2].1, &said[2].3), (at(4, 12, 14), error, &overridden));
+        assert_eq!(said[0].2, "Cannot convert from 12 to string");
     }
 
     #[test]
-    fn a_text_file_goes_on_as_a_script_does() {
-        // A block type is as good a name as any to the game.
-        for text in ["name a;\nfn () {}", "Name a ;", "name\na;", "name OnSell;", "name счёт_2;"]
-        {
-            assert!(is_script(Path::new("a.txt"), text), "{text:?}");
-            assert!(is_script(Path::new("a.TXT"), text), "{text:?}");
-        }
+    fn the_edit_covers_the_whole_text() {
+        let mut db = Database::new();
+        let file_id = add_doc(&mut db, "test", "name a;\r\nfn () {}   // 🙂!");
 
-        let readmes = ["Name: My Mod", "name of the game: notes", "Names\n", "name—a;"];
-        for text in readmes.into_iter().chain(["names a;", "name a", "name;", "name ;", "name"]) {
-            assert!(!is_script(Path::new("a.txt"), text), "{text:?}");
-        }
+        let opts = FormattingOptions { tab_size: 4, insert_spaces: true, ..Default::default() };
+        let edit = format_edit(&db.doc(file_id), &opts).unwrap().expect("an edit");
+        // The emoji is two UTF-16 units.
+        assert_eq!(edit.range, Range::new(Position::new(0, 0), Position::new(1, 17)));
+        assert_eq!(edit.new_text, "name a;\r\nfn () {} // 🙂!\r\n");
+
+        // A client counts the lines that a `\r` alone ends, and keeps what an
+        // edit that ends on the first one leaves.
+        let file_id = add_doc(&mut db, "test", "name a;\rfn () {}   // c\r\r");
+        let edit = format_edit(&db.doc(file_id), &opts).unwrap().expect("an edit");
+        assert_eq!(edit.range, Range::new(Position::new(0, 0), Position::new(3, 0)));
+        assert_eq!(edit.new_text, "name a;\rfn () {} // c\r");
+    }
+
+    #[test]
+    fn a_document_is_indented_with_what_the_client_asks_for() {
+        let mut db = Database::new();
+        let file_id = add_doc(&mut db, "test", "name a;\n\nfn () {\n\tfoo();\n}\n");
+        let doc = db.doc(file_id);
+
+        // A formatted document has no edit.
+        let tabs = FormattingOptions { tab_size: 4, insert_spaces: false, ..Default::default() };
+        assert_eq!(format_edit(&doc, &tabs), Ok(None));
+        let spaces = FormattingOptions { tab_size: 2, insert_spaces: true, ..Default::default() };
+        let edit = format_edit(&doc, &spaces).unwrap().expect("an edit");
+        assert_eq!(edit.new_text, "name a;\n\nfn () {\n  foo();\n}\n");
     }
 }

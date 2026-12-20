@@ -11,7 +11,7 @@ use crate::{
     hir::{self, Expr, HirNode, decl::DeclSource, ty::Symbol},
     lexer::ends_line,
     syntax_node::Node,
-    tree_builder,
+    tree_builder::{self, Severity},
 };
 
 #[derive(Debug)]
@@ -28,55 +28,61 @@ impl Deref for Doc<'_> {
     }
 }
 
-impl Doc<'_> {
-    pub fn diagnostics<'a>(&'a self) -> impl Iterator<Item = Diagnostic> + 'a {
-        let range = |offset, len| Range::new(self.pos_at(offset), self.pos_at(offset + len));
+/// What the server has against a part of a script, for whoever shows it: a
+/// client, or a terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Diagnostic<'a> {
+    pub offset: u32,
+    pub len: u32,
+    pub severity: Severity,
+    pub msg: &'a str,
+    /// The least trusted declaration that it rests on, which is the script
+    /// itself for all that isn't of its types.
+    pub source: DeclSource,
+}
 
-        let syntax = self.meta.diagnostics.iter().map(move |d| Diagnostic {
-            range: range(d.offset, d.len),
-            severity: Some(d.severity),
-            message: d.msg.clone().into(),
-            source: Some("nvse-lsp".into()),
-            ..Default::default()
-        });
+impl Doc<'_> {
+    pub fn diagnostics(&self) -> impl Iterator<Item = Diagnostic<'_>> {
+        let error = |offset, len, msg| Diagnostic {
+            offset,
+            len,
+            severity: Severity::Error,
+            msg,
+            source: DeclSource::User,
+        };
+
         let redeclarations = self.script_db.redeclarations.iter().map(move |name| {
             let node = name.lookup(&self.script_db).node.syntax();
-            Diagnostic {
-                range: range(node.offset, node.end() - node.offset),
-                severity: Some(DiagnosticSeverity::Error),
-                message: "Variable with this name already exists in this scope".into(),
-                source: Some("nvse-lsp".into()),
-                ..Default::default()
-            }
+            let msg = "Variable with this name already exists in this scope";
+            error(node.offset, node.end() - node.offset, msg)
         });
-        let items = self.script_db.item_errors.iter().map(move |d| Diagnostic {
-            range: range(d.offset, d.len),
-            severity: Some(DiagnosticSeverity::Error),
-            message: d.msg.into(),
-            source: Some("nvse-lsp".into()),
-            ..Default::default()
-        });
-        let types = self.type_diagnostics.iter().map(move |d| Diagnostic {
-            range: range(d.offset, d.len),
-            severity: Some(match d.source {
-                _ if d.is_warning => DiagnosticSeverity::Warning,
-                DeclSource::User | DeclSource::Override => DiagnosticSeverity::Error,
+        let items = self.script_db.item_errors.iter().map(move |d| error(d.offset, d.len, d.msg));
+        let types = self.type_diagnostics.iter().map(|d| Diagnostic {
+            offset: d.offset,
+            len: d.len,
+            severity: match d.source {
+                _ if d.is_warning => Severity::Warning,
+                DeclSource::User | DeclSource::Override => Severity::Error,
                 // The bundled declarations have known mistakes.
-                DeclSource::Bundled => DiagnosticSeverity::Warning,
-            }),
-            message: d.msg.clone().into(),
-            source: Some(
-                match d.source {
-                    DeclSource::User => "nvse-lsp",
-                    DeclSource::Bundled => "nvse-lsp (bundled declaration)",
-                    DeclSource::Override => "nvse-lsp (override)",
-                }
-                .into(),
-            ),
-            ..Default::default()
+                DeclSource::Bundled => Severity::Warning,
+            },
+            msg: &d.msg,
+            source: d.source,
         });
 
-        syntax.chain(redeclarations).chain(items).chain(types)
+        self.syntax_diagnostics().chain(redeclarations).chain(items).chain(types)
+    }
+
+    /// What the parser has against the script. An error of these is what a
+    /// script isn't formatted for.
+    pub fn syntax_diagnostics(&self) -> impl Iterator<Item = Diagnostic<'_>> {
+        self.meta.diagnostics.iter().map(|d| Diagnostic {
+            offset: d.offset,
+            len: d.len,
+            severity: d.severity,
+            msg: &d.msg,
+            source: DeclSource::User,
+        })
     }
 
     pub fn resolve(&self, node: HirNode) -> Option<Symbol> {
@@ -269,11 +275,25 @@ impl LineIndex {
     /// past it.
     pub fn pos_at(&self, offset: u32) -> Position {
         let offset = offset.min(self.len);
-        let line = self.starts.partition_point(|x| *x <= offset) - 1;
-        let start = self.starts[line];
-        let wide = self.wide_before(offset) - self.wide_before(start);
+        let (line, column) = self.line_col_at(offset);
+        let wide = self.wide_before(offset) - self.wide_before(offset - column);
 
-        Position { line: line as u32, character: offset - start + wide as u32 }
+        Position { line, character: column + wide as u32 }
+    }
+
+    /// The line of an offset, and the characters of the line that are before
+    /// it. An offset past the end of the text is the end.
+    pub fn line_col_at(&self, offset: u32) -> (u32, u32) {
+        let offset = offset.min(self.len);
+        let line = self.starts.partition_point(|x| *x <= offset) - 1;
+
+        (line as u32, offset - self.starts[line])
+    }
+
+    /// The offset that a line starts at, which for a line past the last one
+    /// is the end of the text.
+    pub fn line_start(&self, line: u32) -> u32 {
+        self.starts.get(line as usize).copied().unwrap_or(self.len)
     }
 
     /// The position of the end of the text.
@@ -340,16 +360,15 @@ fn fold_drive(mut path: String) -> String {
 
 #[cfg(test)]
 mod tests {
-    use tower_lsp_server::gen_lsp_types::{
-        Diagnostic, DiagnosticSeverity, Message, Position, Range,
-    };
+    use tower_lsp_server::gen_lsp_types::Position;
 
-    use super::{LineIndex, fold_drive};
+    use super::{Diagnostic, LineIndex, fold_drive};
     use crate::{
         db::Database,
         game_data::FormType,
         hir::ty::{Symbol, Ty},
         test_support::add_doc,
+        tree_builder::Severity,
     };
 
     #[test]
@@ -358,32 +377,17 @@ mod tests {
         let file_id = add_doc(&mut db, "a", "name a;\nfn () { int x; string x; }");
         for _ in db.analyze_workspace() {}
 
-        let diagnostics = db.doc(file_id).diagnostics().collect::<Vec<_>>();
+        let doc = db.doc(file_id);
+        let diagnostics = doc.diagnostics().collect::<Vec<_>>();
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
         let diagnostic = &diagnostics[0];
-        let message = "Variable with this name already exists in this scope";
-        assert_eq!(diagnostic.message, message.into());
-        assert_eq!(diagnostic.severity, Some(DiagnosticSeverity::Error));
-        assert_eq!(diagnostic.range, Range::new(Position::new(1, 22), Position::new(1, 23)));
+        assert_eq!(diagnostic.msg, "Variable with this name already exists in this scope");
+        assert_eq!(diagnostic.severity, Severity::Error);
+        // The second `x`.
+        assert_eq!((diagnostic.offset, diagnostic.len), (30, 1));
 
         // The file still parses, which is what it takes to format it.
         assert!(db[file_id].meta.diagnostics.is_empty());
-    }
-
-    /// What the client is told of a script: where, how bad, what, and what
-    /// says so.
-    fn published(
-        db: &mut Database,
-        text: &str,
-    ) -> Vec<(Range, DiagnosticSeverity, String, Option<String>)> {
-        let file_id = add_doc(db, "a", text);
-        for _ in db.analyze_workspace() {}
-        let doc = db.doc(file_id);
-        let parts = |x: Diagnostic| {
-            let Message::String(message) = x.message else { panic!("{:?}", x.message) };
-            (x.range, x.severity.expect("no severity"), message, x.source)
-        };
-        doc.diagnostics().map(parts).collect()
     }
 
     #[test]
@@ -402,43 +406,6 @@ mod tests {
         assert_eq!(symbol(31), Some(Symbol::Form("GetSelf".into())));
     }
 
-    #[test]
-    fn a_diagnostic_is_published_with_where_it_is_and_what_says_it() {
-        let at = |line, from, to| Range::new(Position::new(line, from), Position::new(line, to));
-        let (error, warning) = (DiagnosticSeverity::Error, DiagnosticSeverity::Warning);
-        let server = |of: &str| Some(format!("nvse-lsp{of}"));
-
-        // What the parser has, as bad as it says.
-        let text = "name a;\nfn () {\n  int x = 0b1a; ShowMessage(msg, 5.5);\n}";
-        let said = published(&mut Database::new(), text);
-        assert_eq!(said.len(), 2, "{said:?}");
-        let msg = "'0b1a' is the number 1: the compiler reads no more of it".to_string();
-        assert_eq!(said[0], (at(2, 10, 14), warning, msg, server("")));
-        let msg = "parsing error: the duration of a message is a whole number".to_string();
-        assert_eq!(said[1], (at(2, 33, 36), error, msg, server("")));
-
-        // A name that is declared again, and what a script can't have.
-        let said = published(&mut Database::new(), "name a;\nfn () { int count; string count; }");
-        let msg = "Variable with this name already exists in this scope".to_string();
-        assert_eq!(said, [(at(1, 26, 31), error, msg, server(""))]);
-        let said = published(&mut Database::new(), "name a;\nfn () {}\n  GameMode {}");
-        let msg = "Cannot have a function block and an event block in the same script";
-        assert_eq!(said, [(at(2, 2, 10), error, msg.to_string(), server(""))]);
-
-        // What the checker has, as far as what it rests on is to be trusted.
-        let mut db = Database::new();
-        db.load_functions();
-        let text = "name a;\nfn () {\n  string s = 12;\n  Print(34);\n  ar_Append(56, 2);\n}";
-        let said = published(&mut db, text);
-        assert_eq!(said.len(), 3, "{said:?}");
-        assert_eq!((said[0].0, said[0].1, &said[0].3), (at(2, 13, 15), error, &server("")));
-        let bundled = server(" (bundled declaration)");
-        assert_eq!((said[1].0, said[1].1, &said[1].3), (at(3, 8, 10), warning, &bundled));
-        let overridden = server(" (override)");
-        assert_eq!((said[2].0, said[2].1, &said[2].3), (at(4, 12, 14), error, &overridden));
-        assert_eq!(said[0].2, "Cannot convert from 12 to string");
-    }
-
     /// What the server says of a script that parses, and the line of each.
     fn item_errors(text: &str) -> Vec<(u32, String)> {
         let mut db = Database::new();
@@ -446,12 +413,11 @@ mod tests {
         for _ in db.analyze_workspace() {}
         assert!(db[file_id].meta.diagnostics.is_empty());
 
-        let line = |x: Diagnostic| {
-            assert_eq!(x.severity, Some(DiagnosticSeverity::Error));
-            let Message::String(message) = x.message else { panic!("{:?}", x.message) };
-            (x.range.start.line, message)
-        };
         let doc = db.doc(file_id);
+        let line = |x: Diagnostic| {
+            assert_eq!(x.severity, Severity::Error);
+            (doc.pos_at(x.offset).line, x.msg.to_string())
+        };
         doc.diagnostics().map(line).collect()
     }
 
@@ -572,6 +538,20 @@ mod tests {
         // A column past a line that a `\r` ends is the `\r`.
         assert_eq!(lines.offset_at(Position::new(0, 9)), 1);
         assert_eq!(lines.offset_at(Position::new(4, 9)), 9);
+    }
+
+    #[test]
+    fn a_column_of_a_line_counts_characters() {
+        // Where the column of a position counts what a client counts.
+        let lines = LineIndex::new("a😀b\r\n😀c");
+
+        assert_eq!(lines.line_col_at(2), (0, 2));
+        assert_eq!(lines.pos_at(2), Position::new(0, 3));
+        assert_eq!(lines.line_col_at(6), (1, 1));
+        assert_eq!(lines.pos_at(6), Position::new(1, 2));
+        // Past the end of the text is its end.
+        assert_eq!(lines.line_col_at(99), (1, 2));
+        assert_eq!([0, 1, 2, 99].map(|x| lines.line_start(x)), [0, 5, 7, 7]);
     }
 
     #[test]

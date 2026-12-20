@@ -262,11 +262,11 @@ fn nothing_is_assigned_to_a_script() {
     // a warning.
     let mut db = Database::new();
     add_doc(&mut db, "b", "name b; fn () {}");
-    let other = (DiagnosticSeverity::Warning, msg("b", "a script"));
+    let other = (Severity::Warning, msg("b", "a script"));
     let said = published(&mut db, &in_fn("b = 1; b++; b(); ref v = b;"));
     assert_eq!(said, [other.clone(), other]);
     let said = published(&mut db, &in_fn("a = 1; a -= 1; a++;"));
-    assert_eq!(said, [(); 3].map(|()| (DiagnosticSeverity::Warning, own.clone())));
+    assert_eq!(said, [(); 3].map(|()| (Severity::Warning, own.clone())));
 
     // A form of the name might be a global variable, which the name is then.
     let mut db = Database::new();

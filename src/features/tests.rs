@@ -1,10 +1,11 @@
 use std::thread;
 
-use tower_lsp_server::gen_lsp_types::{FormattingOptions, Position};
+use tower_lsp_server::gen_lsp_types::Position;
 
 use crate::{
     STACK_SIZE,
     db::Database,
+    features::format::Indent,
     parser::Parser,
     test_support::{Fixture, add_doc, fixtures, nested_scripts},
     tree_builder::parse_str,
@@ -20,8 +21,7 @@ fn open(text: &str) {
 
     let _ = doc.diagnostics().count();
     let _ = doc.semantic_tokens();
-    let _ =
-        doc.format(&FormattingOptions { tab_size: 4, insert_spaces: true, ..Default::default() });
+    let _ = doc.format(Indent::Spaces(4));
 
     let end = doc.pos_at(text.chars().count() as u32);
     for character in [end.character, end.character.saturating_sub(1)] {

@@ -1,9 +1,10 @@
 use std::{cell::Cell, mem};
 
-use tower_lsp_server::gen_lsp_types::DiagnosticSeverity;
-
 use self::other::script;
-use crate::syntax_node::{NodeKind, TokenKind};
+use crate::{
+    syntax_node::{NodeKind, TokenKind},
+    tree_builder::Severity,
+};
 
 mod expression;
 mod other;
@@ -41,9 +42,7 @@ pub fn takes_last(input: Input, len: usize) -> bool {
         match event {
             Event::Start(kind, _) => open.push(*kind),
             Event::Finish => _ = open.pop(),
-            Event::Diagnostic(_, DiagnosticSeverity::Error, _)
-                if seen_at.is_some_and(|x| i >= x) =>
-            {
+            Event::Diagnostic(_, Severity::Error, _) if seen_at.is_some_and(|x| i >= x) => {
                 return false;
             }
             Event::Diagnostic(..) => (),
@@ -264,21 +263,13 @@ impl Parser {
 
     #[expect(dead_code)]
     pub fn warn_and_next(&mut self, msg: &str) {
-        self.push_event(Event::Diagnostic(
-            msg.into(),
-            DiagnosticSeverity::Warning,
-            DiagnosticAt::Token,
-        ));
+        self.push_event(Event::Diagnostic(msg.into(), Severity::Warning, DiagnosticAt::Token));
         self.next_any();
     }
 
     #[expect(dead_code)]
     pub fn warn(&mut self, msg: &str) {
-        self.push_event(Event::Diagnostic(
-            msg.into(),
-            DiagnosticSeverity::Warning,
-            DiagnosticAt::Gap,
-        ));
+        self.push_event(Event::Diagnostic(msg.into(), Severity::Warning, DiagnosticAt::Gap));
     }
 
     /// An error for what is missing where the parser is.
@@ -298,11 +289,7 @@ impl Parser {
         if self.gave_up {
             return;
         }
-        self.push_event(Event::Diagnostic(
-            format!("parsing error: {msg}"),
-            DiagnosticSeverity::Error,
-            at,
-        ));
+        self.push_event(Event::Diagnostic(format!("parsing error: {msg}"), Severity::Error, at));
     }
 
     /// Advance and return `true` if the current token is `kind`, otherwise emit
@@ -462,7 +449,7 @@ impl Marker {
 #[derive(Debug, Clone)]
 pub enum Event {
     Start(NodeKind, Option<usize>),
-    Diagnostic(String, DiagnosticSeverity, DiagnosticAt),
+    Diagnostic(String, Severity, DiagnosticAt),
     Token(TokenKind),
     Finish,
 }

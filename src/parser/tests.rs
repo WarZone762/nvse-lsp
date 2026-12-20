@@ -1,14 +1,12 @@
 use std::fs;
 
-use tower_lsp_server::gen_lsp_types::DiagnosticSeverity;
-
 use super::Parser;
 use crate::{
     ast::AstNode,
     doc::LineIndex,
     syntax_node::{BLOCK_TYPES, Node, NodeKind, NodeOrToken, TokenKind},
     test_support::{in_fn, nested_scripts},
-    tree_builder::{Diagnostic, generate_ast, parse_str},
+    tree_builder::{Diagnostic, Severity, generate_ast, parse_str},
 };
 
 /// The tree of every script of `test_data/new_compiler` is the one in the
@@ -54,7 +52,7 @@ fn a_broken_script_parses_into_the_errors_and_the_tree_next_to_it() {
     insta::glob!("../../test_data/errors", "**/*.gek", |path| {
         let text = fs::read_to_string(path).expect("failed to read the script");
         let (script, diagnostics) = parse_str(&text);
-        let is_error = |x: &Diagnostic| x.severity == DiagnosticSeverity::Error;
+        let is_error = |x: &Diagnostic| x.severity == Severity::Error;
         assert!(diagnostics.iter().any(is_error), "{path:?} parses");
 
         let tokens = script.syntax().leaves().map(|x| x.text(&text)).collect::<String>();
@@ -653,7 +651,7 @@ fn an_interpolation_has_no_brace() {
 /// has, and each is of a crash of the compiler.
 fn script_crashes(text: &str) -> Vec<String> {
     let cover = |x: Diagnostic| {
-        assert_eq!(x.severity, DiagnosticSeverity::Warning, "{}", x.msg);
+        assert_eq!(x.severity, Severity::Warning, "{}", x.msg);
         assert!(x.msg.starts_with("xNVSE's compiler crashes on "), "{}", x.msg);
         text.chars().skip(x.offset as usize).take(x.len as usize).collect()
     };
@@ -710,7 +708,7 @@ fn a_number_that_crashes_the_compiler_says_why() {
     let why = |stmts: &str| {
         let (_, diagnostics) = parse_str(&in_fn(stmts));
         let said = diagnostics.into_iter().map(|x| {
-            assert_eq!(x.severity, DiagnosticSeverity::Warning, "{}", x.msg);
+            assert_eq!(x.severity, Severity::Warning, "{}", x.msg);
             let why = x.msg.strip_prefix("xNVSE's compiler crashes on ");
             why.unwrap_or_else(|| panic!("{}", x.msg)).to_string()
         });
@@ -763,7 +761,7 @@ fn a_binary_number_has_its_prefix_in_lower_case() {
     };
 
     let msg = "'0B101' is the number 0: a binary number starts with '0b', in lower case";
-    assert_eq!(warnings("x = 0B101;"), [(DiagnosticSeverity::Warning, msg.into())]);
+    assert_eq!(warnings("x = 0B101;"), [(Severity::Warning, msg.into())]);
     assert_eq!(warnings("x = 0b101 + 0x0B1 + 0xAbC + 007 + 1.5;"), []);
 }
 
@@ -772,7 +770,7 @@ fn a_number_is_as_far_as_the_compiler_reads_it() {
     let read = |stmts: &str| {
         let (_, diagnostics) = parse_str(&in_fn(stmts));
         let said = diagnostics.into_iter().map(|x| {
-            assert_eq!(x.severity, DiagnosticSeverity::Warning, "{}", x.msg);
+            assert_eq!(x.severity, Severity::Warning, "{}", x.msg);
             let rest = ": the compiler reads no more of it";
             x.msg.strip_suffix(rest).unwrap_or_else(|| panic!("{}", x.msg)).to_string()
         });
@@ -816,7 +814,7 @@ fn the_compiler_rejects_before_it_crashes() {
     ] {
         let (_, diagnostics) = parse_str(&in_fn(stmts));
         assert!(!diagnostics.is_empty(), "{stmts}");
-        let is_error = |x: &Diagnostic| x.severity == DiagnosticSeverity::Error;
+        let is_error = |x: &Diagnostic| x.severity == Severity::Error;
         assert!(diagnostics.iter().all(is_error), "{stmts}: {diagnostics:?}");
     }
 }

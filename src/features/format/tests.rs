@@ -1,7 +1,5 @@
 use std::fs;
 
-use tower_lsp_server::gen_lsp_types::FormattingOptions;
-
 use super::*;
 use crate::{
     db::Database,
@@ -12,16 +10,15 @@ use crate::{
 /// Whether a text has what the formatter leaves a file alone for. A warning
 /// is none of that: the tree of a file that has one is whole.
 fn has_errors(text: &str) -> bool {
-    parse_str(text).1.iter().any(|x| x.severity == DiagnosticSeverity::Error)
+    parse_str(text).1.iter().any(|x| x.severity == Severity::Error)
 }
 
 fn try_format(text: &str) -> Result<String, FormatError> {
     let mut db = Database::new();
     let file_id = add_doc(&mut db, "test", text);
 
-    let opts = FormattingOptions { tab_size: 4, insert_spaces: true, ..Default::default() };
-    let edit = db.doc(file_id).format(&opts)?;
-    Ok(edit.map(|x| x.new_text).unwrap_or_else(|| text.into()))
+    let formatted = db.doc(file_id).format(Indent::Spaces(4))?;
+    Ok(formatted.unwrap_or_else(|| text.into()))
 }
 
 fn format(text: &str) -> String {
@@ -414,34 +411,13 @@ fn files_end_with_one_line_break() {
 }
 
 #[test]
-fn formatted_files_need_no_edit() {
+fn formatted_files_have_no_other_text() {
     let mut db = Database::new();
     let file_id = add_doc(&mut db, "test", "name a;\n\nfn () {\n\tfoo();\n}\n");
 
-    let tabs = FormattingOptions { tab_size: 4, insert_spaces: false, ..Default::default() };
-    assert_eq!(db.doc(file_id).format(&tabs), Ok(None));
-    let spaces = FormattingOptions { tab_size: 2, insert_spaces: true, ..Default::default() };
-    let edit = db.doc(file_id).format(&spaces).unwrap().expect("an edit");
-    assert_eq!(edit.new_text, "name a;\n\nfn () {\n  foo();\n}\n");
-}
-
-#[test]
-fn the_edit_covers_the_whole_text() {
-    let mut db = Database::new();
-    let file_id = add_doc(&mut db, "test", "name a;\r\nfn () {}   // 🙂!");
-
-    let opts = FormattingOptions { tab_size: 4, insert_spaces: true, ..Default::default() };
-    let edit = db.doc(file_id).format(&opts).unwrap().expect("an edit");
-    // The emoji is two UTF-16 units.
-    assert_eq!(edit.range, Range::new(Position::new(0, 0), Position::new(1, 17)));
-    assert_eq!(edit.new_text, "name a;\r\nfn () {} // 🙂!\r\n");
-
-    // A client counts the lines that a `\r` alone ends, and keeps what an
-    // edit that ends on the first one leaves.
-    let file_id = add_doc(&mut db, "test", "name a;\rfn () {}   // c\r\r");
-    let edit = db.doc(file_id).format(&opts).unwrap().expect("an edit");
-    assert_eq!(edit.range, Range::new(Position::new(0, 0), Position::new(3, 0)));
-    assert_eq!(edit.new_text, "name a;\rfn () {} // c\r");
+    assert_eq!(db.doc(file_id).format(Indent::Tab), Ok(None));
+    let formatted = db.doc(file_id).format(Indent::Spaces(2)).unwrap().expect("another text");
+    assert_eq!(formatted, "name a;\n\nfn () {\n  foo();\n}\n");
 }
 
 #[test]

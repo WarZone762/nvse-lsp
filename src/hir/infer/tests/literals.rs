@@ -109,5 +109,5 @@ fn a_number_without_a_dot_is_32_bits() {
     assert_eq!(said("ShowMessage(msg, foo(4294967296));"), [most]);
 
     let said = published(&mut Database::new(), &in_fn("x = 4294967296;"));
-    assert_eq!(said, [(DiagnosticSeverity::Error, most.to_string())]);
+    assert_eq!(said, [(Severity::Error, most.to_string())]);
 }

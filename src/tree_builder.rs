@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use itertools::Itertools;
-use tower_lsp_server::gen_lsp_types::DiagnosticSeverity;
 
 use crate::{
     ast::{self, AstNode},
@@ -28,7 +27,7 @@ pub fn parse_str(string: &str) -> (ast::Script, Vec<Diagnostic>) {
     // are the reason for: a string that ends with its line has things open.
     let lexed = lexer.into_errors().into_iter().map(|x| Diagnostic {
         msg: format!("parsing error: {}", x.msg),
-        severity: DiagnosticSeverity::Error,
+        severity: Severity::Error,
         offset: x.offset,
         len: x.len,
     });
@@ -180,7 +179,7 @@ impl TriviaBuilder {
         }
     }
 
-    fn diagnostic(&mut self, msg: String, severity: DiagnosticSeverity, at: DiagnosticAt) {
+    fn diagnostic(&mut self, msg: String, severity: Severity, at: DiagnosticAt) {
         let rest = self.tokens.get(self.token_pos..).unwrap_or_default();
         // The token that the parser is at comes after the trivia that isn't
         // in the tree yet. The end of the file has none, and a diagnostic for
@@ -225,10 +224,20 @@ fn is_trivia(kind: TokenKind) -> bool {
     matches!(kind, TokenKind::WHITESPACE | TokenKind::COMMENT)
 }
 
+/// How bad what the server has against a script is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    /// What doesn't compile, or never works where it runs.
+    Error,
+    /// What works as something else than it reads as, or rests on what
+    /// isn't to be trusted.
+    Warning,
+}
+
 #[derive(Debug)]
 pub struct Diagnostic {
     pub msg: String,
-    pub severity: DiagnosticSeverity,
+    pub severity: Severity,
     pub offset: u32,
     pub len: u32,
 }

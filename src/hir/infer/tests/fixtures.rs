@@ -45,10 +45,7 @@ fn the_fixtures_have_no_other_diagnostics() {
         .flat_map(|(file_id, name)| {
             let doc = db.doc(*file_id);
             doc.diagnostics()
-                .map(|x| {
-                    let Message::String(msg) = x.message else { panic!("{:?}", x.message) };
-                    (name.clone(), x.range.start.line + 1, msg)
-                })
+                .map(|x| (name.clone(), doc.pos_at(x.offset).line + 1, x.msg.to_string()))
                 .collect::<Vec<_>>()
         })
         .map(|(name, line, msg)| format!("{name}:{line}: {msg}"))
