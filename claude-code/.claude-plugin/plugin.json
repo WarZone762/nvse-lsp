@@ -1,0 +1,19 @@
+{
+    "name": "nvse-lsp",
+    "description": "Language server for the new xNVSE scripting language of Fallout: New Vegas",
+    "version": "0.1.0",
+    "author": {
+        "name": "WarZone762"
+    },
+    "repository": "https://github.com/WarZone762/nvse-lsp",
+    "license": "MIT",
+    "lspServers": {
+        "nvse-lsp": {
+            "command": "nvse-lsp",
+            "extensionToLanguage": {
+                ".gek": "nvsescript",
+                ".geck": "nvsescript"
+            }
+        }
+    }
+}

@@ -1,0 +1,15 @@
+{
+    "name": "nvse-lsp",
+    "description": "The Claude Code plugin of nvse-lsp, the language server for the new xNVSE scripting language",
+    "owner": {
+        "name": "WarZone762"
+    },
+    "plugins": [
+        {
+            "name": "nvse-lsp",
+            "source": "./claude-code",
+            "description": "Language server for the new xNVSE scripting language of Fallout: New Vegas",
+            "category": "development"
+        }
+    ]
+}
