@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{iter, sync::Arc};
 
 use super::{
     ExprId, FileId, NameId,
@@ -122,6 +122,22 @@ pub enum Constraint {
     /// call is not there at another. Any other variable holds what was
     /// stored in it whichever call reads it.
     Private(TvRoot),
+}
+
+impl Constraint {
+    /// The roots of the type variables that the constraint names. They are
+    /// all that it is between: what it says of a type variable gets to the
+    /// parts of that one, and to no other root.
+    pub fn roots(&self) -> impl Iterator<Item = &TvRoot> {
+        let (first, second) = match self {
+            Self::Lower(_, tv) | Self::Upper(tv, _) => (&tv.root, None),
+            Self::Sub(from, to) | Self::StoredInRef(from, to) | Self::Inst(from, to) => {
+                (&from.root, Some(&to.root))
+            }
+            Self::Private(root) => (root, None),
+        };
+        iter::once(first).chain(second)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

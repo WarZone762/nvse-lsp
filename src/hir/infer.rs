@@ -1,5 +1,6 @@
 use std::{
     borrow::Cow,
+    cell::RefCell,
     collections::{HashMap, HashSet},
     mem,
     rc::Rc,
@@ -43,6 +44,9 @@ struct InferCtx<'a> {
     inferred: HashMap<ExprId, ExprTy>,
     constraints: Vec<Constraint>,
     unknowns: HashSet<String>,
+    /// The global names that the file looks up, by their keys: see
+    /// [`Self::global`].
+    lookups: RefCell<HashSet<String>>,
     diagnostics: Vec<TypeDiagnostic>,
     fn_bodies: Vec<FnBody>,
     env: Env,
@@ -220,6 +224,7 @@ impl<'a> InferCtx<'a> {
             inferred: HashMap::new(),
             constraints: vec![],
             unknowns: HashSet::new(),
+            lookups: RefCell::default(),
             diagnostics: vec![],
             fn_bodies: vec![],
             env: Env::default(),
@@ -372,7 +377,7 @@ impl<'a> InferCtx<'a> {
         let Expr::NameRef(name_ref) = param.lookup(self.script_db) else { return };
         let db = self.doc.db;
         let name = &name_ref.name;
-        if let Some(Global::Script(..) | Global::Form(_)) = db.global(name, NamePos::Value) {
+        if let Some(Global::Script(..) | Global::Form(_)) = self.global(name, NamePos::Value) {
             return;
         }
 
@@ -1125,7 +1130,7 @@ impl<'a> InferCtx<'a> {
     /// other one is not known here.
     fn static_form(&self, name: &NameRef) -> Option<(StaticTy, DeclSource)> {
         let db = self.doc.db;
-        let Global::Form(form) = db.global(&name.name, NamePos::Value)? else { return None };
+        let Global::Form(form) = self.global(&name.name, NamePos::Value)? else { return None };
         (!db[form.source].is_plugin).then_some((StaticTy::Form, DeclSource::Override))
     }
 
@@ -1222,7 +1227,7 @@ impl<'a> InferCtx<'a> {
             },
             _ => return None,
         };
-        let command = match db.global(&name.name, pos)? {
+        let command = match self.global(&name.name, pos)? {
             Global::Command(x) => x,
             // A script is called for anything. Where it is not loaded, the
             // name is of a command that has it, if there is one.
@@ -1266,7 +1271,7 @@ impl<'a> InferCtx<'a> {
             _ => return None,
         };
 
-        let Global::Command(command) = self.doc.db.global(&name.name, pos)? else { return None };
+        let Global::Command(command) = self.global(&name.name, pos)? else { return None };
         let callee = command.decl.callee?;
         match node.args.get(callee.index)?.lookup(script_db) {
             Expr::NameRef(x) if x.decl.is_some() => {
@@ -1679,7 +1684,7 @@ impl<'a> InferCtx<'a> {
 
     /// The command that a call runs, if that is what the name it calls is.
     fn declared_fn(&self, name_ref: &NameRef, pos: NamePos) -> Option<FnDeclRef> {
-        match self.doc.db.global(&name_ref.name, pos)? {
+        match self.global(&name_ref.name, pos)? {
             Global::Command(x) => Some(x.decl.clone()),
             Global::Script(..) | Global::Form(_) | Global::Unknown(_) => None,
         }
@@ -2313,7 +2318,7 @@ impl<'a> InferCtx<'a> {
     fn assigned_script(&mut self, target: ExprId) -> bool {
         let Expr::NameRef(name_ref) = target.lookup(self.script_db) else { return false };
         let db = self.doc.db;
-        let file_id = match db.global(&name_ref.name, NamePos::Value) {
+        let file_id = match self.global(&name_ref.name, NamePos::Value) {
             Some(Global::Script(file_id, _)) if name_ref.decl.is_none() => file_id,
             _ => return false,
         };
@@ -2973,13 +2978,25 @@ impl<'a> InferCtx<'a> {
 
     fn global_binding(&mut self, name_ref: &NameRef, pos: NamePos) -> NameBinding {
         let db = self.doc.db;
-        match db.global(&name_ref.name, pos) {
+        match self.global(&name_ref.name, pos) {
             Some(Global::Command(x)) => NameBinding::Fn(x.decl.clone()),
             Some(Global::Script(file_id, _)) => NameBinding::Script(file_id),
             Some(Global::Form(x)) if db[x.source].is_plugin => NameBinding::PluginForm,
             Some(Global::Form(x)) => NameBinding::Declared(x.ty.clone()),
             Some(Global::Unknown(_)) | None => self.unknown(name_ref),
         }
+    }
+
+    /// What a global name is where the file has it. All that the file knows
+    /// of another one comes from here, and the names say what the file is
+    /// analyzed again for: a script that takes one of them, gives it up, or
+    /// is declared as something else.
+    fn global(&self, name: &str, pos: NamePos) -> Option<Global<'a>> {
+        let key = fold_name(name);
+        let global = self.doc.db.global_of(&key, pos);
+        self.lookups.borrow_mut().insert(key);
+
+        global
     }
 
     fn unknown(&mut self, name_ref: &NameRef) -> NameBinding {
@@ -3062,6 +3079,7 @@ impl<'a> InferCtx<'a> {
             name_types: self.declared,
             constraints: self.constraints,
             unknowns: self.unknowns,
+            lookups: self.lookups.into_inner(),
             diagnostics: self.diagnostics,
         }
     }
@@ -3145,11 +3163,6 @@ impl Doc<'_> {
             }),
             _ => expr_ty.tv.clone(),
         }
-    }
-
-    pub fn script_decl(&self) -> Option<(String, Ty)> {
-        let name = self.hir.name?.lookup(&self.script_db).name.as_str();
-        Some((fold_name(name), self.script_ty()))
     }
 
     pub fn script_ty(&self) -> Ty {
@@ -3345,6 +3358,7 @@ pub struct InferResult {
     name_types: HashMap<NameId, Ty>,
     constraints: Vec<Constraint>,
     unknowns: HashSet<String>,
+    lookups: HashSet<String>,
     diagnostics: Vec<TypeDiagnostic>,
 }
 
@@ -3368,6 +3382,7 @@ impl InferResult {
         file_data.types = self.inferred_types;
         file_data.name_types = self.name_types;
         file_data.constraints = self.constraints;
+        file_data.lookups = self.lookups;
         file_data.type_diagnostics = self.diagnostics;
         db.set_file_unknowns(file_id, self.unknowns);
     }

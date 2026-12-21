@@ -1,5 +1,9 @@
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 
+mod groups;
+
+pub use groups::Solution;
+
 use super::{
     constraint::{Constraint, TvProj, TvRoot, TyVar},
     ty::{Caseless, FunctionSignature, Param, Ty},
@@ -13,8 +17,9 @@ pub struct ResolvedTy {
     pub conflict: bool,
 }
 
+/// What a set of constraints leaves of the type variables that it names.
 #[derive(Debug, Default)]
-pub struct Solution {
+struct Solved {
     ids: HashMap<TyVar, usize>,
     nodes: Vec<SolvedTy>,
 }
@@ -31,7 +36,7 @@ struct SolvedTy {
     children: Vec<(TvProj, usize)>,
 }
 
-pub fn solve<'a>(constraints: impl Iterator<Item = &'a Constraint>) -> Solution {
+fn solve<'a>(constraints: impl Iterator<Item = &'a Constraint>) -> Solved {
     let mut graph = Graph::default();
     for constraint in constraints {
         graph.add(constraint);
@@ -396,7 +401,7 @@ impl Graph {
         }
     }
 
-    fn solve(mut self) -> Solution {
+    fn solve(mut self) -> Solved {
         self.link_all();
         let shared = self.tvs.iter().map(|x| self.is_shared(x)).collect::<Vec<_>>();
         self.summarize(&shared);
@@ -431,15 +436,158 @@ impl Graph {
         let numeric = Ty::number().union(&Ty::bool_());
         let holds_number =
             lower.iter().map(|x| x.keys().any(|x| x.overlaps(&numeric))).collect::<Vec<_>>();
+
+        let uses = self.uses(&shared, &holds_number);
+        #[cfg(test)]
+        for (id, each) in self.uses_of_each(&shared, &holds_number).iter().enumerate() {
+            let tally = uses.of[id].map(|x| &uses.tallies[x]);
+            assert_eq!(tally.filter(|x| !x.is_empty()), Some(each).filter(|x| !x.is_empty()));
+        }
+        let uppers = uses.tallies.iter().map(upper_bound).collect::<Vec<_>>();
+
+        let none = Ty::none();
+        let nodes = self
+            .children
+            .into_iter()
+            .zip(lower.iter().zip(&uses.of))
+            .map(|(children, (lower, uses))| {
+                let lower = lower_bound(lower);
+                let upper = uses.map_or(Ty::Any, |x| uppers[x].clone());
+                // None is of no kind, and says nothing of the one that the
+                // rest of what flows in is of.
+                let nullable = lower.as_ref().is_some_and(|x| x.overlaps(&none));
+                let lower = lower.map(|x| x.diff(&none)).filter(|x| !x.is_never());
+                SolvedTy { lower, upper, nullable, children }
+            })
+            .collect();
+
+        Solved { ids: self.ids, nodes }
+    }
+
+    /// Finds the uses that reach each type variable. A use bounds what flows
+    /// into it, which is the other way: it gets into a function where the
+    /// function returns, and out of it where a call passes something.
+    ///
+    /// A use is counted once at each type variable that it reaches, so the
+    /// uses can't be passed on from one to the next like what flows in: two
+    /// ways to one type variable would count a use twice. They are walked
+    /// from where they start instead. What keeps that from taking a walk over
+    /// everything for every use is that type variables which flow into each
+    /// other are reached by the same uses: the parts of what is stored go
+    /// both ways, and so do the variables that scripts hand a value back and
+    /// forth with. Such a [cycle](cycles) is one stop of a walk, and the uses
+    /// of a type that start in one cycle are one walk.
+    fn uses(&self, shared: &[bool], holds_number: &[bool]) -> Uses {
+        let len = self.tvs.len();
+        let mut uses = Uses { of: vec![None; len], tallies: vec![] };
+        if self.uppers.is_empty() {
+            return uses;
+        }
+
+        // Where a use is on its way: at a type variable, in a phase. What
+        // is shared has the one phase.
+        let at = |id: usize, phase: Phase| 2 * id + usize::from(phase == Phase::Free || shared[id]);
+
+        let mut ways = vec![vec![]; 2 * len];
+        for (id, preds) in self.preds.iter().enumerate() {
+            for from in preds.iter().copied() {
+                let edge = self.edges[&(from, id)];
+                // A use of a `ref` variable is one of the form that it
+                // holds. Where the form is there for a number that was
+                // stored, it is no use of what the number comes from.
+                if edge == Edge::StoredInRef && holds_number[from] {
+                    continue;
+                }
+                for phase in [Phase::Called, Phase::Free] {
+                    let next = match edge {
+                        _ if phase == Phase::Called && shared[id] => continue,
+                        Edge::Sub | Edge::Inst | Edge::StoredInRef => phase,
+                        Edge::Exit(_) => Phase::Called,
+                        Edge::Enter(_) if phase == Phase::Free => phase,
+                        Edge::Enter(_) => continue,
+                    };
+                    ways[at(id, phase)].push(at(from, next));
+                }
+            }
+            // A use of every call gets wherever one of a single call does,
+            // so this adds no type variable to the ones that it reaches. It
+            // makes the single call the phase that every use that reaches
+            // a type variable is at it in.
+            if !shared[id] {
+                ways[at(id, Phase::Free)].push(at(id, Phase::Called));
+            }
+        }
+
+        let starts = self.uppers.keys().map(|x| at(x.0, Phase::Free));
+        let (cycle, count) = cycles(&ways, starts);
+
+        let mut next = vec![vec![]; count];
+        for (from, ways) in ways.iter().enumerate() {
+            let Some(from) = cycle[from] else { continue };
+            next[from].extend(ways.iter().filter_map(|x| cycle[*x]).filter(|x| *x != from));
+        }
+        for next in &mut next {
+            next.sort_unstable();
+            next.dedup();
+        }
+
+        // The uses of a type that start in a cycle reach the same type
+        // variables, and are counted at them together.
+        let mut kinds = self.uppers.keys().map(|x| &x.1).collect::<Vec<_>>();
+        kinds.sort_unstable();
+        kinds.dedup();
+        let mut walks = HashMap::<(usize, usize), u32>::new();
+        for ((id, ty), count) in &self.uppers {
+            let kind = kinds.binary_search(&ty).expect("a use is of one of the types of the uses");
+            let start = cycle[at(*id, Phase::Free)].expect("a use reaches where it starts");
+            *walks.entry((kind, start)).or_default() += count;
+        }
+        let mut walks = walks.into_iter().collect::<Vec<_>>();
+        // By their types, so that a cycle has the uses of a type together.
+        walks.sort_unstable();
+
+        let mut tallies = vec![Vec::<(usize, u32)>::new(); count];
+        // The walk that got to each cycle last, by its number.
+        let mut seen = vec![0; count];
+        for (n, ((kind, start), count)) in walks.into_iter().enumerate() {
+            let mut work = vec![start];
+            while let Some(cycle) = work.pop() {
+                if std::mem::replace(&mut seen[cycle], n + 1) == n + 1 {
+                    continue;
+                }
+                match tallies[cycle].last_mut() {
+                    Some(last) if last.0 == kind => last.1 += count,
+                    _ => tallies[cycle].push((kind, count)),
+                }
+                work.extend(&next[cycle]);
+            }
+        }
+
+        let mut tally_of = vec![None; count];
+        for id in 0..len {
+            let Some(cycle) = cycle[at(id, Phase::Called)] else { continue };
+            let tally = *tally_of[cycle].get_or_insert_with(|| {
+                let tally =
+                    tallies[cycle].iter().map(|(kind, count)| (kinds[*kind].clone(), *count));
+                uses.tallies.push(tally.collect());
+                uses.tallies.len() - 1
+            });
+            uses.of[id] = Some(tally);
+        }
+
+        uses
+    }
+
+    /// What [`Self::uses`] finds, with a walk from every use to each type
+    /// variable that it reaches. It is what the uses are by, and what the
+    /// tests check the other one against.
+    #[cfg(test)]
+    fn uses_of_each(&self, shared: &[bool], holds_number: &[bool]) -> Vec<HashMap<Ty, u32>> {
         let is_id = |from: usize, to: usize| {
             self.edges[&(from, to)] == Edge::StoredInRef && holds_number[from]
         };
 
         let mut upper = vec![HashMap::<Ty, u32>::new(); self.tvs.len()];
-
-        // A use bounds what flows into it, which is the other way: it gets
-        // into a function where the function returns, and out of it where a
-        // call passes something.
         // How far each use got to a type variable, by the number of the use.
         let mut seen = vec![(0, Phase::Called); self.tvs.len()];
         for (n, ((id, ty), count)) in self.uppers.iter().enumerate() {
@@ -464,27 +612,90 @@ impl Graph {
             }
         }
 
-        let none = Ty::none();
-        let nodes = self
-            .children
-            .into_iter()
-            .zip(lower.iter().zip(&upper))
-            .map(|(children, (lower, upper))| {
-                let (lower, upper) = bounds(lower, upper);
-                // None is of no kind, and says nothing of the one that the
-                // rest of what flows in is of.
-                let nullable = lower.as_ref().is_some_and(|x| x.overlaps(&none));
-                let lower = lower.map(|x| x.diff(&none)).filter(|x| !x.is_never());
-                SolvedTy { lower, upper, nullable, children }
-            })
-            .collect();
-
-        Solution { ids: self.ids, nodes }
+        upper
     }
 }
 
-/// The type variables that get to each other as they are, in groups of the
-/// ones that do.
+/// The uses that reach the type variables: the types that they take, and how
+/// many uses take each. Type variables that the same uses reach have one
+/// tally.
+struct Uses {
+    /// The tally of each type variable that a use reaches.
+    of: Vec<Option<usize>>,
+    tallies: Vec<HashMap<Ty, u32>>,
+}
+
+/// The cycles of a graph: its nodes in groups of the ones that get to each
+/// other, which is each node alone where none gets back to it. They are the
+/// ones of the nodes that the starts get to, by their numbers, with how many
+/// there are. A cycle has a higher number than any other that it gets to.
+fn cycles(
+    ways: &[Vec<usize>],
+    starts: impl IntoIterator<Item = usize>,
+) -> (Vec<Option<usize>>, usize) {
+    // Tarjan's algorithm, with the nodes on the way kept here rather than
+    // in calls, which a long chain has too many of.
+    let mut cycle = vec![None; ways.len()];
+    let mut count = 0;
+    // When each node was found, and the earliest node found that it gets
+    // back to.
+    let mut found = vec![None; ways.len()];
+    let mut earliest = vec![0; ways.len()];
+    let mut order = 0;
+    // The nodes that are found and in no cycle yet.
+    let mut open = vec![];
+    // The nodes on the way from the start, each with how many of its ways
+    // are taken.
+    let mut path = vec![];
+
+    for start in starts {
+        if found[start].is_some() {
+            continue;
+        }
+        path.push((start, 0));
+        while let Some((node, taken)) = path.last_mut() {
+            let node = *node;
+            if *taken == 0 {
+                found[node] = Some(order);
+                earliest[node] = order;
+                order += 1;
+                open.push(node);
+            }
+
+            if let Some(next) = ways[node].get(*taken).copied() {
+                *taken += 1;
+                match found[next] {
+                    None => path.push((next, 0)),
+                    Some(at) if cycle[next].is_none() => earliest[node] = earliest[node].min(at),
+                    Some(_) => (),
+                }
+                continue;
+            }
+
+            path.pop();
+            if let Some((from, _)) = path.last() {
+                earliest[*from] = earliest[*from].min(earliest[node]);
+            }
+            // The node gets back to none before it, so that the ones found
+            // since are the ones that get back to it.
+            if found[node] == Some(earliest[node]) {
+                while let Some(member) = open.pop() {
+                    cycle[member] = Some(count);
+                    if member == node {
+                        break;
+                    }
+                }
+                count += 1;
+            }
+        }
+    }
+
+    (cycle, count)
+}
+
+/// The groups that things fall into as they are joined, by their numbers: the
+/// type variables that get to each other as they are, and the roots that
+/// constraints are between.
 struct Groups {
     parents: Vec<usize>,
 }
@@ -494,7 +705,7 @@ impl Groups {
         Self { parents: (0..len).collect() }
     }
 
-    /// The group of a type variable, by one of its members.
+    /// The group of a member, by one of its members.
     fn of(&mut self, mut id: usize) -> usize {
         while self.parents[id] != id {
             self.parents[id] = self.parents[self.parents[id]];
@@ -509,22 +720,22 @@ impl Groups {
     }
 }
 
-/// The lower bounds of a type variable as one type, and its upper bounds as
-/// one: the bounds that most uses have, without the ones that are at odds
-/// with them.
-fn bounds(lower: &HashMap<Ty, Phase>, upper: &HashMap<Ty, u32>) -> (Option<Ty>, Ty) {
+/// The lower bounds of a type variable as one type.
+fn lower_bound(lower: &HashMap<Ty, Phase>) -> Option<Ty> {
     let mut lowers = lower.keys().collect::<Vec<_>>();
     lowers.sort();
-    let lower = lowers.into_iter().cloned().reduce(|acc, x| acc.union(&x));
+    lowers.into_iter().cloned().reduce(|acc, x| acc.union(&x))
+}
 
+/// The upper bounds of a type variable as one type: the bounds that most
+/// uses have, without the ones that are at odds with them.
+fn upper_bound(upper: &HashMap<Ty, u32>) -> Ty {
     let mut uppers = upper.iter().collect::<Vec<_>>();
     uppers.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
-    let upper = uppers.into_iter().fold(Ty::Any, |acc, (ty, _)| {
+    uppers.into_iter().fold(Ty::Any, |acc, (ty, _)| {
         let next = acc.intersect(ty);
         if next.is_never() { acc } else { next }
-    });
-
-    (lower, upper)
+    })
 }
 
 /// What the bounds of a type variable leave of it.
@@ -536,8 +747,8 @@ struct Bound {
     conflict: bool,
 }
 
-impl Solution {
-    pub fn resolve(&self, flow_ty: &Ty, tv: Option<&TyVar>) -> ResolvedTy {
+impl Solved {
+    fn resolve(&self, flow_ty: &Ty, tv: Option<&TyVar>) -> ResolvedTy {
         match tv.and_then(|x| self.ids.get(x)) {
             Some(id) => self.resolve_node(flow_ty, *id),
             None => ResolvedTy { ty: flow_ty.clone(), inferred: false, conflict: false },
@@ -625,7 +836,7 @@ impl Solution {
     }
 
     /// The fields of a type variable, each as its first use spells it.
-    pub fn fields(&self, tv: Option<&TyVar>) -> Vec<(String, ResolvedTy)> {
+    fn fields(&self, tv: Option<&TyVar>) -> Vec<(String, ResolvedTy)> {
         let Some(node) = tv.and_then(|x| self.ids.get(x)).map(|x| &self.nodes[*x]) else {
             return vec![];
         };
@@ -676,8 +887,10 @@ impl SolvedTy {
 mod tests {
     use super::*;
     use crate::{
+        db::Database,
         game_data::form_sets,
         hir::constraint::{MAX_TV_DEPTH, TvRoot},
+        test_support::add_doc,
     };
 
     fn tv(name: &str) -> TyVar {
@@ -1221,5 +1434,68 @@ mod tests {
         let body = [body[0].clone(), returns_its_parameter()];
         let (constraints, [_, c1, _]) = two_calls(&body, [Ty::number(), Ty::string()]);
         assert_eq!(resolve(&constraints, &c1.ret().unwrap()).ty, Ty::number());
+    }
+
+    #[test]
+    fn cycles_are_the_nodes_that_get_to_each_other() {
+        // 0 gets to 1 and 2, which get to each other and to 3. Nothing that
+        // is walked gets to 4 and 5.
+        let ways = [vec![1], vec![2], vec![1, 3], vec![], vec![0], vec![]];
+        let (cycle, count) = cycles(&ways, [0, 2]);
+        assert_eq!(count, 3);
+        assert_eq!(cycle[1], cycle[2]);
+        assert!(cycle[0] > cycle[1] && cycle[1] > cycle[3]);
+        assert_eq!(cycle[4..], [None, None]);
+
+        // A way that is long is walked like any other.
+        let len = 200_000;
+        let chain = (0..len).map(|x| vec![(x + 1) % len]).collect::<Vec<_>>();
+        assert_eq!(cycles(&chain, [0]), (vec![Some(0); len], 1));
+        let chain = (0..len).map(|x| if x + 1 < len { vec![x + 1] } else { vec![] });
+        assert_eq!(cycles(&chain.collect::<Vec<_>>(), [0]).1, len);
+    }
+
+    /// What a type variable is in a workspace of scripts. Solving them
+    /// checks the uses that are found against a walk from each one.
+    fn solved(scripts: impl IntoIterator<Item = String>, tv: &TyVar) -> String {
+        let mut db = Database::new();
+        for (i, script) in scripts.into_iter().enumerate() {
+            add_doc(&mut db, &i.to_string(), &script);
+        }
+        for _ in db.analyze_workspace() {}
+        assert!(db.files.iter().all(|x| x.meta.diagnostics.is_empty()));
+        assert!(db.files.iter().all(|x| x.type_diagnostics.is_empty()));
+
+        db.solution.resolve(&Ty::Any, Some(tv)).ty.to_string()
+    }
+
+    #[test]
+    fn uses_reach_all_that_scripts_hand_back_and_forth() {
+        // The variables of a quest, which every script reads one of and
+        // stores in another: all of them flow into each other.
+        let quest = (0..40).map(|i| {
+            let (from, to) = (i % 10, (i * 7 + 3) % 10);
+            format!("name s{i}; fn () {{ int a = Quest.v{from}; Quest.v{to} = a; }}")
+        });
+        assert_eq!(solved(quest, &tv("quest").field("v3").unwrap()), "number");
+
+        // An array of arrays that one script takes from the one before it,
+        // and gives to a function.
+        let passed = (0..40).map(|i| {
+            let from = if i == 0 { "Table".to_string() } else { format!("Pass{}", i - 1) };
+            format!(
+                "name s{i}; fn () {{ array data = {from}; array row = data[0]; int n = row[1]; \
+                 Pass{i} = data; Helper(data); }}"
+            )
+        });
+        let helper = "name Helper; fn (array a) { array row = a[0]; a[1] = row; }".to_string();
+        assert_eq!(solved(passed.chain([helper]), &tv("table")), "array<array<number>>");
+
+        // A quest that nothing declares, stored in a variable by each script.
+        let stored = (0..40).map(|i| {
+            let (from, to) = (i % 10, (i * 7 + 3) % 10);
+            format!("name s{i}; fn () {{ ref q = Mine; int a = Mine.v{from}; Mine.v{to} = a; }}")
+        });
+        assert_eq!(solved(stored, &tv("mine").field("v3").unwrap()), "number");
     }
 }

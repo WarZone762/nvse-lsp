@@ -185,7 +185,7 @@ impl Database {
     }
 
     /// [`Self::global`] of the key of a name.
-    fn global_of(&self, key: &str, pos: NamePos) -> Option<Global<'_>> {
+    pub fn global_of(&self, key: &str, pos: NamePos) -> Option<Global<'_>> {
         let script = || self.script(key);
         let command = || self.commands.get(key).map(Global::Command);
         let form = || self.forms.get(key).map(Global::Form);
@@ -203,6 +203,13 @@ impl Database {
     fn script(&self, key: &str) -> Option<Global<'_>> {
         let file_id = *self.scripts.get(key)?.last()?;
         Some(Global::Script(file_id, self[file_id].hir.name?))
+    }
+
+    /// What the files that look a name up know of its script: the file that
+    /// it is of, and what the file declares it as.
+    fn script_decl(&self, key: &str) -> Option<(FileId, Ty)> {
+        let file_id = *self.scripts.get(key)?.last()?;
+        Some((file_id, self.doc(file_id).script_ty()))
     }
 
     /// The global names that start with a prefix, by their keys, each with
@@ -251,7 +258,7 @@ impl Database {
         let file_id = FileId(self.files.len());
 
         let (hir, script_db) = lower::lower(&text, file_id, root);
-        let name = hir.name.map(|x| fold_name(&x.lookup(&script_db).name));
+        let name = script_key(&hir, &script_db);
 
         let file_data = FileData {
             meta,
@@ -263,16 +270,16 @@ impl Database {
             name_types: HashMap::new(),
             constraints: vec![],
             unknowns: HashSet::new(),
+            lookups: HashSet::new(),
             type_diagnostics: vec![],
         };
         self.files.push(file_data);
         self.index_syntax(file_id);
 
         // The files that use the name were analyzed without the script.
-        if name.is_some_and(|x| self.register_script(file_id, x)) {
-            for file in &mut self.files {
-                file.meta.modified = true;
-            }
+        if let Some(name) = name {
+            self.name_changed(&name);
+            self.register_script(file_id, name);
         }
 
         file_id
@@ -280,17 +287,22 @@ impl Database {
 
     pub fn update_doc_text(&mut self, file_id: FileId, new_text: String) {
         let (root, diagnostics) = parse_str(&new_text);
-        let old_script = self.doc(file_id).script_decl();
-
         let (hir, script_db) = lower::lower(&new_text, file_id, root);
-        let name = hir.name.map(|x| fold_name(&x.lookup(&script_db).name));
-        if let Some((old_name, _)) = &old_script
+
+        // The names that the edit can change the script of: the one that the
+        // file gives its script, and the one that it gave it before.
+        let old_name = script_key(&self[file_id].hir, &self[file_id].script_db);
+        let name = script_key(&hir, &script_db);
+        let names = [&old_name, &name];
+        let old_decls = names.map(|x| self.script_decl(x.as_deref()?));
+
+        if let Some(old_name) = &old_name
             && name.as_ref() != Some(old_name)
         {
             self.unregister_script(file_id, old_name);
         }
-        if let Some(name) = name {
-            self.register_script(file_id, name);
+        if let Some(name) = &name {
+            self.register_script(file_id, name.clone());
         }
 
         self[file_id].meta.diagnostics = diagnostics;
@@ -305,10 +317,21 @@ impl Database {
         self.index_syntax(file_id);
 
         // Other files check their calls against the script's declaration.
-        if self.doc(file_id).script_decl() != old_script {
-            for file in &mut self.files {
-                file.meta.modified = true;
+        for (name, old_decl) in names.into_iter().zip(old_decls) {
+            if let Some(name) = name
+                && self.script_decl(name) != old_decl
+            {
+                self.name_changed(name);
             }
+        }
+    }
+
+    /// Has the files that look a global name up analyzed again, which is to
+    /// follow every change of what the name means to them: its script is of
+    /// another file, is declared as something else, or is no more.
+    fn name_changed(&mut self, key: &str) {
+        for file in &mut self.files {
+            file.meta.modified |= file.lookups.contains(key);
         }
     }
 
@@ -326,15 +349,11 @@ impl Database {
     }
 
     /// Makes a file the script of a name, over any other file that has the
-    /// name. Returns whether the name was one of anything, as a name that
-    /// nothing has is a name that nothing uses.
-    fn register_script(&mut self, file_id: FileId, key: String) -> bool {
-        let was_bound = self.global_of(&key, NamePos::Value).is_some();
+    /// name.
+    fn register_script(&mut self, file_id: FileId, key: String) {
         let files = self.scripts.entry(key).or_default();
         files.retain(|x| *x != file_id);
         files.push(file_id);
-
-        was_bound
     }
 
     /// Takes the name of its script from a file, which leaves the name to
@@ -348,23 +367,28 @@ impl Database {
     }
 
     /// Analyzes the modified files, yielding each one with the number of files
-    /// in the workspace. The constraints are solved after the last one.
+    /// in the workspace. Their constraints are solved after the last one,
+    /// with the ones of other files that they have to do with.
     pub fn analyze_workspace(&mut self) -> impl Iterator<Item = (usize, FileId)> + '_ {
         gen {
             let file_count = self.files.len();
-            let mut changed = false;
+            let mut analyzed = vec![];
 
             for i in 0..file_count {
                 let file_id = FileId(i);
                 if self[file_id].meta.modified {
                     self.analyze_file(file_id);
-                    changed = true;
+                    analyzed.push(file_id);
                     yield (file_count, file_id);
                 }
             }
 
-            if changed {
-                self.solution = solve::solve(self.files.iter().flat_map(|x| &x.constraints));
+            if !analyzed.is_empty() {
+                // A file stays modified until its constraints are solved, so
+                // an analysis that is dropped before this leaves it to the
+                // next one.
+                let files = &self.files;
+                self.solution.update(&analyzed, |x| &files[x.0].constraints);
 
                 for file in &mut self.files {
                     file.meta.modified = false;
@@ -495,6 +519,10 @@ pub struct FileData {
     pub name_types: HashMap<NameId, Ty>,
     pub constraints: Vec<Constraint>,
     pub unknowns: HashSet<String>,
+    /// The global names that the analysis of the file looked up, by their
+    /// keys. It is all that the analysis knows of other files, so the file
+    /// is analyzed again when what one of the names means changes.
+    pub lookups: HashSet<String>,
     pub type_diagnostics: Vec<infer::TypeDiagnostic>,
 }
 
@@ -557,6 +585,11 @@ const NO_COMMAND: &str = "EmptyCommand";
 /// unlike variables.
 pub fn fold_name(name: &str) -> String {
     name.to_ascii_lowercase()
+}
+
+/// The key of the name that a file gives its script.
+fn script_key(hir: &Script, script_db: &ScriptDatabase) -> Option<String> {
+    Some(fold_name(&hir.name?.lookup(script_db).name))
 }
 
 pub trait Lookup {
@@ -765,6 +798,60 @@ mod tests {
         add_doc(&mut db, "b", "name b; fn (int x) {}");
         for _ in db.analyze_workspace() {}
         assert_eq!(db[a].type_diagnostics.len(), 1);
+    }
+
+    /// The files that the next analysis takes.
+    fn modified(db: &Database) -> Vec<FileId> {
+        (0..db.files.len()).map(FileId).filter(|x| db[*x].meta.modified).collect()
+    }
+
+    #[test]
+    fn a_script_is_checked_against_again_by_the_files_that_name_it() {
+        let mut db = Database::new();
+        let a = add_doc(&mut db, "a", "name a; fn () { b(\"\"); }");
+        let b = add_doc(&mut db, "b", "name b; fn (string x) {}");
+        let c = add_doc(&mut db, "c", "name c; fn () { d(1); }");
+        for _ in db.analyze_workspace() {}
+        assert_eq!(modified(&db), []);
+
+        // What the script does is its own.
+        db.update_doc_text(b, "name b; fn (string x) { x = \"\"; }".into());
+        assert_eq!(modified(&db), [b]);
+        for _ in db.analyze_workspace() {}
+
+        // What it takes is also of the file that calls it.
+        db.update_doc_text(b, "name b; fn (int x) {}".into());
+        assert_eq!(modified(&db), [a, b]);
+        for _ in db.analyze_workspace() {}
+        assert_eq!(db[a].type_diagnostics.len(), 1);
+
+        // Another name is one script less for the file that had it by the
+        // old one, and one more for the file that names the new one.
+        db.update_doc_text(b, "name d; fn (int x) {}".into());
+        assert_eq!(modified(&db), [a, b, c]);
+        for _ in db.analyze_workspace() {}
+        assert_eq!(db[a].type_diagnostics, []);
+
+        // A new file is the script of what named nothing so far.
+        add_doc(&mut db, "e", "name b; fn (int x) {}");
+        assert_eq!(modified(&db), [a, FileId(3)]);
+    }
+
+    #[test]
+    fn a_script_that_takes_a_name_over_is_checked_against() {
+        let mut db = Database::new();
+        let a = add_doc(&mut db, "a", "name foo; fn (int x) {}");
+        add_doc(&mut db, "b", "name foo; fn (string x) {}");
+        let c = add_doc(&mut db, "c", "name c; fn () { foo(\"\"); }");
+        for _ in db.analyze_workspace() {}
+        assert_eq!(db[c].type_diagnostics, []);
+
+        // The file is the script of the name for being the last that names
+        // it, with its script declared as it was.
+        db.update_doc_text(a, "name foo; fn (int x) { x = 1; }".into());
+        assert_eq!(modified(&db), [a, c]);
+        for _ in db.analyze_workspace() {}
+        assert_eq!(db[c].type_diagnostics.len(), 1);
     }
 
     #[test]
