@@ -233,7 +233,7 @@ struct Loaded {
 /// Opens the scripts that the paths name, or the ones of the folder that the
 /// command runs in when no path is given. A folder is searched as the server
 /// searches a workspace. A file is a script because the command line says
-/// so, as a file that a client opens is one.
+/// so, whatever it is.
 fn load(db: &mut Database, paths: &[PathBuf], err: &mut dyn Write) -> io::Result<Loaded> {
     let here = [PathBuf::from(".")];
     let paths = if paths.is_empty() { &here } else { paths };

@@ -32,16 +32,17 @@ fn assert_whole(db: &Database) {
     assert_eq!(known, whole.ids.len());
 
     // Every constraint is in one group, which has its roots and no other.
-    let places = |file: usize| (0..db.files[file].constraints.len()).map(move |x| (file, x as u32));
-    let all = (0..db.files.len()).flat_map(places).collect_vec();
+    let places = |file: FileId| (0..db[file].constraints.len()).map(move |x| (file.0, x as u32));
+    let all = db.files.ids().flat_map(places).collect_vec();
     let in_groups = solution.groups.values().flat_map(|x| &x.constraints).map(|x| (x.0.0, x.1));
     assert_eq!(in_groups.sorted().collect_vec(), all);
 
     let mut roots = 0;
     for (id, group) in &solution.groups {
-        let mut named = group.constraints.iter().flat_map(|x| {
-            db.files[x.0.0].constraints[x.1 as usize].roots().map(|x| solution.roots[x])
-        });
+        let mut named = group
+            .constraints
+            .iter()
+            .flat_map(|x| db[x.0].constraints[x.1 as usize].roots().map(|x| solution.roots[x]));
         assert!(named.all(|x| x == *id));
         assert!(group.roots.iter().all(|x| solution.roots[x] == *id));
         roots += group.roots.len();
@@ -148,6 +149,39 @@ fn an_analysis_dropped_early_leaves_the_groups_to_the_next() {
     assert_eq!(resolve(&db, "P"), Ty::string());
 }
 
+#[test]
+fn a_removed_file_leaves_its_groups_to_the_other_files() {
+    let mut db = Database::new();
+    let a = add_doc(&mut db, "a", "name a; fn () { Shared = 1; Own = 2; }");
+    add_doc(&mut db, "b", "name b; fn () { Shared = \"\"; }");
+    analyze(&mut db);
+    assert_eq!(resolve(&db, "Shared"), Ty::number().union(&Ty::string()));
+
+    db.remove_doc(a);
+    analyze(&mut db);
+    assert_eq!(resolve(&db, "Shared"), Ty::string());
+    assert_eq!(group_of(&db, "Own"), None);
+
+    // A file that is removed between its analysis and the groups of it has
+    // constraints that no group is made of.
+    let c = add_doc(&mut db, "c", "name c; fn () { Shared = 1; }");
+    db.analyze_workspace().next();
+    db.remove_doc(c);
+    analyze(&mut db);
+    assert_eq!(resolve(&db, "Shared"), Ty::string());
+
+    // And one that is removed after the groups, with an analysis that is
+    // dropped before the next ones.
+    let d = add_doc(&mut db, "d", "name d; fn () { Shared = 1; }");
+    let e = add_doc(&mut db, "e", "name e; fn () { Shared = 2; }");
+    analyze(&mut db);
+    db.remove_doc(d);
+    db.update_doc_text(e, "name e; fn () { Other = Shared; }".into());
+    db.analyze_workspace().next();
+    analyze(&mut db);
+    assert_eq!(resolve(&db, "Other"), Ty::string());
+}
+
 /// A workspace of scripts that knows the commands, with the files in the
 /// order of the scripts.
 fn workspace(scripts: &[Fixture]) -> (Database, Vec<FileId>) {
@@ -185,6 +219,24 @@ fn the_groups_follow_the_edits_of_the_fixtures() {
     }
     for (file, script) in files.iter().zip(&scripts) {
         db.update_doc_text(*file, script.text.clone());
+    }
+    analyze(&mut db);
+}
+
+#[test]
+fn the_groups_follow_the_removal_of_the_fixtures() {
+    let is_error = |x: &Fixture| x.name.starts_with("errors/");
+    let scripts = fixtures("gek").into_iter().filter(|x| !is_error(x)).collect_vec();
+    let (mut db, files) = workspace(&scripts);
+    analyze(&mut db);
+
+    // Every few files are gone, one after another and then some at once.
+    for file in files.iter().step_by(3) {
+        db.remove_doc(*file);
+        analyze(&mut db);
+    }
+    for file in files.iter().skip(1).step_by(3) {
+        db.remove_doc(*file);
     }
     analyze(&mut db);
 }

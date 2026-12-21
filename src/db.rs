@@ -1,10 +1,11 @@
 use std::{
     collections::{HashMap, HashSet},
-    mem,
+    iter, mem,
     ops::{Index, IndexMut},
     sync::Arc,
 };
 
+use itertools::Either;
 use la_arena::Arena;
 use tower_lsp_server::gen_lsp_types::{Range, TextDocumentItem, Uri};
 mod script;
@@ -28,7 +29,7 @@ use crate::{
 /// name [folded](fold_name).
 #[derive(Debug)]
 pub struct Database {
-    pub files: Vec<FileData>,
+    pub files: Files,
     /// What declares the commands and the forms.
     pub sources: Arena<Source>,
     /// The commands, by their names and by their aliases.
@@ -44,12 +45,15 @@ pub struct Database {
     /// The names that scripts use and nothing declares.
     unknowns: HashMap<String, Unknown>,
     pub solution: Solution,
+    /// The files that were removed since the constraints were last solved.
+    /// The groups have their constraints until then.
+    removed: Vec<FileId>,
 }
 
 impl Database {
     pub fn new() -> Self {
         Self {
-            files: vec![],
+            files: Files::default(),
             sources: Arena::new(),
             commands: HashMap::new(),
             aliases: HashMap::new(),
@@ -57,6 +61,7 @@ impl Database {
             scripts: HashMap::new(),
             unknowns: HashMap::new(),
             solution: Solution::default(),
+            removed: vec![],
         }
     }
 
@@ -255,7 +260,7 @@ impl Database {
         let (root, diagnostics) = parse_str(&text);
         meta.diagnostics = diagnostics;
 
-        let file_id = FileId(self.files.len());
+        let file_id = self.files.next_id();
 
         let (hir, script_db) = lower::lower(&text, file_id, root);
         let name = script_key(&hir, &script_db);
@@ -283,6 +288,25 @@ impl Database {
         }
 
         file_id
+    }
+
+    /// Removes a file, and with it what it gave the others: its script,
+    /// whose name is left to the file that had it before, and its uses of
+    /// the names that nothing declares. The files that looked its script up
+    /// are analyzed again by the next analysis, which also takes its
+    /// constraints out of their groups.
+    pub fn remove_doc(&mut self, file_id: FileId) {
+        if let Some(name) = script_key(&self[file_id].hir, &self[file_id].script_db) {
+            let old_decl = self.script_decl(&name);
+            self.unregister_script(file_id, &name);
+            if self.script_decl(&name) != old_decl {
+                self.name_changed(&name);
+            }
+        }
+        self.set_file_unknowns(file_id, HashSet::new());
+
+        self.files.remove(file_id);
+        self.removed.push(file_id);
     }
 
     pub fn update_doc_text(&mut self, file_id: FileId, new_text: String) {
@@ -330,7 +354,7 @@ impl Database {
     /// follow every change of what the name means to them: its script is of
     /// another file, is declared as something else, or is no more.
     fn name_changed(&mut self, key: &str) {
-        for file in &mut self.files {
+        for file in self.files.iter_mut() {
             file.meta.modified |= file.lookups.contains(key);
         }
     }
@@ -371,11 +395,11 @@ impl Database {
     /// with the ones of other files that they have to do with.
     pub fn analyze_workspace(&mut self) -> impl Iterator<Item = (usize, FileId)> + '_ {
         gen {
-            let file_count = self.files.len();
+            let file_ids = self.files.ids().collect::<Vec<_>>();
+            let file_count = file_ids.len();
             let mut analyzed = vec![];
 
-            for i in 0..file_count {
-                let file_id = FileId(i);
+            for file_id in file_ids {
                 if self[file_id].meta.modified {
                     self.analyze_file(file_id);
                     analyzed.push(file_id);
@@ -383,14 +407,19 @@ impl Database {
                 }
             }
 
+            // A file that is gone has no constraints any more, which the
+            // groups are told like what an analysis leaves of a file.
+            analyzed.extend_from_slice(&self.removed);
             if !analyzed.is_empty() {
                 // A file stays modified until its constraints are solved, so
                 // an analysis that is dropped before this leaves it to the
-                // next one.
+                // next one, and a removed file with it.
                 let files = &self.files;
-                self.solution.update(&analyzed, |x| &files[x.0].constraints);
+                let constraints = |x| files.get(x).map_or(&[][..], |x| &x.constraints);
+                self.solution.update(&analyzed, constraints);
+                self.removed.clear();
 
-                for file in &mut self.files {
+                for file in self.files.iter_mut() {
                     file.meta.modified = false;
                 }
             }
@@ -433,7 +462,7 @@ impl Database {
     /// The file that a URI names, in whatever way the URI is spelled.
     pub fn find_file(&self, uri: &Uri) -> Option<FileId> {
         let key = FileKey::new(uri);
-        Some(FileId(self.files.iter().position(|x| x.meta.key == key)?))
+        self.files.ids().find(|x| self[*x].meta.key == key)
     }
 
     pub fn doc(&self, file_id: FileId) -> Doc<'_> {
@@ -447,13 +476,13 @@ impl Database {
         // all of them, like the names that no file declares.
         let files = match symbol {
             Symbol::Local(file_id, name) if self[*file_id].hir.name != Some(*name) => {
-                file_id.0..file_id.0 + 1
+                Either::Left(iter::once(*file_id))
             }
-            _ => 0..self.files.len(),
+            _ => Either::Right(self.files.ids()),
         };
 
         let mut references = vec![];
-        for file_id in files.map(FileId) {
+        for file_id in files {
             let doc = self.doc(file_id);
             let script_db = &doc.script_db;
 
@@ -490,13 +519,13 @@ impl Index<FileId> for Database {
     type Output = FileData;
 
     fn index(&self, index: FileId) -> &Self::Output {
-        &self.files[index.0]
+        &self.files[index]
     }
 }
 
 impl IndexMut<FileId> for Database {
     fn index_mut(&mut self, index: FileId) -> &mut Self::Output {
-        &mut self.files[index.0]
+        &mut self.files[index]
     }
 }
 
@@ -505,6 +534,64 @@ impl Index<SourceId> for Database {
 
     fn index(&self, index: SourceId) -> &Self::Output {
         &self.sources[index.0]
+    }
+}
+
+/// The files of a database, each in the place that its [`FileId`] numbers.
+/// A file that is removed leaves its place empty, and no other file takes
+/// it: the constraints of a file name the type variables of other files by
+/// their IDs, so an ID is of one file for good.
+#[derive(Debug, Default)]
+pub struct Files(Vec<Option<FileData>>);
+
+impl Files {
+    /// The ID of the file that is added next, which its script is lowered
+    /// with before it is added.
+    fn next_id(&self) -> FileId {
+        FileId(self.0.len())
+    }
+
+    fn push(&mut self, file: FileData) {
+        self.0.push(Some(file));
+    }
+
+    fn remove(&mut self, id: FileId) {
+        let file = self.0[id.0].take();
+        assert!(file.is_some(), "the file was removed before");
+    }
+
+    /// The file of an ID, or nothing for one that was removed.
+    pub fn get(&self, id: FileId) -> Option<&FileData> {
+        self.0.get(id.0)?.as_ref()
+    }
+
+    /// The IDs of the files, in the order that the files were added in.
+    pub fn ids(&self) -> impl Iterator<Item = FileId> {
+        self.0.iter().enumerate().filter(|x| x.1.is_some()).map(|x| FileId(x.0))
+    }
+
+    /// The files, in the order that they were added in.
+    #[cfg(test)]
+    pub fn iter(&self) -> impl Iterator<Item = &FileData> {
+        self.0.iter().flatten()
+    }
+
+    fn iter_mut(&mut self) -> impl Iterator<Item = &mut FileData> {
+        self.0.iter_mut().flatten()
+    }
+}
+
+impl Index<FileId> for Files {
+    type Output = FileData;
+
+    fn index(&self, index: FileId) -> &Self::Output {
+        self.0[index.0].as_ref().expect("the file was removed")
+    }
+}
+
+impl IndexMut<FileId> for Files {
+    fn index_mut(&mut self, index: FileId) -> &mut Self::Output {
+        self.0[index.0].as_mut().expect("the file was removed")
     }
 }
 
@@ -623,7 +710,7 @@ mod tests {
         assert_eq!(db.find_file(&uri(client)), Some(file_id));
 
         assert_eq!(db.add_doc(doc(client, "name b;")), file_id);
-        assert_eq!(db.files.len(), 1);
+        assert_eq!(db.files.ids().count(), 1);
         assert_eq!(&*db[file_id].text, "name b;");
         assert_eq!(db[file_id].meta.uri, uri(client));
         assert_eq!(db.find_file(&uri(server)), Some(file_id));
@@ -800,9 +887,59 @@ mod tests {
         assert_eq!(db[a].type_diagnostics.len(), 1);
     }
 
+    #[test]
+    fn a_removed_file_is_gone_with_what_it_gave_the_others() {
+        let mut db = Database::new();
+        let a = add_doc(&mut db, "a", "name foo; fn (int x) {}");
+        let b = add_doc(&mut db, "b", "name foo; fn (string x) { MyGlobal = x; }");
+        let c = add_doc(&mut db, "c", "name c; fn () { foo(\"\"); }");
+        for _ in db.analyze_workspace() {}
+        assert_eq!(db[c].type_diagnostics, []);
+        assert!(db.global("myglobal", NamePos::Value).is_some());
+
+        // The name is left to the file that had it before, which the file
+        // that calls the script is checked against from then on.
+        db.remove_doc(b);
+        assert_eq!(modified(&db), [c]);
+        for _ in db.analyze_workspace() {}
+        assert!(matches!(db.global("foo", NamePos::Callee), Some(Global::Script(x, _)) if x == a));
+        assert_eq!(db[c].type_diagnostics.len(), 1);
+        // A name that only the file used is none any more.
+        assert!(db.global("myglobal", NamePos::Value).is_none());
+
+        // Without a script, the name is one that nothing declares.
+        db.remove_doc(a);
+        for _ in db.analyze_workspace() {}
+        assert!(matches!(db.global("foo", NamePos::Callee), Some(Global::Unknown("foo"))));
+        assert_eq!(db[c].type_diagnostics, []);
+        assert_eq!(db.references(&Symbol::Unknown("foo".into())).len(), 1);
+
+        // The files are found no more, and no other file gets their IDs.
+        let uri = |x: &str| Uri::parse(&format!("file:///{x}")).unwrap();
+        assert_eq!(db.files.ids().collect::<Vec<_>>(), [c]);
+        assert_eq!((db.find_file(&uri("a")), db.find_file(&uri("b"))), (None, None));
+        assert!(db.files.get(a).is_none() && db.files.get(c).is_some());
+        assert_eq!(add_doc(&mut db, "a", "name a;"), FileId(3));
+        assert_eq!(db.find_file(&uri("a")), Some(FileId(3)));
+    }
+
+    #[test]
+    fn a_script_that_another_one_has_the_name_of_is_removed_without_a_trace() {
+        let mut db = Database::new();
+        let a = add_doc(&mut db, "a", "name foo; fn (int x) {}");
+        let b = add_doc(&mut db, "b", "name foo; fn (string x) {}");
+        add_doc(&mut db, "c", "name c; fn () { foo(\"\"); }");
+        for _ in db.analyze_workspace() {}
+
+        // The name was of the other file, and is still.
+        db.remove_doc(a);
+        assert_eq!(modified(&db), []);
+        assert!(matches!(db.global("foo", NamePos::Callee), Some(Global::Script(x, _)) if x == b));
+    }
+
     /// The files that the next analysis takes.
     fn modified(db: &Database) -> Vec<FileId> {
-        (0..db.files.len()).map(FileId).filter(|x| db[*x].meta.modified).collect()
+        db.files.ids().filter(|x| db[*x].meta.modified).collect()
     }
 
     #[test]

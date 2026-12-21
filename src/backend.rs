@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -109,8 +109,8 @@ impl Backend {
             .end(format!("Finished analyzing workspace {} ms", start.elapsed().as_millis()))
             .await;
 
-        for (i, _) in db.files.iter().enumerate() {
-            self.publish_diagnostics(&db.doc(FileId(i))).await;
+        for file_id in db.files.ids() {
+            self.publish_diagnostics(&db.doc(file_id)).await;
         }
     }
 
@@ -137,32 +137,29 @@ impl Backend {
         ProgressReporter(Some(progress.begin().await))
     }
 
-    pub async fn add_doc(&self, doc: TextDocumentItem) {
+    pub async fn open_doc(&self, doc: TextDocumentItem) {
         let mut db = self.db.write().await;
-        // The file is the client's from here on, under the URI that the
-        // client has for it. What was published under another one stays with
-        // a client that doesn't take the two for the same file.
-        let old_uri = db.find_file(&doc.uri).map(|x| db[x].meta.uri.clone());
-        if let Some(old_uri) = old_uri.filter(|x| *x != doc.uri) {
-            self.client.publish_diagnostics(old_uri, vec![], None).await;
+        let synced = client_doc(&mut db, doc);
+        self.publish_synced(&mut db, &synced).await;
+        if let Some(file_id) = synced.file_id {
+            self.send_ast(&db.doc(file_id)).await;
         }
-
-        let file_id = db.add_doc(doc);
-        let analyzed = db.analyze_workspace().map(|x| x.1).collect::<Vec<_>>();
-        for file_id in analyzed {
-            self.publish_diagnostics(&db.doc(file_id)).await;
-        }
-        self.send_ast(&db.doc(file_id)).await;
     }
 
     pub async fn update_doc(
         &self,
-        uri: Uri,
+        doc: VersionedTextDocumentIdentifier,
         changes: Vec<TextDocumentContentChangeEvent>,
     ) -> Result<()> {
         let mut db = self.db.write().await;
+        let TextDocumentIdentifier { uri } = doc.text_document_identifier;
+        // A `.txt` file that was no script when the client opened it is one
+        // that the server doesn't have.
+        if db.find_file(&uri).is_none() && !is_text_file(&uri) {
+            return Err(request_failed(format!("failed to get document {uri}")));
+        }
 
-        let file_id = Self::find_file(&db, &uri)?;
+        let mut text = None;
         for change in changes {
             // The server asks for whole documents, so a part of one comes
             // from a client that doesn't listen.
@@ -171,14 +168,39 @@ impl Backend {
             else {
                 return Err(request_failed("the server takes whole documents, not parts of them"));
             };
-            db.update_doc_text(file_id, change.text)
+            text = Some(change.text);
         }
+        let Some(text) = text else { return Ok(()) };
+
+        let language_id = workspace::LANGUAGE_ID.into();
+        let doc = TextDocumentItem { uri, language_id, version: doc.version, text };
+        let synced = client_doc(&mut db, doc);
+        self.publish_synced(&mut db, &synced).await;
+        if let Some(file_id) = synced.file_id {
+            self.send_ast(&db.doc(file_id)).await;
+        }
+        Ok(())
+    }
+
+    pub async fn close_doc(&self, uri: Uri) {
+        let folders = self.folders.read().await;
+        let mut db = self.db.write().await;
+        let synced = disk_doc(&mut db, &folders, &uri);
+        self.publish_synced(&mut db, &synced).await;
+    }
+
+    /// Tells the client what follows from a document that it opened, changed
+    /// or closed: no diagnostics under a URI that has none any more, and the
+    /// ones of every file that is analyzed again for it.
+    async fn publish_synced(&self, db: &mut Database, synced: &Synced) {
+        if let Some(uri) = &synced.stale_uri {
+            self.client.publish_diagnostics(uri.clone(), vec![], None).await;
+        }
+
         let analyzed = db.analyze_workspace().map(|x| x.1).collect::<Vec<_>>();
         for file_id in analyzed {
             self.publish_diagnostics(&db.doc(file_id)).await;
         }
-        self.send_ast(&db.doc(file_id)).await;
-        Ok(())
     }
 
     /// The syntax tree of a document, which `:NvseInspect` of the Neovim
@@ -193,8 +215,16 @@ impl Backend {
         self.client.publish_diagnostics(doc.meta.uri.clone(), lsp_diagnostics(doc), None).await;
     }
 
-    pub fn find_file(db: &Database, uri: &Uri) -> Result<FileId> {
-        db.find_file(uri).ok_or_else(|| request_failed(format!("failed to get document {uri}")))
+    /// The file of a document that a request is about, or none for a `.txt`
+    /// file that is no script: the server has nothing to say of one. Any
+    /// other document that the server doesn't have is one that the client
+    /// never opened.
+    pub fn find_file(db: &Database, uri: &Uri) -> Result<Option<FileId>> {
+        match db.find_file(uri) {
+            Some(file_id) => Ok(Some(file_id)),
+            None if is_text_file(uri) => Ok(None),
+            None => Err(request_failed(format!("failed to get document {uri}"))),
+        }
     }
 }
 
@@ -248,30 +278,38 @@ impl LanguageServer for Backend {
     }
 
     async fn did_open(&self, params: DidOpenTextDocumentParams) {
-        self.add_doc(params.text_document).await;
+        self.open_doc(params.text_document).await;
     }
 
     async fn did_change(&self, params: DidChangeTextDocumentParams) {
-        let uri = params.text_document.text_document_identifier.uri;
-        if let Err(err) = self.update_doc(uri, params.content_changes).await {
+        if let Err(err) = self.update_doc(params.text_document, params.content_changes).await {
             self.client.show_message(MessageType::Error, err.message).await;
         }
+    }
+
+    async fn did_close(&self, params: DidCloseTextDocumentParams) {
+        self.close_doc(params.text_document.uri).await;
     }
 
     async fn completion(&self, params: CompletionParams) -> Result<Option<CompletionResponse>> {
         let db = self.db.read().await;
         let pos_params = params.text_document_position_params;
-        let doc = db.doc(Self::find_file(&db, &pos_params.text_document.uri)?);
+        let Some(file_id) = Self::find_file(&db, &pos_params.text_document.uri)? else {
+            return Ok(None);
+        };
 
-        Ok(doc.completion(pos_params.position, self.snippets.load(Ordering::Relaxed)))
+        let snippets = self.snippets.load(Ordering::Relaxed);
+        Ok(db.doc(file_id).completion(pos_params.position, snippets))
     }
 
     async fn formatting(&self, params: DocumentFormattingParams) -> Result<Option<Vec<TextEdit>>> {
         let db = self.db.read().await;
-        let doc = db.doc(Self::find_file(&db, &params.text_document.uri)?);
+        let Some(file_id) = Self::find_file(&db, &params.text_document.uri)? else {
+            return Ok(None);
+        };
 
         // The text only changes when the client applies the edit and says so.
-        let res = format_edit(&doc, &params.options);
+        let res = format_edit(&db.doc(file_id), &params.options);
         drop(db);
 
         match res {
@@ -292,9 +330,11 @@ impl LanguageServer for Backend {
     async fn hover(&self, params: HoverParams) -> Result<Option<Hover>> {
         let db = self.db.read().await;
         let pos_params = params.text_document_position_params;
-        let doc = db.doc(Self::find_file(&db, &pos_params.text_document.uri)?);
+        let Some(file_id) = Self::find_file(&db, &pos_params.text_document.uri)? else {
+            return Ok(None);
+        };
 
-        Ok(doc.hover(pos_params.position))
+        Ok(db.doc(file_id).hover(pos_params.position))
     }
 
     async fn goto_definition(
@@ -303,17 +343,21 @@ impl LanguageServer for Backend {
     ) -> Result<Option<DefinitionResponse>> {
         let db = self.db.read().await;
         let pos_params = params.text_document_position_params;
-        let doc = db.doc(Self::find_file(&db, &pos_params.text_document.uri)?);
+        let Some(file_id) = Self::find_file(&db, &pos_params.text_document.uri)? else {
+            return Ok(None);
+        };
 
-        Ok(doc.goto_def(pos_params.position))
+        Ok(db.doc(file_id).goto_def(pos_params.position))
     }
 
     async fn references(&self, params: ReferenceParams) -> Result<Option<Vec<Location>>> {
         let db = self.db.read().await;
         let pos_params = params.text_document_position_params;
-        let doc = db.doc(Self::find_file(&db, &pos_params.text_document.uri)?);
+        let Some(file_id) = Self::find_file(&db, &pos_params.text_document.uri)? else {
+            return Ok(None);
+        };
 
-        Ok(doc.refs(pos_params.position, params.context.include_declaration))
+        Ok(db.doc(file_id).refs(pos_params.position, params.context.include_declaration))
     }
 
     async fn prepare_rename(
@@ -321,18 +365,22 @@ impl LanguageServer for Backend {
         params: TextDocumentPositionParams,
     ) -> Result<Option<PrepareRenameResult>> {
         let db = self.db.read().await;
-        let doc = db.doc(Self::find_file(&db, &params.text_document.uri)?);
+        let Some(file_id) = Self::find_file(&db, &params.text_document.uri)? else {
+            return Ok(None);
+        };
 
-        let range = doc.prepare_rename(params.position);
+        let range = db.doc(file_id).prepare_rename(params.position);
         Ok(range.map_err(|x| request_failed(x.to_string()))?.map(PrepareRenameResult::Range))
     }
 
     async fn rename(&self, params: RenameParams) -> Result<Option<WorkspaceEdit>> {
         let db = self.db.read().await;
         let pos_params = params.text_document_position_params;
-        let doc = db.doc(Self::find_file(&db, &pos_params.text_document.uri)?);
+        let Some(file_id) = Self::find_file(&db, &pos_params.text_document.uri)? else {
+            return Ok(None);
+        };
 
-        let edit = doc.rename(pos_params.position, params.new_name);
+        let edit = db.doc(file_id).rename(pos_params.position, params.new_name);
         edit.map_err(|x| request_failed(x.to_string()))
     }
 
@@ -341,9 +389,12 @@ impl LanguageServer for Backend {
         params: SemanticTokensParams,
     ) -> Result<Option<SemanticTokens>> {
         let db = self.db.read().await;
-        let doc = db.doc(Self::find_file(&db, &params.text_document.uri)?);
+        let Some(file_id) = Self::find_file(&db, &params.text_document.uri)? else {
+            return Ok(None);
+        };
 
-        Ok(Some(SemanticTokens { data: doc.semantic_tokens(), ..Default::default() }))
+        let data = db.doc(file_id).semantic_tokens();
+        Ok(Some(SemanticTokens { data, ..Default::default() }))
     }
 
     async fn shutdown(&self) -> Result<()> {
@@ -358,6 +409,69 @@ fn request_failed(msg: impl Into<Cow<'static, str>>) -> jsonrpc::Error {
         message: msg.into(),
         data: None,
     }
+}
+
+/// What became of a document that the client opened, changed or closed.
+#[derive(Debug, PartialEq)]
+struct Synced {
+    /// The file of the document, if it is a script.
+    file_id: Option<FileId>,
+    /// The URI that the client has the diagnostics of the file under and is
+    /// to have none under: the file is gone, or the client spells its URI
+    /// another way now.
+    stale_uri: Option<Uri>,
+}
+
+/// Whether a document is a `.txt` file, which only its text makes a script.
+fn is_text_file(uri: &Uri) -> bool {
+    workspace::is_text_file(Path::new(uri.path()))
+}
+
+/// Makes the database have a document as the client has it: its file with
+/// the text for a script, and no file for what is none.
+fn client_doc(db: &mut Database, doc: TextDocumentItem) -> Synced {
+    if workspace::is_open_script(Path::new(doc.uri.path()), &doc.text) {
+        // The file is the client's from here on, under the URI that the
+        // client has for it. What was published under another one stays with
+        // a client that doesn't take the two for the same file.
+        let old_uri = db.find_file(&doc.uri).map(|x| db[x].meta.uri.clone());
+        let stale_uri = old_uri.filter(|x| *x != doc.uri);
+        Synced { file_id: Some(db.add_doc(doc)), stale_uri }
+    } else {
+        remove_doc(db, &doc.uri)
+    }
+}
+
+/// Makes the database have a document as the disk has it, which is what a
+/// document is once the client closes it: the file that a search of the
+/// folders finds, with its text, and no file for what none finds.
+fn disk_doc(db: &mut Database, folders: &[PathBuf], uri: &Uri) -> Synced {
+    let path = uri.to_file_path().ok();
+    let text = path.as_ref().and_then(|x| workspace::script_text(folders, x));
+    let (Some(path), Some(text)) = (path, text) else { return remove_doc(db, uri) };
+
+    let file_id = match db.find_file(uri) {
+        Some(file_id) => {
+            // What the client saved is what the server has already.
+            if *db[file_id].text != *text {
+                db.update_doc_text(file_id, text);
+            }
+            file_id
+        }
+        None => db.add_doc(workspace::text_document(&path, text)),
+    };
+    Synced { file_id: Some(file_id), stale_uri: None }
+}
+
+/// Takes the file of a document that is no script out of the database, if it
+/// is in it.
+fn remove_doc(db: &mut Database, uri: &Uri) -> Synced {
+    let file_id = db.find_file(uri);
+    let stale_uri = file_id.map(|x| db[x].meta.uri.clone());
+    if let Some(file_id) = file_id {
+        db.remove_doc(file_id);
+    }
+    Synced { file_id: None, stale_uri }
 }
 
 /// The folders that a client has open when it starts the server. A client
@@ -467,11 +581,136 @@ mod tests {
 
     use tower_lsp_server::gen_lsp_types::{
         Diagnostic, DiagnosticSeverity, FormattingOptions, InitializeParams, Message, Position,
-        Range, Uri, WorkspaceFolder, WorkspaceFolders, WorkspaceFoldersInitializeParams,
+        Range, TextDocumentItem, Uri, WorkspaceFolder, WorkspaceFolders,
+        WorkspaceFoldersInitializeParams,
     };
 
-    use super::{format_edit, lsp_diagnostics, workspace_folders};
-    use crate::{db::Database, test_support::add_doc};
+    use super::{
+        Backend, Synced, client_doc, disk_doc, format_edit, lsp_diagnostics, workspace_folders,
+    };
+    use crate::{
+        db::Database,
+        test_support::{Folder, add_doc},
+    };
+
+    /// A document as a client has it.
+    fn doc(uri: &Uri, text: &str) -> TextDocumentItem {
+        let language_id = "nvsescript".into();
+        TextDocumentItem { uri: uri.clone(), language_id, version: 1, text: text.into() }
+    }
+
+    #[test]
+    fn a_text_file_is_a_script_for_as_long_as_its_text_is_one() {
+        let uri = |x: &str| Uri::parse(&format!("file:///C:/ws/{x}")).unwrap();
+        let mut db = Database::new();
+        let caller = client_doc(&mut db, doc(&uri("a.gek"), "name a;\nfn () { lib(\"\"); }"));
+        let caller = caller.file_id.expect("a script");
+        let nothing = Synced { file_id: None, stale_uri: None };
+
+        // Notes are nothing to the server, and nothing is said of them.
+        let notes = uri("lib.txt");
+        assert_eq!(client_doc(&mut db, doc(&notes, "Name: My Mod")), nothing);
+        assert_eq!(db.find_file(&notes), None);
+        assert!(matches!(Backend::find_file(&db, &notes), Ok(None)));
+        assert_eq!(client_doc(&mut db, doc(&notes, "name lib")), nothing);
+
+        // They are a script from the edit that makes them one, which the
+        // files that call it are checked against.
+        let synced = client_doc(&mut db, doc(&notes, "name lib;\nfn (int x) {}"));
+        let lib = synced.file_id.expect("a script");
+        assert_eq!(synced.stale_uri, None);
+        assert!(matches!(Backend::find_file(&db, &notes), Ok(Some(x)) if x == lib));
+        for _ in db.analyze_workspace() {}
+        assert_eq!(db[caller].type_diagnostics.len(), 1);
+
+        // And none from the edit that makes them something else, which
+        // leaves the client with diagnostics of a script to forget.
+        let gone = Synced { file_id: None, stale_uri: Some(notes.clone()) };
+        assert_eq!(client_doc(&mut db, doc(&notes, "name lib\nfn (int x) {}")), gone);
+        assert_eq!(db.find_file(&notes), None);
+        for _ in db.analyze_workspace() {}
+        assert_eq!(db[caller].type_diagnostics, []);
+        assert_eq!(client_doc(&mut db, doc(&notes, "")), nothing);
+    }
+
+    #[test]
+    fn a_file_of_scripts_alone_is_a_script_whatever_its_text_is() {
+        let uri = |x: &str| Uri::parse(&format!("file:///C:/ws/{x}")).unwrap();
+        let mut db = Database::new();
+
+        // A script that is still being typed, and what a client takes for
+        // one.
+        for file in ["a.gek", "b.GECK", "c", "untitled.esp"] {
+            for text in ["", "nam", "Name: My Mod", "name a;"] {
+                let synced = client_doc(&mut db, doc(&uri(file), text));
+                assert!(synced.file_id.is_some() && synced.stale_uri.is_none(), "{file}: {text:?}");
+            }
+        }
+        // A document that the client never opened is its mistake.
+        assert!(Backend::find_file(&db, &uri("never.gek")).is_err());
+        assert!(matches!(Backend::find_file(&db, &uri("never.txt")), Ok(None)));
+    }
+
+    #[test]
+    fn a_file_that_is_opened_under_another_uri_is_forgotten_under_the_old_one() {
+        let mut db = Database::new();
+        let server = Uri::parse("file:///C:/ws%20(x86)/a.txt").unwrap();
+        let client = Uri::parse("file:///C%3A/ws%20%28x86%29/a.txt").unwrap();
+        let file_id = db.add_doc(doc(&server, "name a;"));
+
+        let synced = client_doc(&mut db, doc(&client, "name a;"));
+        assert_eq!(synced, Synced { file_id: Some(file_id), stale_uri: Some(server.clone()) });
+        assert_eq!(client_doc(&mut db, doc(&client, "name a;")).stale_uri, None);
+        // A file that is gone is forgotten under the URI that it has.
+        let synced = client_doc(&mut db, doc(&server, "notes"));
+        assert_eq!(synced, Synced { file_id: None, stale_uri: Some(client) });
+    }
+
+    #[test]
+    fn a_closed_document_is_what_the_disk_has_of_it() {
+        let script = "name a;\nfn () {}";
+        let folder = Folder::new("close", &[
+            ("ws/a.gek", script),
+            ("ws/b.txt", "name b;\nfn () {}"),
+            ("ws/notes.txt", "Name: My Mod"),
+            ("other/c.gek", "name c;\nfn () {}"),
+        ]);
+        let folders = [folder.0.join("ws")];
+        let uri = |x: &str| Uri::from_file_path(folder.0.join(x)).unwrap();
+        let close = |db: &mut Database, file: &str| disk_doc(db, &folders, &uri(file));
+        let gone = |file: &str| Synced { file_id: None, stale_uri: Some(uri(file)) };
+        let nothing = Synced { file_id: None, stale_uri: None };
+        let mut db = Database::new();
+
+        // What the client did not save is gone with the document.
+        let a = client_doc(&mut db, doc(&uri("ws/a.gek"), "name a;\nfn () { x = 1; }")).file_id;
+        assert_eq!(close(&mut db, "ws/a.gek"), Synced { file_id: a, stale_uri: None });
+        assert_eq!(&*db[a.unwrap()].text, script);
+        // And what it saved is what the server has, which is not analyzed
+        // again for it.
+        for _ in db.analyze_workspace() {}
+        assert_eq!(close(&mut db, "ws/a.gek"), Synced { file_id: a, stale_uri: None });
+        assert!(!db[a.unwrap()].meta.modified);
+
+        // A file that no search of the folders finds is no file of the
+        // server: one of another folder, and one that is no more.
+        assert!(client_doc(&mut db, doc(&uri("other/c.gek"), "name c;")).file_id.is_some());
+        assert_eq!(close(&mut db, "other/c.gek"), gone("other/c.gek"));
+        std::fs::remove_file(folder.0.join("ws/a.gek")).unwrap();
+        assert_eq!(close(&mut db, "ws/a.gek"), gone("ws/a.gek"));
+        assert_eq!(db.files.ids().count(), 0);
+
+        // A text file is what the disk has of it too: notes that were a
+        // script to the client, and a script that was notes to it.
+        assert!(client_doc(&mut db, doc(&uri("ws/notes.txt"), "name notes;")).file_id.is_some());
+        assert_eq!(close(&mut db, "ws/notes.txt"), gone("ws/notes.txt"));
+        assert_eq!(client_doc(&mut db, doc(&uri("ws/b.txt"), "to do")), nothing);
+        let b = close(&mut db, "ws/b.txt").file_id.expect("a script");
+        assert_eq!(&*db[b].text, "name b;\nfn () {}");
+        // And nothing, for what was nothing and is nothing.
+        assert_eq!(close(&mut db, "ws/notes.txt"), nothing);
+        assert_eq!(close(&mut db, "ws/never.gek"), nothing);
+    }
 
     #[test]
     #[expect(deprecated)]

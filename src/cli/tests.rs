@@ -1,7 +1,6 @@
 use std::{
-    env, fs,
+    fs,
     path::{MAIN_SEPARATOR, PathBuf},
-    process,
 };
 
 use anstream::StripStream;
@@ -9,10 +8,7 @@ use clap::{CommandFactory, Parser};
 use serde_json::{Value, json};
 
 use super::*;
-
-/// A folder of files to point a command at, which is gone when the test that
-/// made it is done.
-struct Folder(PathBuf);
+use crate::test_support::Folder;
 
 /// What a command printed, without the folder that the scripts are in and
 /// without the colors, and how it went.
@@ -24,21 +20,6 @@ struct Ran {
 }
 
 impl Folder {
-    /// Makes a folder of a name that no other test has, and the files of it.
-    fn new(name: &str, files: &[(&str, &str)]) -> Self {
-        let folder = Self(env::temp_dir().join(format!("nvse-lsp-{}-{name}", process::id())));
-        for (file, text) in files {
-            folder.write(file, text.as_bytes());
-        }
-        folder
-    }
-
-    fn write(&self, file: &str, text: &[u8]) {
-        let path = self.0.join(file);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, text).unwrap();
-    }
-
     fn read(&self, file: &str) -> String {
         fs::read_to_string(self.0.join(file)).unwrap()
     }
@@ -78,12 +59,6 @@ impl Folder {
         };
         let args = FmtArgs { paths: self.paths(paths), check, indent_width, tabs };
         self.run(|output| fmt(&args, output))
-    }
-}
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

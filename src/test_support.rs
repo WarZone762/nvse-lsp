@@ -1,6 +1,10 @@
 //! What the tests of more than one module set a script up with.
 
-use std::{fs, path::Path};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process,
+};
 
 use itertools::Itertools;
 use tower_lsp_server::gen_lsp_types::{Position, TextDocumentItem, Uri};
@@ -87,6 +91,33 @@ pub fn nested_scripts(n: usize) -> Vec<String> {
 
     let exprs = exprs.iter().map(|x| format!("x = {x};"));
     exprs.chain(stmts).map(|x| in_fn(&x)).collect()
+}
+
+/// A folder of files to point a command or a server at, which is gone when
+/// the test that made it is done.
+pub struct Folder(pub PathBuf);
+
+impl Folder {
+    /// Makes a folder of a name that no other test has, and the files of it.
+    pub fn new(name: &str, files: &[(&str, &str)]) -> Self {
+        let folder = Self(env::temp_dir().join(format!("nvse-lsp-{}-{name}", process::id())));
+        for (file, text) in files {
+            folder.write(file, text.as_bytes());
+        }
+        folder
+    }
+
+    pub fn write(&self, file: &str, text: &[u8]) {
+        let path = self.0.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 /// A file of `test_data`.
